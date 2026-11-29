@@ -80,6 +80,8 @@ class UndoResult:
     conflicts: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
     batch_id: int = 0
+    # 只撤销勾选的文件时为 True；整批撤销保持 False
+    by_file: bool = False
     # S1-02/S1-03：批次状态未确定（planning/executing/planned/paused）时拒绝撤销
     refused: bool = False
     # 用户中途停止：已恢复的留下，未处理的仍是 moved，批次不能标成 undone
@@ -395,8 +397,13 @@ def undo_latest_batch(
     storage: Storage,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    only_action_indexes: Optional[set] = None,
 ) -> UndoResult:
     """撤销最近批次。支持 conflict 状态重试（V0.4）。
+
+    only_action_indexes 有值时只恢复这些条目（按文件撤销）。
+    没列进去、且仍然是已移动的文件会留在原地，批次标成部分撤销。
+    传空集合不会改成「撤销全部」。
 
     S1-02/S1-03：撤销不能再报假成功——
     - 批次还在 planning/executing，或仍有 planned/paused 条目时，拒绝撤销
@@ -441,6 +448,23 @@ def undo_latest_batch(
 
     db_write_failed = False
     recoverables = [a for a in actions if a.status in (STATUS_MOVED, STATUS_CONFLICT)]
+    if only_action_indexes is not None:
+        result.by_file = True
+        wanted = set()
+        for raw in only_action_indexes:
+            try:
+                wanted.add(int(raw))
+            except (TypeError, ValueError):
+                continue
+        if not wanted:
+            result.errors_list.append("还没有勾选要撤销的文件。")
+            return result
+        recoverables = [a for a in recoverables if a.action_index in wanted]
+        if not recoverables:
+            result.errors_list.append(
+                "勾选的记录里没有还能放回原位置的文件。"
+                "只能撤销状态为「已移动」或「冲突」的项。")
+            return result
     pending_updates: List[tuple] = []
 
     def _flush_undo(force: bool = False) -> None:
@@ -627,7 +651,18 @@ def undo_latest_batch(
             storage.update_batch_status(
                 batch.batch_id, BATCH_PARTIAL_UNDONE, finished_at=False)
     elif result.conflict == 0 and result.errors == 0 and result.restored > 0:
-        storage.update_batch_status(batch.batch_id, BATCH_UNDONE, finished_at=True)
+        still = [
+            a for a in storage.get_actions(batch.batch_id)
+            if a.status in (STATUS_MOVED, STATUS_CONFLICT)
+        ]
+        # 按文件撤销时，没勾选的文件还在整理后的位置，批次不能标成整批已撤销。
+        if still:
+            result.remaining = len(still)
+            storage.update_batch_status(
+                batch.batch_id, BATCH_PARTIAL_UNDONE, finished_at=False)
+        else:
+            storage.update_batch_status(
+                batch.batch_id, BATCH_UNDONE, finished_at=True)
     elif result.restored == 0 and result.conflict == 0 and result.errors == 0:
         # 没有任何项被恢复：不标记 undone、不算完整成功，批次保持原状态
         result.errors_list.append(
@@ -637,14 +672,30 @@ def undo_latest_batch(
         storage.update_batch_status(batch.batch_id, BATCH_PARTIAL_FAILED_UNDONE,
                                     finished_at=True)
 
+    scope = "按文件撤销" if result.by_file else "撤销"
     storage.conn.execute(
         "UPDATE batches SET summary = ? WHERE id = ?",
-        (f"撤销 恢复 {result.restored} / 冲突 {result.conflict} / 错误 {result.errors}",
+        (f"{scope} 恢复 {result.restored} / 冲突 {result.conflict} / 错误 {result.errors}",
          batch.batch_id),
     )
     storage.conn.commit()
 
     return result
+
+
+def undo_selected_actions(
+    storage: Storage,
+    action_indexes,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> UndoResult:
+    """只把最近一批里勾选的文件放回原位置。其余已移动文件保持现状。"""
+    return undo_latest_batch(
+        storage,
+        progress_cb=progress_cb,
+        cancel_event=cancel_event,
+        only_action_indexes=set(action_indexes or []),
+    )
 
 
 # ======================== 中断恢复 ========================

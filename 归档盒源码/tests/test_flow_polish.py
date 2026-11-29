@@ -175,7 +175,7 @@ class FlowPolishTests(unittest.TestCase):
         box = window._execute_result_box
         self.assertFalse(box.isModal())
         labels = [button.text() for button in box.buttons()]
-        self.assertEqual(labels, ["知道了", "撤销上一次"])
+        self.assertEqual(labels, ["知道了", "按批次撤销"])
         box.close()
         window.close()
 
@@ -383,6 +383,40 @@ class FlowPolishTests(unittest.TestCase):
         window.show()
         self.app.processEvents()
         self.assertEqual(window.side_scroll.verticalScrollBar().value(), 0)
+        window.close()
+
+    def test_home_shows_the_three_steps_and_parks_the_rest(self):
+        window = main.MainWindow()
+        window.resize(1280, 800)
+        window.show()
+        self.app.processEvents()
+        self.assertFalse(window.function_panel.isVisible())
+        self.assertTrue(window.home_empty.isVisible())
+        self.assertIn("选文件夹", window.step_pick.text())
+        self.assertFalse(window.filter_host.isVisible())
+        self.assertFalse(window.classifying_bar.isVisible())
+        self.assertEqual(window.side_scroll.maximumWidth(), 0)
+        self.assertIs(window.btn_browse.window(), window)
+        self.assertIs(window.btn_execute.window(), window)
+        self.assertIs(window.btn_search.window(), window.function_panel)
+        self.assertIs(window.btn_undo.window(), window.function_panel)
+        self.assertIs(window.btn_edit_config.window(), window.function_panel)
+        self.assertIs(window.mode_combo.window(), window.function_panel)
+        window.btn_functions.click()
+        self.app.processEvents()
+        self.assertTrue(window.function_panel.isVisible())
+        titles = [
+            label.text()
+            for label in window.function_panel.findChildren(QLabel)
+        ]
+        for name in ("空间", "分类", "核对", "恢复", "资料", "AI"):
+            self.assertIn(name, titles)
+        window.path_edit.setText("/tmp/课程资料")
+        window._update_button_states()
+        self.app.processEvents()
+        self.assertEqual(window.home_empty_title.text(), "扫描「课程资料」")
+        self.assertTrue(window.classifying_bar.isVisible())
+        self.assertFalse(window.filter_host.isVisible())
         window.close()
 
 

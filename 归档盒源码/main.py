@@ -43,15 +43,15 @@ from PySide6.QtCore import (
     Qt, QThread, Signal, QTimer, QCoreApplication, QEvent, QItemSelectionModel,
     QRect, QPoint, QSize, QVariantAnimation, QEasingCurve,
 )
-from PySide6.QtGui import QAction, QColor, QFont, QFontInfo, QPalette
+from PySide6.QtGui import QAction, QColor, QFont, QFontInfo, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLayout,
     QPushButton, QLineEdit, QTableWidget, QTableWidgetItem,
     QLabel, QHeaderView, QFileDialog, QStatusBar, QProgressBar,
     QMessageBox, QAbstractItemView, QTextEdit,
     QDialog, QDialogButtonBox, QCheckBox, QInputDialog, QListWidget,
-    QScrollArea, QFrame, QSizePolicy, QSplitter, QToolButton, QMenu,
-    QStyle,
+    QScrollArea, QFrame, QSizePolicy, QSplitter, QMenu,
+    QStyle, QStackedWidget,
 )
 
 from safe_root import unsafe_root_message, unsafe_root_reason
@@ -99,7 +99,7 @@ from intake_model import IntakeList, is_within, normalize_path
 import recent_spaces
 import learning
 from executor import (
-    execute_plan, undo_latest_batch, undo_is_available,
+    execute_plan, undo_latest_batch, undo_is_available, undo_selected_actions,
     recover_batch, interrupted_batch_id, acknowledge_batch_handled,
 )
 
@@ -633,9 +633,10 @@ class UndoWorker(QThread):
     finished_ok = Signal(object)   # UndoResult
     failed = Signal(str)
 
-    def __init__(self, root: str, parent=None):
+    def __init__(self, root: str, parent=None, action_indexes=None):
         super().__init__(parent)
         self.root = root
+        self.action_indexes = None if action_indexes is None else list(action_indexes)
         self.cancel_event = threading.Event()
 
     def request_cancel(self):
@@ -645,7 +646,12 @@ class UndoWorker(QThread):
         storage = None
         try:
             storage = Storage(self.root)
-            result = undo_latest_batch(storage, cancel_event=self.cancel_event)
+            if self.action_indexes is None:
+                result = undo_latest_batch(
+                    storage, cancel_event=self.cancel_event)
+            else:
+                result = undo_selected_actions(
+                    storage, self.action_indexes, cancel_event=self.cancel_event)
             self.finished_ok.emit(result)
         except Exception as e:
             _log_worker_failure("撤销", e)
@@ -989,7 +995,8 @@ class ProtectDirDialog(QDialog):
 
 HISTORY_PAGE_SIZE = 200        # 逐项明细分页大小，避免一次渲染全部动作
 _HISTORY_ITEM_COLUMNS = ["序号", "原位置（相对路径）", "目标位置（相对路径）",
-                         "大小", "状态", "原因 / 说明", "分类来源"]
+                         "大小", "状态", "原因 / 说明", "分类来源", "勾选"]
+_HISTORY_CHECK_COLUMN = len(_HISTORY_ITEM_COLUMNS) - 1
 _HISTORY_BATCH_COLUMNS = ["批次", "时间", "分类模式", "状态",
                           "移动", "跳过", "失败", "取消", "已撤销", "注意"]
 
@@ -1229,13 +1236,14 @@ class HistoryDialog(QDialog):
         self.root = main_window._current_root()
         self.setWindowTitle(f"操作历史 — {self.root}")
         # S3 / guib F-06：按可用屏幕缩小，并设置最小尺寸
-        _fit_dialog(self, 1080, 720)
+        _fit_dialog(self, 1080, 760, min_height=560)
         self._batches = []                         # BatchRecord（不含动作）
         self._counts = {}                          # {batch_id: {status: n}}
         self._source_counts = {}                   # {batch_id: {"手动"/"长期规则"/"自动": n}}
         self._selected_batch_id = None
         self._items_cache = []                     # 选中批次的全部动作
         self._page = 0
+        self._checked_actions = set()
 
         self._build_ui()
         self._reload()
@@ -1279,10 +1287,16 @@ class HistoryDialog(QDialog):
         self.batch_config_label.hide()
         lay.addWidget(self.batch_config_label)
 
+        batch_head = QLabel("按批次撤销")
+        batch_head.setStyleSheet(
+            "color:#245B8C;font-size:13px;font-weight:650;padding-top:4px;")
+        lay.addWidget(batch_head)
+
         row = QHBoxLayout()
         self.btn_refresh = QPushButton("刷新")
         self.btn_refresh.clicked.connect(self.refresh_all)
-        self.btn_undo = QPushButton("撤销该批次")
+        self.btn_undo = QPushButton("撤销这一整批")
+        self.btn_undo.setToolTip("把这一批里已经移走的文件全部放回原位置")
         self.btn_undo.clicked.connect(self._on_undo)
         self.btn_recover = QPushButton("核对恢复…")
         self.btn_recover.clicked.connect(self._on_recover)
@@ -1292,13 +1306,15 @@ class HistoryDialog(QDialog):
         self.btn_close.clicked.connect(self.accept)
         self.undo_hint = QLabel("")
         self.undo_hint.setWordWrap(True)
-        for w in (self.btn_refresh, self.btn_undo, self.btn_recover,
-                  self.btn_export, self.undo_hint, self.btn_close):
+        for w in (self.btn_undo, self.btn_recover, self.btn_export,
+                  self.btn_refresh, self.undo_hint, self.btn_close):
             row.addWidget(w)
         lay.addLayout(row)
 
-        sep = QLabel("逐项明细")
-        lay.addWidget(sep)
+        file_head = QLabel("按文件撤销")
+        file_head.setStyleSheet(
+            "color:#245B8C;font-size:13px;font-weight:650;padding-top:6px;")
+        lay.addWidget(file_head)
 
         filter_row = QHBoxLayout()
         self.search_edit = QLineEdit()
@@ -1311,13 +1327,22 @@ class HistoryDialog(QDialog):
         self.status_filter.currentIndexChanged.connect(self._on_filter_changed)
         self.btn_reveal = QPushButton("在文件管理器中显示")
         self.btn_reveal.clicked.connect(self._on_reveal)
+        self.btn_undo_files = QPushButton("撤销勾选的文件")
+        self.btn_undo_files.setToolTip(
+            "只把勾选的文件放回原位置。同一批里没勾选的保持现状")
+        self.btn_undo_files.clicked.connect(self._on_undo_files)
+        self.file_undo_hint = QLabel("勾选要放回的文件。没勾选的留在整理后的位置。")
+        self.file_undo_hint.setWordWrap(True)
         filter_row.addWidget(self.search_edit, 3)
         filter_row.addWidget(QLabel("状态："))
         filter_row.addWidget(self.status_filter, 1)
+        filter_row.addWidget(self.btn_undo_files)
         filter_row.addWidget(self.btn_reveal)
         lay.addLayout(filter_row)
+        lay.addWidget(self.file_undo_hint)
 
         self.item_table = QTableWidget(0, len(_HISTORY_ITEM_COLUMNS))
+        self.item_table.setMinimumHeight(180)
         self.item_table.setHorizontalHeaderLabels(_HISTORY_ITEM_COLUMNS)
         self.item_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         # Qt 6.12 的 macOS 辅助功能在「选中真实单元格替换占位符」时会删除
@@ -1339,6 +1364,11 @@ class HistoryDialog(QDialog):
         self.item_table.setColumnWidth(4, 140)
         self.item_table.setColumnWidth(5, 200)
         self.item_table.setColumnWidth(6, 80)
+        self.item_table.setColumnWidth(_HISTORY_CHECK_COLUMN, 52)
+        self.item_table.horizontalHeader().setSectionResizeMode(
+            _HISTORY_CHECK_COLUMN, QHeaderView.Fixed)
+        # 勾选列逻辑上在最后，显示时放到最左，避免改动既有列序号。
+        self.item_table.horizontalHeader().moveSection(_HISTORY_CHECK_COLUMN, 0)
         self.item_table.horizontalHeader().setSectionResizeMode(
             1, QHeaderView.Stretch)
         self.item_table.horizontalHeader().setSectionResizeMode(
@@ -1349,6 +1379,7 @@ class HistoryDialog(QDialog):
             lambda row, _col: self._select_item_row(row))
         self.item_table.itemActivated.connect(
             lambda item: self._select_item_row(item.row()))
+        self.item_table.itemChanged.connect(self._on_item_check_changed)
         self.item_table.doubleClicked.connect(self._on_reveal)
         self.item_table.verticalScrollBar().valueChanged.connect(
             lambda _=None: self._layout_row_pickers())
@@ -1531,6 +1562,7 @@ class HistoryDialog(QDialog):
             # 这里保持“切换批次才自动加载”的轻量行为；
             # 强制重读统一走 load_items(force=True)
             return
+        self._checked_actions.clear()
         self._selected_batch_id = b.batch_id
         self._page = 0
         self.load_items(force=True)
@@ -1576,6 +1608,15 @@ class HistoryDialog(QDialog):
         start = self._page * HISTORY_PAGE_SIZE
         chunk = items[start:start + HISTORY_PAGE_SIZE]
         self._clear_row_pickers()
+        live_checks = {
+            a.action_index for a in self._items_cache
+            if a.status in ("moved", "conflict")
+        }
+        if not self._file_checks_allowed():
+            self._checked_actions.clear()
+        else:
+            self._checked_actions &= live_checks
+        self.item_table.blockSignals(True)
         self.item_table.setRowCount(len(chunk))
         self._item_wrappers = []
         self.item_table.setCurrentCell(-1, -1)
@@ -1637,12 +1678,40 @@ class HistoryDialog(QDialog):
                     if tip:
                         it.setToolTip(tip)
                 self.item_table.setItem(r, col, it)
+            check = QTableWidgetItem("")
+            check.setData(Qt.UserRole, a.action_index)
+            check.setTextAlignment(Qt.AlignCenter)
+            can_check = (
+                self._file_checks_allowed()
+                and a.status in ("moved", "conflict")
+            )
+            flags = Qt.ItemIsUserCheckable
+            if can_check:
+                flags |= Qt.ItemIsEnabled
+            check.setFlags(flags)
+            check.setCheckState(
+                Qt.Checked if can_check and a.action_index in self._checked_actions
+                else Qt.Unchecked)
+            check.setToolTip(
+                "勾选后，用「撤销勾选的文件」只放回这一份"
+                if can_check else "这一项不能单独放回原位置")
+            self._item_wrappers.append(check)
+            self.item_table.setItem(r, _HISTORY_CHECK_COLUMN, check)
             # 辅助功能可直接激活的行选择按钮：挂在对话框上而不是单元格里，
             # 这样 VoiceOver 的辅助功能树能看到并按下「选择第 N 行明细」；
             # 同时不依赖 QTableWidget 的 selected-cell 接口，避免
             # QTBUG-149612 的父表接口被删除导致崩溃。
+            # 全局按钮样式有 28px 最小高度和内边距，盖在单元格上会高出
+            # 表格，压住下面的分页。这里把最小高度清掉，再按单元格裁切。
             pick = QPushButton(str(r + 1), self)
             pick.setFlat(True)
+            pick.setStyleSheet(
+                "QPushButton { min-height:0px; min-width:0px; max-height:none;"
+                "padding:0px; margin:0px; border:none; border-radius:0px;"
+                "background:transparent; font-size:13px; }"
+                "QPushButton:focus { background:#E8F0F6; }"
+            )
+            pick.setMinimumSize(0, 0)
             pick.hide()
             pick.setCursor(Qt.PointingHandCursor)
             pick.setFocusPolicy(Qt.StrongFocus)
@@ -1650,6 +1719,7 @@ class HistoryDialog(QDialog):
             pick.setToolTip("选择这一行，再用「在文件管理器中显示」定位")
             pick.clicked.connect(lambda _=False, row=r: self._select_item_row(row))
             self._row_pickers.append(pick)
+        self.item_table.blockSignals(False)
         self.item_table.viewport().update()
         QTimer.singleShot(0, self._layout_row_pickers)
         self.page_label.setText(
@@ -1686,11 +1756,19 @@ class HistoryDialog(QDialog):
                 btn.hide()
                 continue
             top_left = vp.mapTo(self, visible.topLeft())
-            geometry = (top_left.x(), top_left.y(),
-                        visible.width(), visible.height())
+            width = max(0, visible.width())
+            height = max(0, visible.height())
+            # 只露出一条边的行，按钮文字会贴在表头或分页上，看起来像重叠。
+            if width < 16 or height < 16:
+                btn.hide()
+                continue
+            geometry = (top_left.x(), top_left.y(), width, height)
             was_visible = btn.isVisible()
             if (btn.x(), btn.y(), btn.width(), btn.height()) != geometry:
-                btn.setGeometry(*geometry)
+                # setFixedSize 压过全局按钮的最小高度，避免按钮高出单元格。
+                btn.setMinimumSize(0, 0)
+                btn.setFixedSize(width, height)
+                btn.move(top_left)
             btn.show()
             if not was_visible:
                 btn.raise_()
@@ -1759,6 +1837,23 @@ class HistoryDialog(QDialog):
         except Exception:
             return None
 
+    def _undoable_batch_id(self):
+        try:
+            b = self._storage().get_undoable_batch()
+            return b.batch_id if b else None
+        except Exception:
+            return None
+
+    def _file_checks_allowed(self) -> bool:
+        if self.mw.task.busy or self.mw._close_pending or self.mw._closing:
+            return False
+        undoable = self._undoable_batch_id()
+        return (
+            self._selected_batch_id is not None
+            and undoable is not None
+            and self._selected_batch_id == undoable
+        )
+
     def _interrupted_batch_id(self):
         try:
             return interrupted_batch_id(self._storage())
@@ -1775,28 +1870,30 @@ class HistoryDialog(QDialog):
         if blocked:
             self.btn_refresh.setEnabled(False)
             self.btn_undo.setEnabled(False)
+            self.btn_undo_files.setEnabled(False)
             self.btn_recover.setEnabled(False)
             self.btn_export.setEnabled(False)
             self.undo_hint.setText("主窗口有任务进行中或正在关闭，"
                                    "暂不能从历史启动撤销/恢复。")
+            self.file_undo_hint.setText("任务进行中，暂时不能按文件撤销。")
             return
-        pending = self._pending_batch_id()
+        undoable = self._undoable_batch_id()
         interrupted = self._interrupted_batch_id()
         sel = self._selected_batch_id
         self.btn_refresh.setEnabled(True)
         self.btn_export.setEnabled(sel is not None)
-        can_undo = (sel is not None and pending is not None
-                    and sel == pending and undo_is_available(self._storage()))
+        can_undo = (sel is not None and undoable is not None
+                    and sel == undoable and undo_is_available(self._storage()))
         self.btn_undo.setEnabled(can_undo)
-        if sel is not None and pending is not None and sel != pending:
+        if sel is not None and undoable is not None and sel != undoable:
             self.undo_hint.setText(
-                f"只能撤销最近一个尚未完全撤销的批次（当前为 #{pending}）；"
-                f"批次 #{sel} 不在该撤销顺序内。")
-        elif sel is not None and sel == pending and not can_undo:
-            self.undo_hint.setText("当前没有可撤销的批次。")
+                f"按批次撤销只针对最近一批（#{undoable}）。请先选中这一批。")
+        elif can_undo:
+            self.undo_hint.setText(
+                f"批次 #{undoable}：撤销这一整批会把已移动的文件全部放回原位置。")
         else:
-            self.undo_hint.setText(
-                f"可撤销批次：#{pending}" if can_undo else "当前没有可撤销的批次。")
+            self.undo_hint.setText("当前没有可撤销的批次。")
+        self._sync_file_undo_controls(can_undo)
         self.btn_recover.setEnabled(
             sel is not None and interrupted is not None and sel == interrupted)
 
@@ -1809,12 +1906,57 @@ class HistoryDialog(QDialog):
         """
         self._refresh_buttons()
 
+    def _sync_file_undo_controls(self, can_undo=None):
+        if can_undo is None:
+            can_undo = self._file_checks_allowed()
+        count = len(self._checked_actions)
+        self.btn_undo_files.setEnabled(bool(can_undo and count))
+        if not can_undo:
+            self.file_undo_hint.setText(
+                "按文件撤销只针对最近一批里已经移走的文件。先选中那一批。")
+        elif count == 0:
+            self.file_undo_hint.setText(
+                "勾选要放回的文件。没勾选的留在整理后的位置。")
+        else:
+            self.file_undo_hint.setText(
+                f"已勾选 {count} 个文件。只放回这些，其余不动。")
+
+    def _on_item_check_changed(self, item):
+        if item is None or item.column() != _HISTORY_CHECK_COLUMN:
+            return
+        action_index = item.data(Qt.UserRole)
+        if action_index is None:
+            return
+        if item.checkState() == Qt.CheckState.Checked:
+            self._checked_actions.add(int(action_index))
+        else:
+            self._checked_actions.discard(int(action_index))
+        self._sync_file_undo_controls()
+
+    def focus_file_undo(self):
+        """从主界面「按文件撤销」进来时，选中还能撤销的那一批。"""
+        target = self._undoable_batch_id()
+        if target is None:
+            self.file_undo_hint.setText("当前没有可以按文件撤销的批次。")
+            return
+        for row, batch in enumerate(self._batches):
+            if batch.batch_id == target:
+                self.batch_table.selectRow(row)
+                break
+        self.item_table.setFocus()
+
     def _on_undo(self):
-        """撤销入口：复用主窗口 on_undo 的全部守卫与语义。"""
+        """按批次撤销：复用主窗口 on_undo 的全部守卫与语义。"""
         if not self.btn_undo.isEnabled():
             return
         self.mw.on_undo()
         # 撤销在后台线程运行，完成时主窗口会调用 refresh_after_change()
+
+    def _on_undo_files(self):
+        """按文件撤销：只提交当前勾选的条目。"""
+        if not self.btn_undo_files.isEnabled():
+            return
+        self.mw.on_undo_files(sorted(self._checked_actions))
 
     def _on_recover(self):
         """核对恢复入口：先核对磁盘实际情况，不自动重放。"""
@@ -2085,12 +2227,43 @@ def menu_popup_origin(
     return x, y, width
 
 
-class AnchoredMenuButton(QToolButton):
-    """侧栏菜单按钮。弹出层与按钮同宽，并避开屏幕边缘。"""
+class AnchoredMenuButton(QPushButton):
+    """侧栏菜单按钮。弹出层与按钮同宽，并避开屏幕边缘。
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    不调用 QPushButton.setMenu。带菜单的按钮会被画成另一种控件，
+    字号和垂直位置都和旁边的普通按钮对不齐。
+    """
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self._menu = None
         self._suppress_release = False
+
+    def setMenu(self, menu):
+        old = self._menu
+        self._menu = menu
+        if menu is not None:
+            menu.setParent(self)
+        if old is not None and old is not menu:
+            old.setParent(None)
+
+    def menu(self):
+        return self._menu
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        color = QColor("#4A5560" if self.isEnabled() else "#6B7280")
+        pen = QPen(color, 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        x = self.width() - 16
+        y = self.height() // 2
+        painter.drawLine(QPoint(x - 4, y - 2), QPoint(x, y + 2))
+        painter.drawLine(QPoint(x, y + 2), QPoint(x + 4, y - 2))
+        painter.end()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.menu() is not None:
@@ -2344,7 +2517,8 @@ class MainWindow(QMainWindow):
             "1. 选择要整理的文件夹，点「重新扫描」。\n"
             "2. 在预览里核对目标位置，取消不想移动的勾选。\n"
             "3. 点「开始整理」，在确认框里再确认一次。\n"
-            "4. 需要还原时点「撤销上一次」；中断的批次会提示核对恢复。\n\n"
+            "4. 需要还原时点「按批次撤销」；只放回其中几个文件时用「按文件撤销」。"
+            "中断的批次会提示核对恢复。\n\n"
             "整理记录保存在每个文件夹的 .organizer 里；"
             f"方案库与最近空间在 {app_data_dir()}。\n"
             "AI 默认关闭，也不内置密钥。可在「设置 → 配置 AI 接口」"
@@ -2501,26 +2675,25 @@ class MainWindow(QMainWindow):
 
         def nav(btn):
             btn.setProperty("role", "nav")
+            btn.setFont(QApplication.font())
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             return btn
 
         title = QHBoxLayout()
-        title.setContentsMargins(14, 8, 14, 8)
+        title.setContentsMargins(16, 12, 16, 12)
+        title.setSpacing(8)
         title_name = QLabel("归档盒")
         title_name.setStyleSheet(
-            f"color:{INK};font-weight:700;font-size:18px;letter-spacing:0.02em;")
+            f"color:{INK};font-weight:700;font-size:22px;letter-spacing:0.02em;")
         title.addWidget(title_name)
-        self.ai_status_label = QLabel("")
-        self.ai_status_label.setStyleSheet(
-            f"color:{STAMP};background:{STAMP_SOFT};border:1px solid {STAMP};"
-            "border-radius:2px;padding:3px 10px;font-size:12px;")
-        title.addWidget(self.ai_status_label)
+        title.addSpacing(12)
+        self.step_pick = QLabel("1  选文件夹")
+        self.step_preview = QLabel("2  核对预览")
+        self.step_execute = QLabel("3  开始整理")
+        for step_chip in (self.step_pick, self.step_preview, self.step_execute):
+            title.addWidget(step_chip)
         title.addStretch(1)
-        title_hint = QLabel("① 选空间　② 核对预览　③ 确认整理")
-        title_hint.setStyleSheet(f"color:{MUTE};")
-        title.addWidget(title_hint)
-        title.addSpacing(10)
         self.btn_ai_assist = QPushButton("总管家")
         self.btn_ai_assist.setObjectName("aiAssist")
         self.btn_ai_assist.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2532,14 +2705,14 @@ class MainWindow(QMainWindow):
             "真正移动文件仍要回到这里确认。")
         self.btn_ai_assist.clicked.connect(self.on_agent)
         title.addWidget(self.btn_ai_assist)
-        title.addSpacing(8)
-        self.btn_ai_header = QPushButton("配置 AI")
-        self.btn_ai_header.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_ai_header.setToolTip(
-            "粘贴你自己的 API Key 或厂商脚本，自动识别 DeepSeek / OpenAI / "
-            "通义 / 智谱等 OpenAI 兼容接口")
-        self.btn_ai_header.clicked.connect(self.on_ai_settings)
-        title.addWidget(self.btn_ai_header)
+        self.btn_functions = QPushButton("功能")
+        self.btn_functions.setObjectName("functionMenu")
+        self.btn_functions.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_functions.setAccessibleName("功能菜单")
+        self.btn_functions.setToolTip(
+            "空间、分类、核对、恢复、资料和 AI。按分区查找，不会直接移动文件。")
+        self.btn_functions.clicked.connect(self._toggle_function_panel)
+        title.addWidget(self.btn_functions)
         outer.addLayout(title)
 
         rule = QFrame()
@@ -2552,59 +2725,78 @@ class MainWindow(QMainWindow):
         splitter.setChildrenCollapsible(False)
         splitter.setHandleWidth(7)
 
-        side_inner = QWidget()
-        side_inner.setObjectName("sideInner")
-        fill_panel(side_inner, PAPER)
-        side_lay = QVBoxLayout(side_inner)
-        side_lay.setContentsMargins(8, 4, 8, 12)
-        side_lay.setSpacing(2)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("功能")
+        dlg.setModal(False)
+        dlg.setAccessibleName("功能菜单")
+        dlg.resize(640, 580)
+        dlg.setMinimumSize(560, 460)
+        panel_pal = dlg.palette()
+        panel_pal.setColor(QPalette.ColorRole.Window, QColor(WHITE))
+        dlg.setAutoFillBackground(True)
+        dlg.setPalette(panel_pal)
+        self.function_panel = dlg
+        dlg_outer = QVBoxLayout(dlg)
+        dlg_outer.setContentsMargins(20, 16, 20, 18)
+        dlg_outer.setSpacing(12)
+        lead = QLabel(
+            "主页只保留三步：选文件夹、核对预览、开始整理。"
+            "先点上面的分区，再点里面的功能。打开它们不会直接移动文件。")
+        lead.setWordWrap(True)
+        lead.setStyleSheet(f"color:{MUTE};font-size:13px;")
+        dlg_outer.addWidget(lead)
 
-        # —— ① 空间 ——
-        side_lay.addWidget(side_heading("① 空间"))
+        def section(title_text, widgets):
+            box = QWidget()
+            box.setMinimumWidth(250)
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(6)
+            head = QLabel(title_text)
+            head.setStyleSheet(
+                f"color:{STAMP};font-size:14px;font-weight:700;"
+                f"padding:0 0 6px 0;border-bottom:2px solid {RIBBON};")
+            lay.addWidget(head)
+            for widget in widgets:
+                lay.addWidget(widget)
+            lay.addStretch(1)
+            return box
+
         self.storage_tree = StorageTree()
         self.storage_tree.folderHighlighted.connect(self._preview_sidebar_folder)
         self.storage_tree.folderActivated.connect(self._open_sidebar_space)
-        self.storage_tree.setMinimumHeight(96)
-        self.storage_tree.setMaximumHeight(120)
-        side_lay.addWidget(self.storage_tree)
+        self.storage_tree.setMinimumHeight(120)
+        self.storage_tree.setMaximumHeight(168)
         folder_hint = QLabel("双击资料夹设为整理位置。磁盘、主目录和系统目录不能选")
         folder_hint.setWordWrap(True)
         folder_hint.setStyleSheet(
-            f"color:{MUTE};font-size:11px;padding:2px 8px 6px 8px;")
-        side_lay.addWidget(folder_hint)
-        self.btn_pick_folder = nav(QPushButton("选择文件夹…"))
+            f"color:{MUTE};font-size:12px;padding:2px 0 4px 0;")
+        self.btn_pick_folder = nav(QPushButton("选择文件夹…", self))
         self.btn_pick_folder.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
         self.btn_pick_folder.setToolTip(
             "打开系统的文件夹选择窗口。选好后设为这次要整理的位置。")
         self.btn_pick_folder.clicked.connect(self.on_browse)
-        side_lay.addWidget(self.btn_pick_folder)
+        self.btn_pick_folder.hide()
         self.btn_recent = nav(QPushButton("最近打开"))
         self.btn_recent.setToolTip("打开最近用过的文件夹，也可以固定或移除记录")
         self.btn_recent.clicked.connect(self.on_recent_spaces)
-        side_lay.addWidget(self.btn_recent)
         self.btn_intake = nav(QPushButton("待整理清单"))
         self.btn_intake.setToolTip(
             "登记这次要整理的文件和文件夹。这里只登记，不移动文件")
         self.btn_intake.clicked.connect(self.on_intake_dialog)
-        side_lay.addWidget(self.btn_intake)
         self.btn_scan_intake = nav(QPushButton("只扫描清单"))
         self.btn_scan_intake.setToolTip(
             "只扫描「待整理清单」里登记的文件和文件夹；\n"
             "清单以外的文件不会进入预览")
         self.btn_scan_intake.setEnabled(False)
         self.btn_scan_intake.clicked.connect(self.on_scan_intake)
-        side_lay.addWidget(self.btn_scan_intake)
 
-        # —— ② 预览 ——
-        side_lay.addWidget(side_heading("② 预览"))
         self.btn_regenerate = nav(QPushButton("重新生成预览"))
         self.btn_regenerate.setToolTip(
             "规则或范围变了之后，按当前设置重新计算预览。不会移动文件")
         self.btn_regenerate.setEnabled(False)
         self.btn_regenerate.clicked.connect(self.on_regenerate_plan)
-        side_lay.addWidget(self.btn_regenerate)
-
         self.mode_combo = QComboBox()
         for m in ALL_MODES:
             self.mode_combo.addItem(MODE_LABELS[m], m)
@@ -2614,8 +2806,6 @@ class MainWindow(QMainWindow):
         mode_text_w = max(
             self.fontMetrics().horizontalAdvance(MODE_LABELS[m]) for m in ALL_MODES)
         self.mode_combo.setMinimumWidth(mode_text_w + 36)
-        side_lay.addWidget(self.mode_combo)
-
         self.pack_combo = QComboBox()
         self.pack_combo.setToolTip(
             "一个文件夹只用一个分类包。\n"
@@ -2624,8 +2814,6 @@ class MainWindow(QMainWindow):
             "按类型整理不使用这本手册。")
         self._fill_pack_combo(SCHOOL_PACK)
         self.pack_combo.currentIndexChanged.connect(self._on_pack_changed)
-        side_lay.addWidget(self.pack_combo)
-
         self.ocr_check = QCheckBox("识别图片文字")
         if self._ocr_supported:
             self.ocr_check.setToolTip(
@@ -2643,54 +2831,49 @@ class MainWindow(QMainWindow):
                 "请确认安装的是完整版归档盒（无需在命令行安装依赖）。"
             )
         self.ocr_check.stateChanged.connect(self.on_plan_param_changed)
-        side_lay.addWidget(self.ocr_check)
-
         self.btn_relation_graph = nav(QPushButton("卷宗关系"))
         self.btn_relation_graph.setToolTip(
             "用当前预览画出可核对关系：同一份内容、沾边归类、同类别。\n"
             "只读，不移动文件。")
         self.btn_relation_graph.setEnabled(False)
         self.btn_relation_graph.clicked.connect(self.on_relation_graph)
-        side_lay.addWidget(self.btn_relation_graph)
-
         self.btn_duplicates = nav(QPushButton("查看重复文件"))
         self.btn_duplicates.setToolTip(
             "查看同一份内容、以及同名但可能不同版本的文件。\n"
             "这里只查看，不删除、不合并、不移动")
         self.btn_duplicates.setEnabled(False)
         self.btn_duplicates.clicked.connect(self.on_show_duplicates)
-        side_lay.addWidget(self.btn_duplicates)
-
         self.btn_select_visible = nav(QPushButton("勾选看到的文件"))
         self.btn_select_visible.setToolTip("只勾选表格里当前显示的文件，被筛选隐藏的不变")
         self.btn_select_visible.clicked.connect(
             lambda: self._set_visible_checked(True))
-        side_lay.addWidget(self.btn_select_visible)
         self.btn_deselect_visible = nav(QPushButton("取消这些勾选"))
         self.btn_deselect_visible.setToolTip("取消表格里当前显示文件的勾选，被筛选隐藏的不变")
         self.btn_deselect_visible.clicked.connect(
             lambda: self._set_visible_checked(False))
-        side_lay.addWidget(self.btn_deselect_visible)
         self.btn_invert_visible = nav(QPushButton("对调这些勾选"))
         self.btn_invert_visible.setToolTip("对表格里当前显示的文件，已勾选的取消，未勾选的勾上")
         self.btn_invert_visible.clicked.connect(
             lambda: self._set_visible_checked(None, invert=True))
-        side_lay.addWidget(self.btn_invert_visible)
 
-        # 和右上角是同一个根目录总管家，不占印章红
         self.btn_agent = nav(QPushButton("总管家"))
         self.btn_agent.setToolTip(
             "和右上角一样，打开根目录总管家。\n"
             "只调整正在分类的文件夹，用预览上方的「AI 管家」。"
             "那个会从右侧滑出，方便对照左边的分类。")
         self.btn_agent.clicked.connect(self.on_agent)
-        side_lay.addWidget(self.btn_agent)
-        self.btn_ai_settings = nav(QPushButton("配置 AI 接口"))
+        self.btn_ai_header = nav(QPushButton("配置 AI"))
+        self.btn_ai_header.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ai_header.setToolTip(
+            "粘贴你自己的 API Key 或厂商脚本，自动识别 DeepSeek / OpenAI / "
+            "通义 / 智谱等 OpenAI 兼容接口")
+        self.btn_ai_header.clicked.connect(self.on_ai_settings)
+        self.btn_ai_settings = nav(QPushButton("配置 AI 接口", self))
         self.btn_ai_settings.setToolTip(
             "粘贴 API Key 或厂商脚本，自动识别接口地址与模型。\n"
             "不内置密钥；不配置时整理仍可完全离线进行。")
         self.btn_ai_settings.clicked.connect(self.on_ai_settings)
-        side_lay.addWidget(self.btn_ai_settings)
+        self.btn_ai_settings.hide()
         self.ai_check = QCheckBox("待定文件问 AI")
         self.ai_check.setChecked(self._ai_settings.enabled)
         self.ai_check.setToolTip(
@@ -2699,125 +2882,158 @@ class MainWindow(QMainWindow):
             "需要先在「配置 AI 接口」里填写自己的密钥。"
         )
         self.ai_check.stateChanged.connect(self._on_ai_toggled)
-        side_lay.addWidget(self.ai_check)
+        self.ai_status_label = QLabel("")
+        self.ai_status_label.setWordWrap(True)
+        self.ai_status_label.setStyleSheet(
+            f"color:{STAMP};background:{STAMP_SOFT};border:1px solid {STAMP};"
+            "border-radius:2px;padding:3px 10px;font-size:12px;")
         self.ai_side_hint = QLabel("")
         self.ai_side_hint.setWordWrap(True)
         self.ai_side_hint.setStyleSheet(
-            f"color:{MUTE};font-size:11px;padding:2px 8px 6px 8px;")
-        side_lay.addWidget(self.ai_side_hint)
-
-        # 更多工具：收纳次要入口，主路径更清晰
-        self.btn_edit_rules = QPushButton("课程关键词")
+            f"color:{MUTE};font-size:12px;padding:2px 0 4px 0;")
+        self.btn_edit_rules = nav(QPushButton("课程关键词"))
         self.btn_edit_rules.setToolTip(
             "只在「按课程再按类型」下生效。\n"
             "当前推荐分类方式请用「学期和目录规则」"
         )
         self.btn_edit_rules.clicked.connect(self.on_edit_rules)
-        self.btn_edit_config = QPushButton("学期和目录规则")
+        self.btn_edit_config = nav(QPushButton("学期和目录规则"))
         self.btn_edit_config.setToolTip(
             "设置学期、课程目录和关键词。\n"
             "只在「按方向/学期/类别（推荐）」下生效"
         )
         self.btn_edit_config.clicked.connect(self.on_edit_config)
-        self.btn_learning = QPushButton("学习建议")
+        self.btn_learning = nav(QPushButton("学习建议"))
         self.btn_learning.setToolTip(
             "根据最近的改单归纳候选偏好；确认前不会写入偏好表，"
             "也不会移动文件")
         self.btn_learning.clicked.connect(self.on_learning_suggestions)
-        self.btn_search = QPushButton("搜索")
+        self.btn_search = nav(QPushButton("搜索"))
         self.btn_search.setToolTip(
             "在已登记的空间里按文件名和正文查找。查找不会移动文件。")
         self.btn_search.clicked.connect(self.on_search)
-        self.btn_index_spaces = QPushButton("文件空间")
+        self.btn_index_spaces = nav(QPushButton("文件空间"))
         self.btn_index_spaces.setToolTip(
             "登记要记住的文件夹。刷新只更新本地索引，不会移动文件。")
         self.btn_index_spaces.clicked.connect(self.on_index_spaces)
-        self.btn_backup_manage = QPushButton("版本备份")
+        self.btn_backup_manage = nav(QPushButton("版本备份"))
         self.btn_backup_manage.setToolTip(
             "把文件夹做成可恢复的本地版本。备份不删源；"
             "恢复写入新的空目录。与「配置备份」无关。")
         self.btn_backup_manage.clicked.connect(self.on_backup_manage)
-        self.btn_scheme_center = QPushButton("导入或保存方案")
+        self.btn_scheme_center = nav(QPushButton("导入或保存方案"))
         self.btn_scheme_center.setToolTip(
             "把当前分类规则保存成方案，或把已有方案应用到这个文件夹")
         self.btn_scheme_center.clicked.connect(self.on_scheme_center)
-
-        more = AnchoredMenuButton()
-        more.setText("更多工具")
-        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        more.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        more.setProperty("role", "nav")
-        more.setCursor(Qt.CursorShape.PointingHandCursor)
-        more.setToolTip("学期规则、搜索、文件空间、备份和方案")
-        more_menu = QMenu(more)
-        for w in (
-            self.btn_edit_config, self.btn_edit_rules, self.btn_learning,
-            self.btn_search, self.btn_index_spaces, self.btn_backup_manage,
-            self.btn_scheme_center,
-        ):
-            act = more_menu.addAction(w.text())
-            act.setToolTip(w.toolTip())
-            act.triggered.connect(w.click)
-        more_menu.aboutToHide.connect(more._on_menu_hidden)
-        more.setMenu(more_menu)
-        self.btn_more = more
-        side_lay.addWidget(more)
-        # 保留实体按钮供逻辑启用/禁用，但不占侧栏版面
-        for w in (
-            self.btn_edit_config, self.btn_edit_rules, self.btn_learning,
-            self.btn_search, self.btn_index_spaces, self.btn_backup_manage,
-            self.btn_scheme_center,
-        ):
-            w.hide()
-
-        # —— ③ 执行 ——
-        side_lay.addWidget(side_heading("③ 执行与恢复"))
-        self.btn_undo = nav(QPushButton("撤销上一次"))
-        self.btn_undo.setToolTip("把最近一次整理移走的文件放回原位置")
+        self.btn_undo = nav(QPushButton("按批次撤销"))
+        self.btn_undo.setToolTip("把最近一次整理移走的文件全部放回原位置")
         self.btn_undo.setEnabled(False)
         self.btn_undo.clicked.connect(self.on_undo)
-        side_lay.addWidget(self.btn_undo)
-
+        self.btn_undo_files = nav(QPushButton("按文件撤销"))
+        self.btn_undo_files.setToolTip(
+            "打开操作历史，勾选要放回的文件。没勾选的保持现状")
+        self.btn_undo_files.setEnabled(False)
+        self.btn_undo_files.clicked.connect(self.on_undo_by_file)
         self.btn_history = nav(QPushButton("操作历史"))
         self.btn_history.setToolTip(
             "查看这个文件夹以往的整理记录，也可以从这里撤销或核对中断的批次")
         self.btn_history.setEnabled(False)
         self.btn_history.clicked.connect(self.on_history)
-        side_lay.addWidget(self.btn_history)
-
         self.btn_target_tree = nav(QPushButton("将生成的目录"))
         self.btn_target_tree.setToolTip("按当前预览，查看整理后会生成哪些文件夹")
         self.btn_target_tree.clicked.connect(self.on_show_target_tree)
-        side_lay.addWidget(self.btn_target_tree)
-
         self.btn_edit_protect = nav(QPushButton("不整理的目录"))
         self.btn_edit_protect.setToolTip(
             "指定哪些文件夹不参与整理。项目目录默认跳过，这里可以再手动增减")
         self.btn_edit_protect.clicked.connect(self.on_edit_protect)
-        side_lay.addWidget(self.btn_edit_protect)
 
-        side_lay.addStretch(1)
+        switch_row = QHBoxLayout()
+        switch_row.setSpacing(6)
+        self.function_stack = QStackedWidget()
+        self.function_section_buttons = []
+        pages = [
+            ("空间", [
+                self.storage_tree, folder_hint,
+                self.btn_recent, self.btn_intake, self.btn_scan_intake,
+            ]),
+            ("分类", [
+                self.mode_combo, self.pack_combo, self.ocr_check,
+                self.btn_regenerate, self.btn_edit_config, self.btn_edit_rules,
+                self.btn_learning, self.btn_scheme_center, self.btn_edit_protect,
+            ]),
+            ("核对", [
+                self.btn_relation_graph, self.btn_duplicates,
+                self.btn_select_visible, self.btn_deselect_visible,
+                self.btn_invert_visible, self.btn_target_tree,
+            ]),
+            ("恢复", [
+                self.btn_undo, self.btn_undo_files, self.btn_history,
+            ]),
+            ("资料", [
+                self.btn_search, self.btn_index_spaces, self.btn_backup_manage,
+            ]),
+            ("AI", [
+                self.ai_status_label, self.ai_side_hint,
+                self.btn_agent, self.btn_ai_header, self.ai_check,
+            ]),
+        ]
+        for index, (title_text, widgets) in enumerate(pages):
+            tab = QPushButton(title_text)
+            tab.setCheckable(True)
+            tab.setProperty("role", "nav")
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.setAccessibleName(f"功能分区 {title_text}")
+            tab.clicked.connect(
+                lambda _checked=False, i=index: self._show_function_section(i))
+            switch_row.addWidget(tab)
+            self.function_section_buttons.append(tab)
+            page = section(title_text, widgets)
+            if title_text == "AI":
+                self._function_ai_layout = page.layout()
+            self.function_stack.addWidget(page)
+        dlg_outer.addLayout(switch_row)
+        dlg_outer.addWidget(self.function_stack, stretch=1)
+        self._show_function_section(0)
+        menu_foot = QLabel(
+            "移动文件只发生在主页右下角的「开始整理」，而且会再确认一次。")
+        menu_foot.setWordWrap(True)
+        menu_foot.setStyleSheet(f"color:{MUTE};font-size:12px;")
+        dlg_outer.addWidget(menu_foot)
 
+        side_pad = QWidget()
         side_scroll = QScrollArea()
         side_scroll.setWidgetResizable(True)
         side_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         fill_panel(side_scroll, PAPER)
-        side_scroll.setWidget(side_inner)
+        side_scroll.setWidget(side_pad)
         side_scroll.setAlignment(Qt.AlignmentFlag.AlignTop)
+        side_scroll.setMinimumWidth(0)
+        side_scroll.setMaximumWidth(0)
+        side_scroll.hide()
         self.side_scroll = side_scroll
-        side_need = self._sidebar_width_for(side_inner)
-        side_scroll.setMinimumWidth(side_need)
-        side_scroll.setMaximumWidth(560)
         splitter.addWidget(side_scroll)
 
         center_host = QWidget()
         self.center_host = center_host
         fill_panel(center_host, WHITE)
         center = QVBoxLayout(center_host)
-        center.setContentsMargins(12, 10, 12, 10)
-        center.setSpacing(8)
+        center.setContentsMargins(16, 14, 16, 14)
+        center.setSpacing(10)
 
+        command = QFrame()
+        command.setObjectName("commandStrip")
+        command.setStyleSheet(
+            f"QFrame#commandStrip {{ background:{WHITE}; "
+            f"border:1px solid {LINE}; border-radius:2px; }}")
+        command_lay = QVBoxLayout(command)
+        command_lay.setContentsMargins(16, 14, 16, 14)
+        command_lay.setSpacing(8)
+        command_kicker = QLabel("当前要整理的文件夹")
+        command_kicker.setStyleSheet(
+            f"color:{STAMP};font-size:12px;font-weight:700;letter-spacing:0.04em;")
+        command_lay.addWidget(command_kicker)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
         self.path_edit = QLineEdit()
@@ -2842,20 +3058,24 @@ class MainWindow(QMainWindow):
         self._path_edit_cursor = 0
         self._path_edit_anchor = -1
         self._path_edit_sel_len = 0
+        self.path_edit.setMinimumHeight(42)
         toolbar.addWidget(self.path_edit, stretch=1)
         self.btn_browse = QPushButton("选择文件夹")
+        self.btn_browse.setObjectName("commandAction")
         self.btn_browse.setToolTip(
             "打开系统对话框，选择这次要整理的文件夹。"
             "请选资料夹，不要选磁盘、主目录或系统目录。")
         self.btn_browse.clicked.connect(self.on_browse)
         toolbar.addWidget(self.btn_browse)
         self.btn_scan = QPushButton("重新扫描")
+        self.btn_scan.setObjectName("commandAction")
         self.btn_scan.setToolTip(
             "扫描所选文件夹里的全部文件，只生成预览，不会移动文件")
         self.btn_scan.setEnabled(False)
         self.btn_scan.clicked.connect(self.on_scan)
         toolbar.addWidget(self.btn_scan)
-        center.addLayout(toolbar)
+        command_lay.addLayout(toolbar)
+        center.addWidget(command)
 
         self.operation_feedback = OperationFeedback(center_host)
         center.addWidget(self.operation_feedback)
@@ -2866,31 +3086,31 @@ class MainWindow(QMainWindow):
         self.ai_banner.setStyleSheet(
             f"#aiBanner{{background:{STAMP_SOFT};border:1px solid {STAMP};"
             "border-radius:2px;}")
-        banner_lay = QHBoxLayout(self.ai_banner)
-        banner_lay.setContentsMargins(14, 10, 14, 10)
-        banner_lay.setSpacing(10)
-        banner_copy = QVBoxLayout()
-        banner_copy.setSpacing(2)
+        banner_lay = QVBoxLayout(self.ai_banner)
+        banner_lay.setContentsMargins(10, 8, 10, 8)
+        banner_lay.setSpacing(6)
         self.ai_banner_title = QLabel("可选：接入你自己的 AI")
+        self.ai_banner_title.setWordWrap(True)
         self.ai_banner_title.setStyleSheet(
             f"color:{STAMP};font-weight:650;font-size:13px;")
-        banner_copy.addWidget(self.ai_banner_title)
+        banner_lay.addWidget(self.ai_banner_title)
         self.ai_banner_body = QLabel(
             "粘贴 API Key 或厂商脚本。主流程仍是预览确认后移动；"
             "不配置也能离线整理。")
         self.ai_banner_body.setWordWrap(True)
         self.ai_banner_body.setStyleSheet(f"color:{MUTE};font-size:12px;")
-        banner_copy.addWidget(self.ai_banner_body)
-        banner_lay.addLayout(banner_copy, stretch=1)
+        banner_lay.addWidget(self.ai_banner_body)
         self.btn_ai_banner_setup = QPushButton("配置 AI 接口")
         self.btn_ai_banner_setup.clicked.connect(self.on_ai_settings)
         banner_lay.addWidget(self.btn_ai_banner_setup)
         self.btn_ai_banner_later = QPushButton("稍后再说")
         self.btn_ai_banner_later.clicked.connect(self._dismiss_ai_banner)
         banner_lay.addWidget(self.btn_ai_banner_later)
-        center.addWidget(self.ai_banner)
+        self.ai_banner.setParent(self.function_panel)
+        self.ai_banner.hide()
 
-        filters = FlowLayout(spacing=6)
+        self.filter_host = QWidget()
+        filters = FlowLayout(self.filter_host, spacing=6)
         self.filter_caption = QLabel("筛选：")
         filters.addWidget(self.filter_caption)
         self.plan_search = QLineEdit()
@@ -2941,7 +3161,8 @@ class MainWindow(QMainWindow):
         self.btn_clear_filters.setToolTip("清空搜索和筛选项，重新显示全部预览")
         self.btn_clear_filters.clicked.connect(self._clear_plan_filters)
         filters.addWidget(self.btn_clear_filters)
-        center.addLayout(filters)
+        center.addWidget(self.filter_host)
+        self.filter_host.hide()
         self._unify_filter_fonts()
 
         self.config_label = QLabel("选择文件夹后，这里会显示正在使用的分类规则。")
@@ -3064,6 +3285,22 @@ class MainWindow(QMainWindow):
         classifying_lay.addWidget(self.btn_folder_ai)
         center.addWidget(self.classifying_bar)
 
+        self.home_empty = QWidget()
+        empty_lay = QVBoxLayout(self.home_empty)
+        empty_lay.setContentsMargins(4, 28, 4, 8)
+        empty_lay.setSpacing(8)
+        self.home_empty_title = QLabel("先选择要整理的文件夹")
+        self.home_empty_title.setStyleSheet(
+            f"color:{INK};font-size:28px;font-weight:700;")
+        empty_lay.addWidget(self.home_empty_title)
+        self.home_empty_body = QLabel(
+            "选好之后点「重新扫描」。这里只出现预览，核对勾选后再点「开始整理」，文件才会移动。")
+        self.home_empty_body.setWordWrap(True)
+        self.home_empty_body.setStyleSheet(f"color:{MUTE};font-size:16px;")
+        empty_lay.addWidget(self.home_empty_body)
+        empty_lay.addStretch(1)
+        center.addWidget(self.home_empty)
+
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
             ["", "原位置", "目标位置", "分类依据", "状态", "大小"]
@@ -3117,6 +3354,7 @@ class MainWindow(QMainWindow):
         self.btn_cancel.clicked.connect(self.on_cancel_execute)
         footer.addWidget(self.btn_cancel)
         self.btn_execute = QPushButton("开始整理")
+        self.btn_execute.setObjectName("executeAction")
         self.btn_execute.setProperty("role", "primary")
         self.btn_execute.setToolTip("按预览里勾选的项目移动文件。移动前会再确认一次")
         self.btn_execute.setEnabled(False)
@@ -3250,10 +3488,14 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(3, 0)
         splitter.setCollapsible(3, True)
         self.folder_ai_host.hide()
-        splitter.setSizes([side_need, 960, 0, 0])
+        splitter.setCollapsible(0, True)
+        splitter.setSizes([0, 960, 0, 0])
+        side_handle = splitter.handle(1)
+        side_handle.setEnabled(False)
+        side_handle.hide()
         self.main_splitter = splitter
-        # handle(0) 隐藏，handle(1) 在左侧栏与表格之间，handle(2) 才是右侧说明栏。
-        # handle(3) 是分类文件夹 AI 侧栏，宽度由滑出动画控制。
+        # 左侧栏已收进「功能」。handle(1) 隐藏。
+        # handle(2) 才是右侧说明栏。handle(3) 是分类文件夹 AI 侧栏。
         self.inspector_handle = splitter.handle(2)
         self._set_inspector_handle_locked(True)
         ai_handle = splitter.handle(3)
@@ -3265,7 +3507,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(splitter, stretch=1)
 
         self.setStatusBar(QStatusBar())
-        self.statusBar().showMessage("请先选择文件夹，再重新扫描。")
+        self.statusBar().showMessage("文件要等你确认后才会移动。")
         self._refresh_folder_list()
         self._update_inspector()
         self._refresh_ai_presence()
@@ -3319,6 +3561,8 @@ class MainWindow(QMainWindow):
             "查看重复文件",
             "卷宗关系",
             "③ 执行与恢复",
+            "按批次撤销",
+            "按文件撤销",
         )
         text_w = max(fm.horizontalAdvance(text) for text in labels)
         # 复选框方块、按钮内边距、侧栏左右留白
@@ -3689,6 +3933,7 @@ class MainWindow(QMainWindow):
         self.btn_regenerate.setEnabled(False)
         self.btn_execute.setEnabled(False)
         self.btn_undo.setEnabled(False)
+        self.btn_undo_files.setEnabled(False)
         self._current_plan_seq = 0
         # 按根目录加载手动保护配置（切换目录不会串用）
         # S2 F-07/F-08：目录改名/移动、保护目录暂时不存在时都要说明，
@@ -3777,6 +4022,7 @@ class MainWindow(QMainWindow):
         pending = self._storage.get_pending_batch()
         if pending is not None and pending.status != "done":
             self.btn_undo.setEnabled(True)
+            self.btn_undo_files.setEnabled(True)
             # S3 / guib F-19：用中文状态、不暴露内部状态码与 ISO 时间；
             # 默认按钮是「否」。
             status_text = BATCH_STATUS_LABELS.get(pending.status, "需要核对")
@@ -3784,7 +4030,8 @@ class MainWindow(QMainWindow):
                 self, "归档盒",
                 f"检测到该目录有一个需要处理的整理批次（#{pending.batch_id}，"
                 f"状态：{status_text}）。\n\n"
-                "可以先继续扫描，或稍后在主界面点「撤销上一次」处理这个批次。\n\n"
+                "可以先继续扫描，或稍后在主界面点「按批次撤销」处理这一整批。\n"
+                "只放回其中几个文件时，用「按文件撤销」。\n\n"
                 "现在尝试撤销吗？",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
@@ -5828,13 +6075,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "btn_ai_settings"):
             self.btn_ai_settings.setText(
                 "管理 AI 接口" if settings.ready() else "配置 AI 接口")
-        show_banner = (
-            hasattr(self, "ai_banner")
-            and not settings.ready()
-            and not settings.setup_dismissed
-        )
         if hasattr(self, "ai_banner"):
-            self.ai_banner.setVisible(show_banner)
+            self.ai_banner.hide()
         self._set_ai_checked(bool(settings.enabled and settings.ready()))
 
     def _persist_ai_settings(self) -> bool:
@@ -7114,6 +7356,103 @@ class MainWindow(QMainWindow):
         btn.style().polish(btn)
         btn.update()
 
+    def _toggle_function_panel(self):
+        panel = getattr(self, "function_panel", None)
+        if panel is None:
+            return
+        if panel.isVisible():
+            panel.hide()
+            return
+        screen = self.screen().availableGeometry() if self.screen() else None
+        width, height = 640, 580
+        if screen is not None:
+            width = min(width, max(560, screen.width() - 48))
+            height = min(height, max(460, screen.height() - 48))
+            panel.resize(width, height)
+            frame = self.frameGeometry()
+            x = frame.x() + max(0, (frame.width() - width) // 2)
+            y = frame.y() + max(0, (frame.height() - height) // 2)
+            x = min(max(screen.x() + 12, x), max(screen.x() + 12, screen.right() - width - 12))
+            y = min(max(screen.y() + 12, y), max(screen.y() + 12, screen.bottom() - height - 12))
+            panel.move(x, y)
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+
+    def _show_function_section(self, index: int):
+        stack = getattr(self, "function_stack", None)
+        buttons = getattr(self, "function_section_buttons", None)
+        if stack is None or not buttons:
+            return
+        index = max(0, min(index, stack.count() - 1))
+        stack.setCurrentIndex(index)
+        for i, button in enumerate(buttons):
+            current = i == index
+            button.blockSignals(True)
+            button.setChecked(current)
+            button.blockSignals(False)
+            button.setProperty("current", "true" if current else "false")
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
+
+    def _paint_steps(self, current: int):
+        chips = (
+            getattr(self, "step_pick", None),
+            getattr(self, "step_preview", None),
+            getattr(self, "step_execute", None),
+        )
+        if any(chip is None for chip in chips):
+            return
+        for index, chip in enumerate(chips, start=1):
+            if index == current:
+                chip.setStyleSheet(
+                    f"color:#FFF8F6;background:{RIBBON};border-radius:2px;"
+                    "padding:5px 12px;font-weight:700;")
+            elif index < current:
+                chip.setStyleSheet(
+                    f"color:{STAMP};background:{STAMP_SOFT};border-radius:2px;"
+                    "padding:5px 12px;font-weight:650;")
+            else:
+                chip.setStyleSheet(
+                    f"color:{MUTE};background:{PAPER_DEEP};border-radius:2px;"
+                    "padding:5px 12px;font-weight:500;")
+
+    def _sync_home_focus(self):
+        """主页只强调当前这一步。没有预览时不铺筛选和分类条。"""
+        if not hasattr(self, "home_empty"):
+            return
+        has_folder = bool(self.path_edit.text().strip())
+        has_plan = self.current_plan is not None and self._plan_valid
+        busy = bool(self._working or self._plan_working)
+        show_empty = not has_plan and not busy
+        self.home_empty.setVisible(show_empty)
+        if show_empty:
+            if not has_folder:
+                self.home_empty_title.setText("先选择要整理的文件夹")
+                self.home_empty_body.setText(
+                    "选好之后点「重新扫描」。这里只出现预览，"
+                    "核对勾选后再点「开始整理」，文件才会移动。")
+            else:
+                raw = self.path_edit.text().strip().rstrip("\\/")
+                name = os.path.basename(raw) or raw
+                self.home_empty_title.setText(f"扫描「{name}」")
+                self.home_empty_body.setText(
+                    "扫描只生成预览，不会移动文件。"
+                    "预览出来后核对勾选，再点右下角「开始整理」。")
+        if hasattr(self, "filter_host"):
+            self.filter_host.setVisible(has_plan)
+        if hasattr(self, "classifying_bar"):
+            self.classifying_bar.setVisible(has_folder)
+        if hasattr(self, "config_label"):
+            self.config_label.setVisible(has_folder)
+        layout = self.center_host.layout() if hasattr(self, "center_host") else None
+        if layout is not None and hasattr(self, "table"):
+            layout.setStretchFactor(self.home_empty, 1 if show_empty else 0)
+            layout.setStretchFactor(self.table, 0 if show_empty else 1)
+            self.table.setVisible(True)
+            self.table.setMaximumHeight(120 if show_empty else 16777215)
+
     def _mark_next_action(self):
         has_folder = bool(self.path_edit.text().strip())
         browse_next = self.btn_browse.isEnabled() and not has_folder
@@ -7124,6 +7463,14 @@ class MainWindow(QMainWindow):
         self._set_button_role(self.btn_scan, "primary" if scan_next else "")
         self._set_button_role(
             self.btn_execute, "primary" if execute_next else "")
+        if execute_next:
+            current = 3
+        elif has_folder:
+            current = 2
+        else:
+            current = 1
+        self._paint_steps(current)
+        self._sync_home_focus()
 
     def _update_button_states(self):
         self._sync_classifying_caption()
@@ -7132,6 +7479,7 @@ class MainWindow(QMainWindow):
             # 关闭等待期间不允许重新启用任何可启动业务任务的控件
             self.btn_execute.setEnabled(False)
             self.btn_undo.setEnabled(False)
+            self.btn_undo_files.setEnabled(False)
             self.btn_regenerate.setEnabled(False)
             self.btn_edit_rules.setEnabled(False)
             self.btn_edit_config.setEnabled(False)
@@ -7187,12 +7535,14 @@ class MainWindow(QMainWindow):
             )
         else:
             self.btn_execute.setEnabled(False)
-        # 撤销按钮
-        self.btn_undo.setEnabled(
+        # 两种撤销都只在最近一批还能撤销、且当前没有任务时打开。
+        undo_ready = (
             self._storage is not None
             and undo_is_available(self._storage)
             and not self._working and not self._plan_working
         )
+        self.btn_undo.setEnabled(undo_ready)
+        self.btn_undo_files.setEnabled(undo_ready)
         # 重新预览：只要已有扫描结果且不忙就可用（取消/失败后可重新生成）
         self.btn_regenerate.setEnabled(
             self.scan_result is not None
@@ -7296,7 +7646,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 batch = None
         if batch is None:
-            self.btn_undo.setText("撤销上一次")
+            self.btn_undo.setText("按批次撤销")
             return
         latest = batch.batch_id
         try:
@@ -7307,9 +7657,9 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         if batch.batch_id != latest:
-            self.btn_undo.setText(f"撤销批次 #{batch.batch_id}")
+            self.btn_undo.setText(f"按批次撤销 #{batch.batch_id}")
         else:
-            self.btn_undo.setText("撤销上一次")
+            self.btn_undo.setText("按批次撤销")
 
     def _set_preview_controls_enabled(self, enabled: bool):
         for w in (self.plan_search, self.type_filter, self.dir_filter,
@@ -7679,7 +8029,7 @@ class MainWindow(QMainWindow):
         box.setWindowModality(Qt.WindowModality.NonModal)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         box.addButton("知道了", QMessageBox.ButtonRole.AcceptRole)
-        undo_btn = box.addButton("撤销上一次", QMessageBox.ButtonRole.ActionRole)
+        undo_btn = box.addButton("按批次撤销", QMessageBox.ButtonRole.ActionRole)
         undo_btn.clicked.connect(lambda: self._undo_from_success(box))
         box.finished.connect(self._drop_execute_result_box)
         self._execute_result_box = box
@@ -7699,6 +8049,99 @@ class MainWindow(QMainWindow):
         if self._close_pending or self._closing:
             return
         QMessageBox.critical(self, "归档盒", f"执行整理时发生异常：\n{err}")
+
+    def on_undo_by_file(self):
+        """打开操作历史，让用户勾选要单独放回的文件。"""
+        if self._close_pending or self._closing:
+            return
+        if self._working or self._plan_working:
+            return
+        self.on_history()
+        dlg = getattr(self, "_history_dialog", None)
+        if dlg is not None:
+            dlg.focus_file_undo()
+
+    def on_undo_files(self, action_indexes):
+        """只撤销勾选的文件，不带动同一批里的其他文件。"""
+        if self._close_pending or self._closing:
+            return
+        if self._working or self._plan_working:
+            return
+        if self._storage is None or not undo_is_available(self._storage):
+            QMessageBox.information(self, "归档盒", "没有可撤销的批次。")
+            return
+        blocked = interrupted_batch_id(self._storage)
+        if blocked is not None:
+            reply = QMessageBox.question(
+                self, "有未核对的批次",
+                f"批次 #{blocked} 上次运行被中断，状态还没核对。\n\n"
+                "直接撤销无法保证不丢文件。要先「核对恢复」确认磁盘实际状态吗？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if reply == QMessageBox.Yes:
+                self.recover_interrupted_batch(blocked)
+            return
+        indexes = []
+        for raw in action_indexes or []:
+            try:
+                indexes.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        indexes = sorted(set(indexes))
+        if not indexes:
+            QMessageBox.information(self, "归档盒", "先勾选要放回原位置的文件。")
+            return
+        undo_batch = self._storage.get_undoable_batch()
+        chosen = []
+        if undo_batch is not None:
+            try:
+                wanted = set(indexes)
+                chosen = [
+                    action for action in self._storage.get_actions(undo_batch.batch_id)
+                    if action.action_index in wanted
+                    and action.status in ("moved", "conflict")
+                ]
+            except Exception:
+                chosen = []
+        if not chosen:
+            QMessageBox.information(
+                self, "归档盒", "勾选的记录里没有还能放回原位置的文件。")
+            return
+        names = [action.source_rel for action in chosen[:8]]
+        extra = len(chosen) - len(names)
+        parent = self
+        dlg = getattr(self, "_history_dialog", None)
+        if dlg is not None and dlg.isVisible():
+            parent = dlg
+        reply = QMessageBox(parent)
+        reply.setIcon(QMessageBox.Icon.Question)
+        reply.setWindowTitle("按文件撤销")
+        reply.setText(
+            f"只把这 {len(chosen)} 个文件放回原位置：\n"
+            + "\n".join(names)
+            + (f"\n…还有 {extra} 个" if extra else "")
+            + "\n\n同一批里没勾选的文件保持现状。"
+            "\n原路径被占用或文件已改过的，会停下并保留现状。"
+        )
+        undo_btn = reply.addButton("放回这些文件", QMessageBox.ButtonRole.AcceptRole)
+        keep_btn = reply.addButton("留下", QMessageBox.ButtonRole.RejectRole)
+        reply.setDefaultButton(keep_btn)
+        reply.exec()
+        if reply.clickedButton() is not undo_btn:
+            return
+        self._set_working(True, "撤销中……")
+        self.task.begin("undo", self._storage.root, phase="按文件撤销")
+        try:
+            self._undo_worker = UndoWorker(
+                self._storage.root, parent=self, action_indexes=indexes)
+            self._undo_worker.finished_ok.connect(self._on_undo_done)
+            self._undo_worker.failed.connect(self._on_undo_failed)
+            self._undo_worker.finished.connect(lambda: self._finish_task("undo"))
+            self._refresh_busy_ui("正在把勾选的文件放回原位置……")
+            self._undo_worker.start()
+        except Exception as e:
+            self._abort_task_start("undo", "撤销", e)
 
     def on_undo(self):
         if self._close_pending or self._closing:
@@ -7745,12 +8188,13 @@ class MainWindow(QMainWindow):
                 moved_n = 0
         reply = QMessageBox(self)
         reply.setIcon(QMessageBox.Icon.Question)
-        reply.setWindowTitle("撤销上一次")
+        reply.setWindowTitle("按批次撤销")
         when_text = _format_user_time(when)
         reply.setText(
-            f"将撤销批次 #{batch_no}"
+            f"将把批次 #{batch_no}"
             + (f"（{when_text}）" if when_text else "")
-            + f"，共 {moved_n} 个文件。\n\n"
+            + f"里已移动的 {moved_n} 个文件全部放回原位置。\n\n"
+            "只想放回其中几个时，先取消，再用「按文件撤销」勾选。\n\n"
             "注意：\n"
             "• 如果某些目标文件后来被你修改过，撤销时会保留你的修改\n"
             "• 如果原路径现在有新文件，撤销不会覆盖新文件\n"
@@ -7791,10 +8235,11 @@ class MainWindow(QMainWindow):
             self._import_learning_feedback(self._storage.display_root)
         self._update_button_states()
 
+        kind = "按文件撤销" if getattr(result, "by_file", False) else "按批次撤销"
         self.statusBar().showMessage(
-            f"撤销批次 #{result.batch_id}：{result.summary()}"
+            f"{kind} · 批次 #{result.batch_id}：{result.summary()}"
         )
-        msg = f"撤销批次 #{result.batch_id}\n\n{result.summary()}"
+        msg = f"{kind} · 批次 #{result.batch_id}\n\n{result.summary()}"
         if getattr(result, "notes", None):
             msg += "\n\n说明：\n" + "\n".join(result.notes[:20])
         if result.errors_list:
@@ -7814,6 +8259,12 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "归档盒",
                 msg + "\n\n已停止。剩余文件可以再次撤销。")
+        elif (getattr(result, "by_file", False) and result.restored > 0
+              and result.conflict == 0 and result.errors == 0):
+            tail = "勾选的文件已放回原位置。"
+            if result.remaining:
+                tail += "没勾选的仍留在整理后的位置。"
+            QMessageBox.information(self, "归档盒", msg + "\n\n" + tail)
         elif result.is_complete:
             QMessageBox.information(self, "归档盒", msg + "\n\n✓ 完整撤销成功！")
         elif result.restored > 0:
@@ -8565,12 +9016,34 @@ def main():
             border: 1px solid #CBD5E1;
         }
         QPushButton[role="primary"] {
-            background: #2563EB;
-            color: white;
+            background: #C23B22;
+            color: #FFF8F6;
             border: none;
-            font-weight: 600;
+            font-weight: 700;
         }
-        QPushButton[role="primary"]:hover { background: #1D4ED8; }
+        QPushButton[role="primary"]:hover { background: #9E2E1A; }
+        QPushButton#commandAction {
+            min-height: 42px;
+            min-width: 112px;
+            padding: 8px 18px;
+            font-size: 15px;
+        }
+        QPushButton#executeAction {
+            min-height: 44px;
+            min-width: 140px;
+            padding: 8px 22px;
+            font-size: 16px;
+            font-weight: 700;
+        }
+        QPushButton#functionMenu {
+            background: #FFFFFF;
+            color: #245B8C;
+            border: 1px solid #245B8C;
+            font-weight: 700;
+            padding: 6px 16px;
+            min-height: 34px;
+        }
+        QPushButton#functionMenu:hover { background: #E8F0F6; }
         QPushButton[role="nav"] {
             text-align: left;
             padding: 6px 10px;
@@ -8578,6 +9051,11 @@ def main():
             border-radius: 6px;
             background: #FFFFFF;
             color: #0F172A;
+            font-weight: 500;
+        }
+        QPushButton#sideMore {
+            text-align: left;
+            padding: 6px 28px 6px 10px;
             font-weight: 500;
         }
         QPushButton[role="nav"]:hover { background: #E2E8F0; }
@@ -8589,18 +9067,7 @@ def main():
             color: #1D4ED8;
             font-weight: 600;
         }
-        QToolButton[role="nav"] {
-            text-align: left;
-            padding: 6px 22px 6px 10px;
-            min-height: 28px;
-            border: 1px solid #D7DEE6;
-            border-radius: 6px;
-            background: #FFFFFF;
-            color: #0F172A;
-            font-weight: 500;
-        }
-        QToolButton[role="nav"]:hover { background: #E2E8F0; }
-        QToolButton[role="nav"]::menu-indicator {
+        QPushButton[role="nav"]::menu-indicator {
             subcontrol-origin: padding;
             subcontrol-position: center right;
             right: 4px;
