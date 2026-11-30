@@ -135,15 +135,11 @@ def _read_plain(path: str, limits: ContentLimits, started: float,
                 code: bool) -> ExtractionReport:
     del started
     size = os.path.getsize(path)
-    if size > limits.max_file_bytes:
-        return ExtractionReport(
-            "partial",
-            f"文件有 {size} 字节，超过上限 {limits.max_file_bytes}，未读取正文")
     with open(path, "rb") as handle:
         raw = handle.read(limits.max_chars * 4 + 1)
     text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     reason = ""
-    if len(text) > limits.max_chars or size > len(raw):
+    if size > limits.max_file_bytes or len(text) > limits.max_chars or size > len(raw):
         text = text[:limits.max_chars]
         reason = f"已索引前 {limits.max_chars} 个字符，后面未读"
     label = "代码" if code else "正文"

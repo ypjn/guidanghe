@@ -1,0 +1,103 @@
+"""放置代理自己的状态。打开时间不放进用户文件夹。"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+
+from scheme_store import app_data_dir
+
+
+def opens_db_path() -> str:
+    return os.path.join(app_data_dir(), "library", "opens.db")
+
+
+def heat_db_path() -> str:
+    return os.path.join(app_data_dir(), "library", "heat.db")
+
+
+def _heat_conn() -> sqlite3.Connection:
+    path = heat_db_path()
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS pins (
+            node_id TEXT PRIMARY KEY
+        )
+        """
+    )
+    return conn
+
+
+def pin_node(node_id: str) -> None:
+    conn = _heat_conn()
+    try:
+        conn.execute("INSERT OR IGNORE INTO pins(node_id) VALUES (?)", (node_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def unpin_node(node_id: str) -> None:
+    conn = _heat_conn()
+    try:
+        conn.execute("DELETE FROM pins WHERE node_id = ?", (node_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def is_pinned(node_id: str) -> bool:
+    if not os.path.isfile(heat_db_path()):
+        return False
+    conn = _heat_conn()
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM pins WHERE node_id = ?",
+            (node_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return row is not None
+
+
+def record_open(node_id: str, opened_at: str) -> None:
+    path = opens_db_path()
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS opens (
+                node_id TEXT NOT NULL,
+                opened_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO opens(node_id, opened_at) VALUES (?, ?)",
+            (node_id, opened_at),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def opens_for(node_id: str) -> list[str]:
+    path = opens_db_path()
+    if not os.path.isfile(path):
+        return []
+    conn = sqlite3.connect(path)
+    try:
+        rows = conn.execute(
+            "SELECT opened_at FROM opens WHERE node_id=? ORDER BY rowid",
+            (node_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [row[0] for row in rows]

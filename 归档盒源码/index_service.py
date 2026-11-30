@@ -440,7 +440,7 @@ def _apply_deletions(store, spec, generation, listed, seen, report) -> None:
         (spec.space_id,)).fetchall()
     stale = []
     for row in rows:
-        if row["path_key"] in seen:
+        if row["path_key"] in seen or row["availability"] == "cold":
             continue
         parent = row["rel_path"].rsplit("/", 1)[0] if "/" in row["rel_path"] else ""
         if parent in listed:

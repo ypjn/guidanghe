@@ -422,7 +422,7 @@ class ContentTests(unittest.TestCase):
         self.addCleanup(upgraded.close)
         version = upgraded.conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"]
-        self.assertEqual(version, "3")
+        self.assertEqual(version, "4")
         space_cols = {
             row[1] for row in upgraded.conn.execute("PRAGMA table_info(spaces)")}
         self.assertIn("volume_id", space_cols)

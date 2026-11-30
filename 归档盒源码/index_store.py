@@ -16,7 +16,7 @@ from typing import Optional
 
 import scheme_store
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 ENV_INDEX_DB = "ARCHIVEBOX_INDEX_DB"
 
 CONTENT_DDL = """
@@ -256,6 +256,9 @@ class IndexStore:
             version = 2
         if version == 2 and SCHEMA_VERSION >= 3:
             self._migrate_v2_to_v3()
+            version = 3
+        if version == 3 and SCHEMA_VERSION >= 4:
+            self._migrate_v3_to_v4()
             return
         if version != SCHEMA_VERSION:
             raise IndexStoreError(
@@ -297,8 +300,17 @@ class IndexStore:
                     """,
                     (volume_id, filesystem, online, now, row["space_id"]))
             self.conn.execute(
-                "UPDATE meta SET value=? WHERE key='schema_version'",
-                (str(SCHEMA_VERSION),))
+                "UPDATE meta SET value='3' WHERE key='schema_version'")
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def _migrate_v3_to_v4(self) -> None:
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                "UPDATE meta SET value='4' WHERE key='schema_version'")
             self.conn.commit()
         except Exception:
             self.conn.rollback()
@@ -501,10 +513,22 @@ class IndexStore:
         self.conn.execute(
             """
             UPDATE files SET availability='offline', indexed_at=?
-            WHERE space_id=? AND present=1 AND availability NOT IN ('excluded','deleted','link')
+            WHERE space_id=? AND present=1 AND availability NOT IN ('excluded','deleted','link','cold')
             """,
             (now, space_id))
         self.conn.commit()
+
+    def set_availability(self, space_id: str, path_key: str, availability: str, now: str) -> None:
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                "UPDATE files SET availability=?, indexed_at=? WHERE space_id=? AND path_key=?",
+                (availability, now, space_id, path_key),
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
 
     def space_online_map(self) -> dict[str, tuple[bool, str]]:
         rows = self.conn.execute(
