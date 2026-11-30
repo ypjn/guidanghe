@@ -6,19 +6,21 @@ import os
 import threading
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QSplitter,
     QTextBrowser,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
 )
 
@@ -236,17 +238,40 @@ class AiConsultDialog(QDialog):
         left = QVBoxLayout()
         left_widget = self._wrap_vbox(left)
         left_title = QLabel("本地结构摘要")
-        left_title.setStyleSheet("font-weight:600;color:#0F172A;")
+        left_title.setStyleSheet(f"font-weight:600;color:{INK};font-size:14px;")
         left.addWidget(left_title)
-        self.snapshot_view = QPlainTextEdit()
-        self.snapshot_view.setReadOnly(True)
-        self.snapshot_view.setPlaceholderText("扫描后会显示目录骨架与类型统计…")
-        self.snapshot_view.setStyleSheet(
-            f"QPlainTextEdit {{ background:#FFFFFF; color:{INK}; "
-            f"border:1px solid {LINE}; border-radius:10px; padding:8px; "
-            "font-size:13px; }"
+        self.snapshot_summary = QLabel("扫描后按目录和文件名分开列出。")
+        self.snapshot_summary.setWordWrap(True)
+        self.snapshot_summary.setStyleSheet(
+            f"color:{MUTE};font-size:13px;padding-bottom:4px;")
+        left.addWidget(self.snapshot_summary)
+        self.snapshot_tree = QTreeWidget()
+        self.snapshot_tree.setColumnCount(2)
+        self.snapshot_tree.setHeaderLabels(["名称", "说明"])
+        self.snapshot_tree.setIndentation(16)
+        self.snapshot_tree.setAnimated(False)
+        self.snapshot_tree.setAlternatingRowColors(True)
+        self.snapshot_tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.snapshot_tree.setRootIsDecorated(True)
+        self.snapshot_tree.setUniformRowHeights(True)
+        header = self.snapshot_tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self.snapshot_tree.setColumnWidth(1, 168)
+        self.snapshot_tree.setStyleSheet(
+            f"QTreeWidget {{ background: #FFFFFF; color: {INK};"
+            f" border: 1px solid {LINE}; border-radius: 6px; font-size: 14px; }}"
+            "QTreeWidget::item { padding: 5px 4px; }"
+            "QTreeWidget::item:selected { background: #E8F0F6; color: #161B22; }"
+            f"QHeaderView::section {{ background: {WHITE}; color: {MUTE};"
+            f" padding: 6px 8px; border: 0px; border-bottom: 1px solid {LINE};"
+            " font-size: 12px; font-weight: 600; }"
         )
-        left.addWidget(self.snapshot_view, stretch=1)
+        left.addWidget(self.snapshot_tree, stretch=1)
+        # 验收脚本仍读取这段纯文本；界面上不展示，避免和树挤在一起。
+        self.snapshot_view = QTextBrowser()
+        self.snapshot_view.hide()
         splitter.addWidget(left_widget)
 
         right = QVBoxLayout()
@@ -339,6 +364,85 @@ class AiConsultDialog(QDialog):
         bottom.addWidget(self.btn_make_plan)
         outer.addLayout(bottom)
         self.feedback = install(outer, self.status)
+
+    def _show_snapshot(self, snapshot: ai_consult.SpaceSnapshot):
+        types = sorted(snapshot.type_counts.items(), key=lambda item: -item[1])
+        type_line = " · ".join(f"{kind} {count}" for kind, count in types)
+        summary = (
+            f"已扫描 {snapshot.file_count} 个文件，列出 {snapshot.dir_count} 个目录。"
+        )
+        if type_line:
+            summary += "\n" + type_line
+        if snapshot.notes:
+            summary += "\n" + " ".join(snapshot.notes)
+        self.snapshot_summary.setText(summary)
+
+        bold = QFont(self.font())
+        bold.setBold(True)
+        self.snapshot_tree.clear()
+
+        dir_root = QTreeWidgetItem(["目录", f"{snapshot.dir_count} 个"])
+        dir_root.setFont(0, bold)
+        self.snapshot_tree.addTopLevelItem(dir_root)
+        stack: list[tuple[int, QTreeWidgetItem]] = [(0, dir_root)]
+        for entry in snapshot.directories:
+            label = f"{entry.file_count} 个文件"
+            if entry.subdir_count:
+                label += f" · {entry.subdir_count} 个子目录"
+            node = QTreeWidgetItem([f"{entry.name}/", label])
+            node.setToolTip(0, entry.rel or entry.name)
+            node.setToolTip(1, label)
+            while stack and stack[-1][0] >= entry.depth:
+                stack.pop()
+            parent = stack[-1][1] if stack else dir_root
+            parent.addChild(node)
+            stack.append((entry.depth, node))
+        if not snapshot.directories:
+            dir_root.addChild(QTreeWidgetItem(["没有可列出的子目录", ""]))
+
+        file_root = QTreeWidgetItem(["文件样例", "每种只列几份"])
+        file_root.setFont(0, bold)
+        self.snapshot_tree.addTopLevelItem(file_root)
+        shown = 0
+        for kind, count in types:
+            paths = snapshot.samples_by_type.get(kind, [])
+            listed = len(paths)
+            note = f"共 {count} 个"
+            if listed and listed < count:
+                note += f"，列出 {listed} 个"
+            group = QTreeWidgetItem([kind, note])
+            group.setFont(0, bold)
+            for path in paths:
+                folder, _, name = path.rpartition("/")
+                leaf = QTreeWidgetItem([name or path, folder or "根目录"])
+                leaf.setToolTip(0, path)
+                leaf.setToolTip(1, path)
+                group.addChild(leaf)
+                shown += 1
+            file_root.addChild(group)
+        if snapshot.root_files:
+            loose = QTreeWidgetItem(
+                ["根目录散落文件", f"列出 {len(snapshot.root_files)} 个"])
+            loose.setFont(0, bold)
+            for name in snapshot.root_files:
+                leaf = QTreeWidgetItem([name, "根目录"])
+                leaf.setToolTip(0, name)
+                loose.addChild(leaf)
+            file_root.addChild(loose)
+        if shown == 0 and not snapshot.root_files:
+            file_root.addChild(QTreeWidgetItem(["没有可列出的文件样例", ""]))
+        self.snapshot_tree.expandToDepth(1)
+
+        lines = [summary]
+        for entry in snapshot.directories:
+            lines.append(
+                f"{'  ' * max(0, entry.depth - 1)}{entry.name}/  "
+                f"{entry.file_count} 个文件")
+        for kind, count in types:
+            lines.append(f"[{kind}] {count}")
+            for path in snapshot.samples_by_type.get(kind, []):
+                lines.append(f"  {path}")
+        self.snapshot_view.setPlainText("\n".join(lines))
 
     def _sidebar_greeting(self) -> str:
         return (
@@ -525,9 +629,8 @@ class AiConsultDialog(QDialog):
         if self._closing:
             return
         self.snapshot = snapshot
-        view = getattr(self, "snapshot_view", None)
-        if view is not None:
-            view.setPlainText(snapshot.text)
+        if not self.embedded:
+            self._show_snapshot(snapshot)
         self.status.setText(
             f"扫描完成：约 {snapshot.file_count} 个文件，"
             f"{snapshot.dir_count} 个目录。")

@@ -50,6 +50,15 @@ _ALLOWED_DIRECTIONS = {"课程", "竞赛", "项目", "校园事务", "待定"}
 
 
 @dataclass
+class DirectorySummary:
+    name: str
+    depth: int
+    subdir_count: int
+    file_count: int
+    rel: str = ""
+
+
+@dataclass
 class SpaceSnapshot:
     root: str
     text: str
@@ -57,6 +66,9 @@ class SpaceSnapshot:
     file_count: int = 0
     type_counts: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    directories: list[DirectorySummary] = field(default_factory=list)
+    root_files: list[str] = field(default_factory=list)
+    samples_by_type: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _skip_dir_name(name: str) -> bool:
@@ -81,8 +93,7 @@ def summarize_space(root: str, *, cancel_event=None,
     type_counts: Counter[str] = Counter()
     samples: dict[str, list[str]] = {}
     top_files: list[str] = []
-    dir_lines: list[str] = []
-    dir_count = 0
+    directories: list[DirectorySummary] = []
     file_count = 0
     notes: list[str] = []
 
@@ -92,7 +103,6 @@ def summarize_space(root: str, *, cancel_event=None,
     if progress_cb:
         progress_cb("正在扫描目录结构…")
 
-    root_depth = root.rstrip("\\/").count(os.sep)
     for dirpath, dirnames, filenames in os.walk(root):
         if cancelled():
             notes.append("扫描被取消，摘要可能不完整。")
@@ -104,17 +114,17 @@ def summarize_space(root: str, *, cancel_event=None,
         if depth > _MAX_DEPTH:
             dirnames[:] = []
             continue
-        if rel_dir != "." and dir_count < _MAX_DIRS:
-            dir_count += 1
-            indent = "  " * max(0, depth - 1)
-            child_dirs = len(dirnames)
-            child_files = sum(1 for name in filenames if not name.startswith("."))
-            dir_lines.append(
-                f"{indent}{os.path.basename(dirpath) or rel_dir}/"
-                f"  ({child_dirs} 子目录, {child_files} 文件)")
-        elif rel_dir != "." and dir_count >= _MAX_DIRS:
-            dirnames[:] = []
-            continue
+        if rel_dir != ".":
+            if len(directories) >= _MAX_DIRS:
+                dirnames[:] = []
+                continue
+            directories.append(DirectorySummary(
+                name=os.path.basename(dirpath) or rel_dir,
+                depth=depth,
+                subdir_count=len(dirnames),
+                file_count=sum(1 for name in filenames if not name.startswith(".")),
+                rel=rel_dir.replace("\\", "/"),
+            ))
 
         for name in filenames:
             if name.startswith("."):
@@ -132,6 +142,7 @@ def summarize_space(root: str, *, cancel_event=None,
         if progress_cb and file_count and file_count % 400 == 0:
             progress_cb(f"已看到 {file_count} 个文件…")
 
+    dir_count = len(directories)
     if dir_count >= _MAX_DIRS:
         notes.append(f"目录较多，摘要只列出前 {_MAX_DIRS} 个文件夹。")
     if file_count == 0:
@@ -145,7 +156,14 @@ def summarize_space(root: str, *, cancel_event=None,
         "",
         "目录骨架：",
     ]
-    lines.extend(dir_lines or ["  （没有可列的子目录）"])
+    if directories:
+        lines.extend(
+            f"{'  ' * (entry.depth - 1)}{entry.name}/"
+            f"  ({entry.subdir_count} 子目录, {entry.file_count} 文件)"
+            for entry in directories
+        )
+    else:
+        lines.append("  （没有可列的子目录）")
     if top_files:
         lines.append("")
         lines.append("根目录散落文件（抽样）：")
@@ -154,7 +172,12 @@ def summarize_space(root: str, *, cancel_event=None,
         lines.append("")
         lines.append("各类型抽样路径：")
         for kind, paths in samples.items():
-            lines.append(f"  [{kind}] " + "；".join(paths))
+            lines.append(f"  [{kind}]")
+            for path in paths:
+                folder, _, name = path.rpartition("/")
+                lines.append(f"    {name}")
+                if folder:
+                    lines.append(f"      位于 {folder}")
     if notes:
         lines.append("")
         lines.append("备注：" + "；".join(notes))
@@ -166,6 +189,9 @@ def summarize_space(root: str, *, cancel_event=None,
         file_count=file_count,
         type_counts=dict(type_counts),
         notes=notes,
+        directories=directories,
+        root_files=top_files,
+        samples_by_type=samples,
     )
 
 
