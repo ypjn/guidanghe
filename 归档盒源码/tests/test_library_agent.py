@@ -378,6 +378,54 @@ class LibraryAgentTests(unittest.TestCase):
         for source in pathlib.Path(REPO, "资料库").glob("*.py"):
             self.assertNotIn("归档盒源码", source.read_text(encoding="utf-8"))
 
+    def test_pull_records_remote_names_without_downloading(self):
+        from content_search import search_files
+        from index_service import _path_key, update_space
+        from index_store import SearchQuery
+        from library_agent import pull_remote
+        from library_state import cursor_path, load_cursor
+        from 资料库.directory import directory_node_id
+
+        root, spec, store = self._indexed_space({"留下.txt": "本地正文\n"})
+        local = os.path.join(root, "留下.txt")
+        with open(local, "rb") as handle:
+            local_bytes = handle.read()
+        client = self._library()
+        remote = os.path.join(self.tmp, "远程笔记.txt")
+        with open(remote, "wb") as handle:
+            handle.write("另一台的正文\n".encode())
+        client.upload_file(remote, node_id=directory_node_id("远程笔记.txt"))
+        other = os.path.join(self.tmp, "留下.txt")
+        with open(other, "wb") as handle:
+            handle.write(b"other-device")
+        client.upload_file(other, node_id=directory_node_id("留下.txt"))
+        added = pull_remote(client, store, spec.space_id)
+        self.assertEqual(added, ["远程笔记.txt"])
+        self.assertFalse(os.path.exists(os.path.join(root, "远程笔记.txt")))
+        with open(local, "rb") as handle:
+            self.assertEqual(handle.read(), local_bytes)
+        self.assertEqual(
+            store.get_file(spec.space_id, _path_key("留下.txt"))["availability"], "online")
+        cold = store.get_file(spec.space_id, _path_key("远程笔记.txt"))
+        self.assertEqual(cold["availability"], "cold")
+        self.assertEqual(cold["present"], 1)
+        hits = search_files(store, SearchQuery(text="远程笔记", scope="name")).hits
+        self.assertEqual([hit.rel_path for hit in hits], ["远程笔记.txt"])
+        self.assertEqual(hits[0].availability, "cold")
+        self.assertGreater(load_cursor(), 0)
+        self.assertTrue(cursor_path().startswith(os.environ["ARCHIVEBOX_APP_DIR"]))
+        self.assertFalse(os.path.exists(os.path.join(root, "cursor.json")))
+        self.assertEqual(pull_remote(client, store, spec.space_id), [])
+        report = update_space(spec.space_id, store=store, read_content=True)
+        self.assertTrue(report.completed, report.errors)
+        self.assertEqual(
+            store.get_file(spec.space_id, _path_key("远程笔记.txt"))["availability"], "cold")
+        kept = load_cursor()
+        self.servers[-1].shutdown()
+        self.servers[-1].server_close()
+        self.assertEqual(pull_remote(client, store, spec.space_id), [])
+        self.assertEqual(load_cursor(), kept)
+
     def _indexed_space(self, files: dict[str, str]):
         from index_service import register_space, update_space
         from index_store import IndexStore

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 
@@ -86,6 +87,36 @@ def record_open(node_id: str, opened_at: str) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def cursor_path() -> str:
+    return os.path.join(app_data_dir(), "library", "cursor.json")
+
+
+def load_cursor() -> int:
+    path = cursor_path()
+    if not os.path.isfile(path):
+        return 0
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return max(0, int(data.get("rev") or 0))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError, AttributeError):
+        return 0
+
+
+def save_cursor(rev: int) -> None:
+    path = cursor_path()
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump({"rev": max(0, int(rev))}, handle)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
 
 
 def opens_for(node_id: str) -> list[str]:

@@ -16,8 +16,9 @@ if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
 from index_content import extract_document
-from index_service import _path_key
-from library_state import opens_db_path, record_open
+from index_service import _file_id, _path_key
+from library_state import load_cursor, opens_db_path, record_open, save_cursor
+from scanner import classify_type
 from 资料库.blocks import LibraryError
 from 资料库.directory import directory_node_id
 from 资料库.hashing import sha256_file
@@ -123,6 +124,71 @@ def open_cold(
                 os.remove(temp)
             except OSError:
                 pass
+
+
+def pull_remote(client, store, space_id: str) -> list[str]:
+    """把别的设备已经提交的文件名记进本机索引。不下载正文。"""
+    since = load_cursor()
+    try:
+        changes = client.pull(since)
+    except (LibraryError, OSError):
+        return []
+    spec = store.get_space(space_id)
+    if spec is None:
+        return []
+    generation = store.generation(space_id)
+    added: list[str] = []
+    last = since
+    for change in changes:
+        last = max(last, int(change.rev))
+        name = _remote_file_name(change)
+        if name is None:
+            continue
+        key = _path_key(name)
+        if store.get_file(space_id, key) is not None:
+            continue
+        written = store.write_file(
+            generation,
+            {
+                "file_id": _file_id(space_id, key),
+                "space_id": space_id,
+                "rel_path": name,
+                "path_key": key,
+                "name": name,
+                "file_type": classify_type(name),
+                "size": int(change.payload.get("size") or 0),
+                "mtime_ns": int(change.payload.get("mtime_ns") or 0),
+                "ctime_ns": 0,
+                "dev": 0,
+                "ino": 0,
+                "content_sha256": str(change.payload.get("content_id") or ""),
+                "availability": "cold",
+                "index_state": "metadata",
+                "parser_version": 0,
+                "indexed_at": datetime.now().isoformat(timespec="seconds"),
+                "exclude_reason": "",
+                "present": 1,
+            },
+        )
+        if written == "written":
+            added.append(name)
+    if last != since:
+        save_cursor(last)
+    return added
+
+
+def _remote_file_name(change) -> str | None:
+    if change.op != "upsert":
+        return None
+    payload = change.payload or {}
+    if payload.get("kind") != "file":
+        return None
+    if payload.get("parent_id"):
+        return None
+    name = payload.get("name")
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in {".", ".."}:
+        return None
+    return name
 
 
 def main(argv: list[str] | None = None) -> int:
