@@ -34,7 +34,16 @@ fi
 
 "$PYBIN" -c 'import PyInstaller, PySide6'
 
+if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
+  echo "工作区还有未提交改动，不能把当前 HEAD 写成这只成品包的构建提交。" >&2
+  git -C "$ROOT" status --short >&2
+  exit 1
+fi
 COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [[ -z "$COMMIT" || "$COMMIT" == "unknown" ]]; then
+  echo "无法取得构建提交，停止打包。" >&2
+  exit 1
+fi
 IDENT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/archivebox-identity.XXXXXX")"
 cleanup() {
   rm -rf "$IDENT_DIR"

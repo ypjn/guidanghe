@@ -100,12 +100,59 @@ Add-Check "smoke_imports" ($LASTEXITCODE -eq 0) "exit=$LASTEXITCODE"
 & $RuntimePy -m 资料库.directory --help | Out-Null
 Add-Check "library_directory_help" ($LASTEXITCODE -eq 0) "exit=$LASTEXITCODE"
 
+# 与 归档盒源码/product_acceptance.py 的 PACKAGED_ACCEPTANCE 顺序一致。
+# reopen-undo 复用 organize 的工作目录；upgrade-check 复用 upgrade-seed 的目录和用户数据。
+$AcceptanceCommands = @(
+    "imports",
+    "organize",
+    "reopen-undo",
+    "learning-agent",
+    "backup-roundtrip",
+    "upgrade-seed",
+    "upgrade-check",
+    "smoke-gui"
+)
+$AcceptanceWork = @{
+    "imports" = "imports"
+    "organize" = "organize"
+    "reopen-undo" = "organize"
+    "learning-agent" = "learning"
+    "backup-roundtrip" = "backup"
+    "upgrade-seed" = "upgrade"
+    "upgrade-check" = "upgrade"
+    "smoke-gui" = "smoke"
+}
 $AcceptWork = Join-Path $EvidenceDir "accept-workdir"
 New-Item -ItemType Directory -Force -Path $AcceptWork | Out-Null
-$Proc = Start-Process -FilePath $Exe `
-    -ArgumentList @("--product-acceptance", "smoke-gui", $AcceptWork) `
-    -WorkingDirectory (Join-Path $Root "app") -PassThru -Wait -NoNewWindow
-Add-Check "smoke_gui_exit" ($Proc.ExitCode -eq 0) "exit=$($Proc.ExitCode)"
+$CurrentExe = $Exe
+foreach ($Command in $AcceptanceCommands) {
+    if ($Command -eq "upgrade-seed") {
+        $env:ARCHIVEBOX_APP_DIR = Join-Path $AcceptWork "upgrade-appdata"
+        $env:ARCHIVEBOX_LOG_DIR = Join-Path $AcceptWork "upgrade-logs"
+        New-Item -ItemType Directory -Force -Path $env:ARCHIVEBOX_APP_DIR, $env:ARCHIVEBOX_LOG_DIR | Out-Null
+    }
+    if ($Command -eq "upgrade-check") {
+        $CopyRoot = Join-Path $ExtractRoot "replaced-app"
+        if (Test-Path $CopyRoot) { Remove-Item -Recurse -Force $CopyRoot }
+        Copy-Item -Recurse -Force $Root $CopyRoot
+        $CurrentExe = Join-Path $CopyRoot "归档盒.exe"
+    }
+    if ($Command -eq "smoke-gui") {
+        $CurrentExe = $Exe
+        $env:QT_QPA_PLATFORM = "offscreen"
+    } else {
+        Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+    }
+    $WorkDir = Join-Path $AcceptWork $AcceptanceWork[$Command]
+    New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+    $Proc = Start-Process -FilePath $CurrentExe `
+        -ArgumentList @("--product-acceptance", $Command, $WorkDir) `
+        -WorkingDirectory (Split-Path $CurrentExe -Parent) `
+        -PassThru -Wait -NoNewWindow
+    $Code = $Proc.ExitCode
+    if ($null -eq $Code) { $Code = -1 }
+    Add-Check "${Command}_exit" ($Code -eq 0) "exit=$Code exe=$CurrentExe"
+}
 
 $After = Get-TreeFingerprint $Root
 $Report.fingerprint_after = $After

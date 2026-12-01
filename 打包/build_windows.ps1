@@ -57,6 +57,10 @@ if (-not $Commit) { $Commit = "unknown" }
 if ($Commit -eq "unknown" -and -not $AllowUnknownCommit) {
     throw "Cannot resolve git commit; refuse release build (use -AllowUnknownCommit to override)"
 }
+$Dirty = (& git -C $Root status --porcelain)
+if ($Dirty) {
+    throw "工作区还有未提交改动，不能把当前 HEAD 写成这只成品包的构建提交。"
+}
 $Version = & $PythonExe -c "import sys; sys.path.insert(0, r'$Src'); from app_metadata import APP_VERSION; print(APP_VERSION)"
 Assert-ExitCode "read-version" $LASTEXITCODE
 $Version = ($Version | Select-Object -Last 1).ToString().Trim()
