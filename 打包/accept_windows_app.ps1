@@ -11,7 +11,9 @@ if (-not $ExtractRoot) {
     $ExtractRoot = Join-Path $env:TEMP ("ArchiveBox Accept " + [guid]::NewGuid().ToString("N").Substring(0, 8))
 }
 New-Item -ItemType Directory -Force -Path $EvidenceDir | Out-Null
+$EvidenceDir = (Resolve-Path $EvidenceDir).Path
 New-Item -ItemType Directory -Force -Path $ExtractRoot | Out-Null
+$ExtractRoot = [System.IO.Path]::GetFullPath($ExtractRoot)
 
 Write-Host "extract: $ExtractRoot"
 Expand-Archive -Path $ZipPath -DestinationPath $ExtractRoot -Force
@@ -49,6 +51,13 @@ Add-Check "commit_not_unknown" ($IdentityObj.commit -and $IdentityObj.commit -ne
 
 $env:PYTHONPATH = $null
 $env:ARCHIVEBOX_BUILD_PYTHON = $null
+$env:ARCHIVEBOX_APP_DIR = $null
+$env:ARCHIVEBOX_LOG_DIR = $null
+$env:ARCHIVEBOX_INDEX_DB = $null
+$env:QT_QPA_PLATFORM = $null
+$env:PYTHONDONTWRITEBYTECODE = "1"
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
 
 function Get-TreeFingerprint([string]$Path) {
     $files = Get-ChildItem $Path -Recurse -File | Sort-Object FullName

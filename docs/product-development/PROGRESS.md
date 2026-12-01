@@ -238,6 +238,28 @@ powershell -File 打包/build_windows.ps1 -PythonExe .venv\Scripts\python.exe -G
 见 `docs/product-development/ACCEPTANCE.md`。固定提交 `af1a5d2`；ZIP SHA-256 `95eee7d2c5db1e649ddea46027fe9987c985a3c6a0b2efde6952491f2f737305`；`归档盒.exe` smoke-gui 退出码 0。真盘仍待用户指定目录。Mac 见下节。
 
 
+## 手册 D · Windows 归档代理（2026-12-01）
+
+分支：`product/desktop-finish-win`。不改 `main.py` 网络；不改 `LibraryClient` 既有语义。
+
+已完成（本机 `127.0.0.1`）：
+- `library_agent` CLI：`init` / `status` / `pull` / `archive` / `open`，状态在 `%APPDATA%/归档盒/library`
+- Windows 路径：POSIX 节点 id、拒盘符根/主目录、`%TEMP%` 子目录可作空间、junction 逃逸拒绝
+- 免安装包带上包根 `资料库/`；`python*._pth` 增加 `..`；accept 冒烟含 `import 资料库` 与 `python -m 资料库.directory --help`
+- unittest：`资料库.tests.*` 与 `tests.test_library_agent` / `test_library_heat` 退出码 0
+
+构建与包验收（提交 `d1fb3a97`，版本 1.8.3）：
+- ZIP：`打包/dist/归档盒-1.8.3-windows-x64.zip`
+- SHA-256：`3910b42f3c74c7e232be19c093fcc7fd8fa81cbf83f8d52701a4a523a487888f`
+- `accept_windows_app.ps1` 退出码 0；证据 `docs/product-development/evidence/batchD-win/`
+- 验收脚本改为绝对工作目录，并禁止冒烟写入 `__pycache__`，避免改包指纹
+
+待用户 / 待 Mac：
+- 跨机：Mac 上把库重新拉起 `http://100.119.100.74:8787`（`~/归档盒库`）后再联调
+- 真盘：指定只读资料目录与可写测试目录后跑 `打包/windows_volume_realdisk_check.py`
+- Mac DMG / 公证仍在 Mac 侧
+
+
 ## D Mac 兼容与 DMG（2026-11-23）
 
 机器：macOS，Apple 芯片 arm64，Python 3.14.8，PySide6 6.12.0，PyInstaller 6.22.3。

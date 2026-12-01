@@ -7,9 +7,10 @@
 
 ## 固定候选
 
-固定源码提交：`af1a5d21ffd1b75435adeef032b4b88198a7eb22`（构建身份写入 `app/build_identity.json`）。  
-Windows ZIP：`打包/dist/归档盒-1.8.1-windows-x64.zip`  
-SHA-256：`95eee7d2c5db1e649ddea46027fe9987c985a3c6a0b2efde6952491f2f737305`
+历史固定提交：`af1a5d21ffd1b75435adeef032b4b88198a7eb22`（1.8.1）。  
+当前手册 D 包：提交 `d1fb3a97c16ad6fa3420a01a426a2cefecf6474e`，版本 1.8.3。  
+Windows ZIP：`打包/dist/归档盒-1.8.3-windows-x64.zip`  
+SHA-256：`3910b42f3c74c7e232be19c093fcc7fd8fa81cbf83f8d52701a4a523a487888f`
 
 ## 覆盖矩阵
 
@@ -18,9 +19,11 @@ SHA-256：`95eee7d2c5db1e649ddea46027fe9987c985a3c6a0b2efde6952491f2f737305`
 | 备份 UI 入口 / 预览作废 / 取消 | 离屏通过 | `test_product_backup*.py` EXIT=0 |
 | 卷序列号 / junction 越界 | 夹具通过 | `test_product_volume.py` EXIT=0 |
 | 真盘登记→离线→重连 | 待测 | 等用户指定只读资料目录与可写测试目录 |
-| 独立 ZIP 启动 / smoke-gui | 通过 | `归档盒.exe --product-acceptance smoke-gui` EXIT=0 |
-| 包内不写日志 | 通过 | 运行后包根无 `启动日志.txt` |
-| Mac DMG / 原生 | 未测 | 交 Mac 执行 D |
+| 独立 ZIP 启动 / smoke-gui | 通过 | `归档盒.exe --product-acceptance smoke-gui` EXIT=0（1.8.3 复验） |
+| 包内不写日志 / 不写 pyc | 通过 | 运行后包指纹不变；包根无 `启动日志.txt` |
+| 包内资料库 | 通过 | `资料库/__init__.py`；`python -m 资料库.directory --help` |
+| library_agent / 冷归档 unittest | 通过 | 本机 `127.0.0.1`；跨机等 Mac `:8787` |
+| Mac DMG / 原生 | 未测 | 交 Mac 重打 1.8.3 |
 | OCR 捆绑 | 未纳入便携核心包 | `requirements-windows-portable.txt` 仅 PySide6+pypdf |
 
 ## 成立问题与修复
