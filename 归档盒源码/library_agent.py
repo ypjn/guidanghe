@@ -8,6 +8,7 @@ import shutil
 import sys
 import unicodedata
 import urllib.parse
+from dataclasses import dataclass, field
 from datetime import datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -68,7 +69,7 @@ def archive_file(
         return False
     node_id = directory_node_id(posix)
     try:
-        client.upload_file(path, node_id=node_id)
+        client.upload_file(path, node_id=node_id, name=posix)
     except (LibraryError, OSError):
         return False
     now = datetime.now().isoformat(timespec="seconds")
@@ -130,22 +131,39 @@ def open_cold(
                 pass
 
 
+@dataclass
+class RemoteSync:
+    added: list[str] = field(default_factory=list)
+    conflicts: list[dict] = field(default_factory=list)
+
+
 def pull_remote(client, store, space_id: str) -> list[str]:
     """把别的设备已经提交的文件名记进本机索引。不下载正文。"""
+    return sync_remote(client, store, space_id).added
+
+
+def sync_remote(client, store, space_id: str) -> RemoteSync:
+    """记下新增路径，并带回尚未选择的内容冲突。连不上时两边都空，不改游标。"""
     since = load_cursor()
     try:
         changes = client.pull(since)
     except (LibraryError, OSError):
-        return []
+        return RemoteSync([], [])
     spec = store.get_space(space_id)
     if spec is None:
-        return []
+        return RemoteSync([], [])
     generation = store.generation(space_id)
     added: list[str] = []
+    conflicts: list[dict] = []
     last = since
     for change in changes:
         last = max(last, int(change.rev))
-        name = _remote_file_name(change)
+        if change.op == "conflict":
+            item = _conflict_item(change)
+            if item is not None:
+                conflicts.append(item)
+            continue
+        name = _remote_rel_path(client, change)
         if name is None:
             continue
         key = _path_key(name)
@@ -156,7 +174,7 @@ def pull_remote(client, store, space_id: str) -> list[str]:
             {
                 "file_id": _file_id(space_id, key),
                 "space_id": space_id,
-                "rel_path": name,
+                "rel_path": name.replace("/", os.sep),
                 "path_key": key,
                 "name": name,
                 "file_type": classify_type(name),
@@ -178,7 +196,31 @@ def pull_remote(client, store, space_id: str) -> list[str]:
             added.append(name)
     if last != since:
         save_cursor(last)
-    return added
+    return RemoteSync(added, conflicts)
+
+
+def _conflict_item(change) -> dict | None:
+    payload = change.payload or {}
+    incumbent = payload.get("incumbent")
+    incoming = payload.get("incoming")
+    if not isinstance(incumbent, str) or not isinstance(incoming, str):
+        return None
+    if not incumbent or not incoming:
+        return None
+    return {
+        "node_id": change.node_id,
+        "incumbent": incumbent,
+        "incoming": incoming,
+    }
+
+
+def _safe_rel_name(name: object) -> str | None:
+    if not isinstance(name, str) or not name or name.startswith(("/", "\\")):
+        return None
+    parts = name.replace("\\", "/").split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        return None
+    return "/".join(parts)
 
 
 def _remote_file_name(change) -> str | None:
@@ -189,10 +231,40 @@ def _remote_file_name(change) -> str | None:
         return None
     if payload.get("parent_id"):
         return None
-    name = payload.get("name")
-    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in {".", ".."}:
+    return _safe_rel_name(payload.get("name"))
+
+
+def _remote_rel_path(client, change) -> str | None:
+    direct = _remote_file_name(change)
+    if direct is not None:
+        return direct
+    if change.op != "upsert":
         return None
-    return name
+    payload = change.payload or {}
+    if payload.get("kind") != "file":
+        return None
+    name = _safe_rel_name(payload.get("name"))
+    if name is None or "/" in name:
+        return None
+    parent = str(payload.get("parent_id") or "")
+    parts = [name]
+    seen: set[str] = set()
+    while parent:
+        if parent in seen or len(parts) >= 16:
+            return None
+        seen.add(parent)
+        try:
+            node = client._json(
+                "GET", "/nodes/" + urllib.parse.quote(parent, safe=""))
+        except (LibraryError, OSError):
+            return None
+        segment = _safe_rel_name(node.get("name"))
+        if segment is None:
+            return None
+        parts.append(segment)
+        parent = str(node.get("parent_id") or "")
+    parts.reverse()
+    return "/".join(parts)
 
 
 def library_dir() -> str:

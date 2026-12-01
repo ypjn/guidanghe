@@ -93,6 +93,20 @@ class LibraryClient:
             bool(result["created"]),
         )
 
+    def choose(self, node_id: str, content_id: str) -> CommitResult:
+        """冲突时选定一份内容。另一份仍留在库里，直到这次选择写入。"""
+        result = self._json(
+            "POST",
+            "/nodes/" + urllib.parse.quote(node_id, safe="") + "/choose",
+            {"content_id": content_id},
+        )
+        return CommitResult(
+            int(result["rev"]),
+            bool(result["conflict"]),
+            str(result["content_id"]),
+            bool(result["created"]),
+        )
+
     def download_content(self, content_id: str, dest: str) -> None:
         found = self._json("GET", "/contents/" + urllib.parse.quote(content_id, safe=""))
         if os.path.exists(dest):

@@ -1389,7 +1389,7 @@ def _move_package(src_path: str, dst_path: str, root: str) -> tuple[bool, str, b
     """把一个文件夹整包改名到目标位置。目标已存在时不覆盖。
 
     返回 (是否成功, 说明, 是否因为目标已存在而没动)。
-    跨卷时不复制整棵目录，文件夹留在原地。
+    同一块磁盘上改不了名时，逐个普通文件复制过去再删原件。
     """
     if not _is_within_root(src_path, root) or not _is_within_root(dst_path, root):
         return False, "整包路径越出整理空间，未移动", False
@@ -1410,8 +1410,180 @@ def _move_package(src_path: str, dst_path: str, root: str) -> tuple[bool, str, b
     if status == "exists":
         return False, "目标位置已存在，为避免覆盖未移动", True
     if status == "unsupported":
-        return False, "整包移动需要同一块磁盘，文件夹仍在原处", False
+        return _copy_package_across_volumes(src_path, dst_path, root)
     return False, f"整包移动失败：{detail or '重命名没有完成'}", False
+
+
+def _copy_package_across_volumes(src_path: str, dst_path: str, root: str
+                                 ) -> tuple[bool, str, bool]:
+    """同一块磁盘上无法改名时，把文件夹逐个普通文件复制到目标，再删原件。
+
+    符号链接和特殊文件整包留下。复制没完成就删掉刚创建的目标，原文件夹不动。
+    原件没删干净时不记为已移动，并说明两边都要核对。
+    """
+    if os.path.lexists(dst_path):
+        return False, "目标位置已存在，为避免覆盖未移动", True
+    try:
+        entries = _package_regular_files(src_path, root)
+    except OSError as exc:
+        return False, str(exc), False
+    try:
+        os.mkdir(dst_path)
+    except OSError as exc:
+        return False, f"无法创建目标文件夹：{exc}", False
+    created: list[str] = []
+    try:
+        for dirpath, dirnames, _filenames in os.walk(src_path, followlinks=False):
+            rel_dir = os.path.relpath(dirpath, src_path)
+            if rel_dir == ".":
+                continue
+            target_dir = os.path.join(dst_path, rel_dir)
+            if not _is_within_root(target_dir, root):
+                raise OSError("目标文件夹越出整理空间")
+            os.makedirs(target_dir, exist_ok=True)
+            dirnames[:] = [
+                name for name in dirnames
+                if not os.path.islink(os.path.join(dirpath, name))
+            ]
+        for rel, src_file in entries:
+            dest_file = os.path.join(dst_path, rel)
+            parent = os.path.dirname(dest_file)
+            if parent and not os.path.isdir(parent):
+                os.makedirs(parent, exist_ok=True)
+            _copy_regular_within(src_file, dest_file, root)
+            created.append(dest_file)
+            if os.path.getsize(src_file) != os.path.getsize(dest_file):
+                raise OSError(f"复制后大小不一致：{rel}")
+    except OSError as exc:
+        _remove_tree_within(dst_path, root)
+        return False, f"整包跨卷复制没有完成，原文件夹仍在原处：{exc}", False
+    try:
+        for dirpath, dirnames, filenames in os.walk(
+                src_path, topdown=False, followlinks=False):
+            for name in filenames:
+                os.unlink(os.path.join(dirpath, name))
+            for name in dirnames:
+                os.rmdir(os.path.join(dirpath, name))
+        os.rmdir(src_path)
+    except OSError as exc:
+        return False, (
+            f"文件已复制到目标，但原文件夹没有全部删除：{exc}。"
+            "请核对两边，这次不记为已移动。"
+        ), False
+    if os.path.isdir(dst_path) and not os.path.exists(src_path):
+        return True, "", False
+    return False, "跨卷复制后文件夹不在目标位置", False
+
+
+def _package_regular_files(src_path: str, root: str) -> list[tuple[str, str]]:
+    entries: list[tuple[str, str]] = []
+    for dirpath, dirnames, filenames in os.walk(src_path, followlinks=False):
+        if not _is_within_root(dirpath, root):
+            raise OSError("整包路径越出整理空间，未移动")
+        kept_dirs: list[str] = []
+        for name in dirnames:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                raise OSError("整包里有符号链接，跨卷未移动")
+            if not _is_within_root(path, root):
+                raise OSError("整包路径越出整理空间，未移动")
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path) or not stat.S_ISREG(os.lstat(path).st_mode):
+                raise OSError("整包里有符号链接或特殊文件，跨卷未移动")
+            if not _is_within_root(path, root):
+                raise OSError("整包路径越出整理空间，未移动")
+            entries.append((os.path.relpath(path, src_path), path))
+    return entries
+
+
+def _copy_regular_within(src_path: str, dst_path: str, root: str) -> None:
+    """把一个普通文件复制到尚不存在的目标。短写或越界时删除刚创建的目标。"""
+    if os.path.lexists(dst_path):
+        raise OSError("目标文件已存在")
+    if not _is_within_root(src_path, root) or not _is_within_root(dst_path, root):
+        raise OSError("复制路径越出整理空间")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    binary = getattr(os, "O_BINARY", 0)
+    src_fd = os.open(win_long_path(src_path), os.O_RDONLY | nofollow | binary)
+    dst_fd = -1
+    try:
+        src_st = os.fstat(src_fd)
+        if not stat.S_ISREG(src_st.st_mode):
+            raise OSError("不是普通文件")
+        dst_fd = os.open(
+            win_long_path(dst_path),
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow | binary,
+            stat.S_IMODE(src_st.st_mode),
+        )
+        remaining = src_st.st_size
+        while remaining:
+            chunk = os.read(src_fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            ok_chunk, chunk_err = _write_all(dst_fd, chunk)
+            if not ok_chunk:
+                raise OSError(chunk_err or "写入不完整")
+            remaining -= len(chunk)
+        if remaining:
+            raise OSError("源文件没有读完")
+        os.fsync(dst_fd)
+        if os.fstat(dst_fd).st_size != src_st.st_size:
+            raise OSError("复制后大小不一致")
+    except OSError:
+        if dst_fd >= 0:
+            try:
+                os.close(dst_fd)
+            except OSError:
+                pass
+            dst_fd = -1
+        if os.path.lexists(dst_path) and not os.path.islink(dst_path):
+            try:
+                os.unlink(dst_path)
+            except OSError:
+                pass
+        raise
+    finally:
+        try:
+            os.close(src_fd)
+        except OSError:
+            pass
+        if dst_fd >= 0:
+            try:
+                os.close(dst_fd)
+            except OSError:
+                pass
+
+
+def _remove_tree_within(path: str, root: str) -> None:
+    """删掉这次创建的目标树。符号链接或越出整理空间的路径不动。"""
+    if os.path.islink(path) or not _is_within_root(path, root):
+        return
+    if not os.path.isdir(path):
+        return
+    for dirpath, dirnames, filenames in os.walk(path, topdown=False, followlinks=False):
+        for name in filenames:
+            file_path = os.path.join(dirpath, name)
+            if os.path.islink(file_path) or not _is_within_root(file_path, root):
+                continue
+            try:
+                os.unlink(file_path)
+            except OSError:
+                pass
+        for name in dirnames:
+            dir_path = os.path.join(dirpath, name)
+            if os.path.islink(dir_path) or not _is_within_root(dir_path, root):
+                continue
+            try:
+                os.rmdir(dir_path)
+            except OSError:
+                pass
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
 
 
 def _move_file(src_path: str, dst_path: str, root: str,
