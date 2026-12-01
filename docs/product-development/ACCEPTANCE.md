@@ -8,9 +8,9 @@
 ## 固定候选
 
 历史固定提交：`af1a5d21ffd1b75435adeef032b4b88198a7eb22`（1.8.1）。  
-当前手册 D 包：提交 `d1fb3a97c16ad6fa3420a01a426a2cefecf6474e`，版本 1.8.3。  
+当前手册 D 包：提交 `0152092e35f88365ed3775fea6196f50ae64d573`，版本 1.8.3。  
 Windows ZIP：`打包/dist/归档盒-1.8.3-windows-x64.zip`  
-SHA-256：`3910b42f3c74c7e232be19c093fcc7fd8fa81cbf83f8d52701a4a523a487888f`
+SHA-256：`e42dcb75e3f98bb05e0b2684a2bb133e44cf8d4d060558d59a59b07b97166fa5`
 
 ## 覆盖矩阵
 

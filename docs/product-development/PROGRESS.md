@@ -248,11 +248,12 @@ powershell -File 打包/build_windows.ps1 -PythonExe .venv\Scripts\python.exe -G
 - 免安装包带上包根 `资料库/`；`python*._pth` 增加 `..`；accept 冒烟含 `import 资料库` 与 `python -m 资料库.directory --help`
 - unittest：`资料库.tests.*` 与 `tests.test_library_agent` / `test_library_heat` 退出码 0
 
-构建与包验收（提交 `d1fb3a97`，版本 1.8.3）：
+构建与包验收（提交 `0152092e`，版本 1.8.3）：
 - ZIP：`打包/dist/归档盒-1.8.3-windows-x64.zip`
-- SHA-256：`3910b42f3c74c7e232be19c093fcc7fd8fa81cbf83f8d52701a4a523a487888f`
+- SHA-256：`e42dcb75e3f98bb05e0b2684a2bb133e44cf8d4d060558d59a59b07b97166fa5`
 - `accept_windows_app.ps1` 退出码 0；证据 `docs/product-development/evidence/batchD-win/`
-- 验收脚本改为绝对工作目录，并禁止冒烟写入 `__pycache__`，避免改包指纹
+- 全流程回归：资料库 46、library_agent/heat 20、safe_root 11、跨机 e2e、包验收均通过
+- Windows 上 POSIX 安全根判断不再被 `os.path.normpath` 改坏
 
 跨机联调（2026-12-01，Tailscale DERP）：
 - Windows `100.116.119.96` → Mac `http://100.119.100.74:8787`：`init/status`、>8MB 上传、冷归档、摘录搜索、`open` 字节一致、`pull` 记下远端名不下载正文

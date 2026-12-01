@@ -1,32 +1,32 @@
 ﻿{
     "zip":  "C:\\Users\\Lenovo\\Desktop\\归档盒-Windows-免安装\\guidanghe\\打包\\dist\\归档盒-1.8.3-windows-x64.zip",
-    "extract_root":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 212a7a94",
-    "app_root":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 212a7a94\\归档盒-windows",
+    "extract_root":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept a7caeeff",
+    "app_root":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept a7caeeff\\归档盒-windows",
     "checks":  [
                    {
                        "name":  "exe",
                        "ok":  true,
-                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 212a7a94\\归档盒-windows\\归档盒.exe"
+                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept a7caeeff\\归档盒-windows\\归档盒.exe"
                    },
                    {
                        "name":  "runtime_pythonw",
                        "ok":  true,
-                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 212a7a94\\归档盒-windows\\runtime\\pythonw.exe"
+                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept a7caeeff\\归档盒-windows\\runtime\\pythonw.exe"
                    },
                    {
                        "name":  "identity",
                        "ok":  true,
-                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 212a7a94\\归档盒-windows\\app\\build_identity.json"
+                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept a7caeeff\\归档盒-windows\\app\\build_identity.json"
                    },
                    {
                        "name":  "commit_not_unknown",
                        "ok":  true,
-                       "detail":  "d1fb3a97c16ad6fa3420a01a426a2cefecf6474e"
+                       "detail":  "0152092e35f88365ed3775fea6196f50ae64d573"
                    },
                    {
                        "name":  "library_present",
                        "ok":  true,
-                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 212a7a94\\归档盒-windows\\资料库\\__init__.py"
+                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept a7caeeff\\归档盒-windows\\资料库\\__init__.py"
                    },
                    {
                        "name":  "smoke_imports",
@@ -46,7 +46,7 @@
                    {
                        "name":  "package_unchanged",
                        "ok":  true,
-                       "detail":  "before=9296ec24c27a1d8f3b896ab13d705478ccc62597ca13c6d167109733f058e274 after=9296ec24c27a1d8f3b896ab13d705478ccc62597ca13c6d167109733f058e274"
+                       "detail":  "before=962ef74992a12c722ee470142206e72eadad419ac4743eff7f918b0a7fa4fb47 after=962ef74992a12c722ee470142206e72eadad419ac4743eff7f918b0a7fa4fb47"
                    },
                    {
                        "name":  "no_private_or_tests",
@@ -60,8 +60,8 @@
                    }
                ],
     "version":  "1.8.3",
-    "commit":  "d1fb3a97c16ad6fa3420a01a426a2cefecf6474e",
-    "fingerprint_before":  "9296ec24c27a1d8f3b896ab13d705478ccc62597ca13c6d167109733f058e274",
-    "file_count_before":  4274,
-    "fingerprint_after":  "9296ec24c27a1d8f3b896ab13d705478ccc62597ca13c6d167109733f058e274"
+    "commit":  "0152092e35f88365ed3775fea6196f50ae64d573",
+    "fingerprint_before":  "962ef74992a12c722ee470142206e72eadad419ac4743eff7f918b0a7fa4fb47",
+    "file_count_before":  4272,
+    "fingerprint_after":  "962ef74992a12c722ee470142206e72eadad419ac4743eff7f918b0a7fa4fb47"
 }
