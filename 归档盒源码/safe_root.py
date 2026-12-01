@@ -254,6 +254,9 @@ def windows_tree_reason(
         if prefix and _win_under(path, prefix):
             return "这是程序安装目录"
     parts = [part for part in path.split("\\") if part]
+    temp_reason = _windows_temp_reason(parts)
+    if temp_reason is not None:
+        return temp_reason
     if (len(parts) >= 4 and parts[1].casefold() == "users"
             and parts[2].casefold() not in _NOT_A_PROFILE
             and parts[3].casefold() in _WIN_PROFILE_DATA):
@@ -261,6 +264,26 @@ def windows_tree_reason(
     if len(parts) >= 2 and parts[1].casefold() in _WIN_DRIVE_ROOT_NAMES:
         return "这是 Windows 系统目录"
     return ""
+
+
+def _windows_temp_reason(parts: list[str]) -> str | None:
+    """和 macOS /tmp 一样：临时目录本身不能当整理空间，子文件夹可以。"""
+    if (len(parts) >= 6 and parts[1].casefold() == "users"
+            and parts[2].casefold() not in _NOT_A_PROFILE
+            and parts[3].casefold() == "appdata"
+            and parts[4].casefold() == "local"
+            and parts[5].casefold() == "temp"):
+        if len(parts) == 6:
+            return "这是系统临时目录，请改选里面的具体文件夹"
+        return ""
+    if (len(parts) >= 5 and parts[1].casefold() == "users"
+            and parts[2].casefold() not in _NOT_A_PROFILE
+            and parts[3].casefold() == "local settings"
+            and parts[4].casefold() == "temp"):
+        if len(parts) == 5:
+            return "这是系统临时目录，请改选里面的具体文件夹"
+        return ""
+    return None
 
 
 def _posix_affected(path: str, is_dir: bool) -> str:

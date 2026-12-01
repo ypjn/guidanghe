@@ -87,6 +87,22 @@ Get-ChildItem $Src -Directory | Where-Object { $_.Name -notin $SkipDirs } | ForE
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+$LibSrc = Join-Path $Root "资料库"
+if (-not (Test-Path $LibSrc)) { throw "missing $LibSrc" }
+$LibDest = Join-Path $OutDir "资料库"
+New-Item -ItemType Directory -Path $LibDest | Out-Null
+Get-ChildItem $LibSrc -File | Where-Object {
+    $_.Extension -in ".py", ".txt", ".md" -and $_.Name -notin $SkipNames
+} | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $LibDest $_.Name) -Force
+}
+Get-ChildItem $LibSrc -Directory | Where-Object { $_.Name -notin $SkipDirs } | ForEach-Object {
+    $dest = Join-Path $LibDest $_.Name
+    Copy-Item $_.FullName $dest -Recurse -Force
+    Get-ChildItem $dest -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $DllHelper = Join-Path $Pack "win-launcher\archivebox_dllpath.py"
 if (Test-Path $DllHelper) {
     Copy-Item $DllHelper (Join-Path $AppDir "archivebox_dllpath.py") -Force
@@ -132,6 +148,7 @@ if (-not $AllowSourceOnly) {
         "."
         "Lib\site-packages"
         "..\app"
+        ".."
         "import site"
     ) | Set-Content -Encoding ASCII $Pth.FullName
 
@@ -176,7 +193,7 @@ if (-not $AllowSourceOnly) {
         "@echo off"
         "setlocal"
         "set ROOT=%~dp0"
-        "set PYTHONPATH=%ROOT%app"
+        "set PYTHONPATH=%ROOT%;%ROOT%app"
         'python "%ROOT%app\main.py" %*'
         "exit /b %ERRORLEVEL%"
     ) | Set-Content -Encoding ASCII (Join-Path $OutDir "启动归档盒.bat")

@@ -2,9 +2,11 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import pathlib
 import shutil
 import socket
+import subprocess
 import tempfile
 import unittest
 import uuid
@@ -105,15 +107,76 @@ class DirectoryTests(unittest.TestCase):
         outside = self.tmp / "外面.txt"
         outside.write_bytes(b"secret")
         link = root / "逃逸.txt"
-        link.symlink_to(outside)
+        linked = False
+        try:
+            link.symlink_to(outside)
+            linked = True
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
         before = httpd.catalog.changes_since(0)
-        for rel in (str(outside), "../外面.txt", "逃逸.txt", ""):
+        rejected = [str(outside), "../外面.txt", ""]
+        if linked:
+            rejected.append("逃逸.txt")
+        for rel in rejected:
             code, out = self._run(["upload", rel, "--root", str(root), "--state", str(state)])
             self.assertEqual(code, 2, rel)
             self.assertEqual(out, "")
         self.assertEqual(httpd.catalog.changes_since(0), before)
         self.assertEqual(outside.read_bytes(), b"secret")
-        self.assertTrue(link.is_symlink())
+        if linked:
+            self.assertTrue(link.is_symlink())
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction")
+    def test_upload_rejects_junction_escape(self) -> None:
+        httpd = self._serve()
+        root, state = self._init(httpd)
+        outside = self.tmp / "外面"
+        outside.mkdir()
+        leaked = outside / "系统.txt"
+        leaked.write_bytes(b"secret")
+        junction = root / "逃逸"
+        created = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if created.returncode != 0 or not junction.exists():
+            self.skipTest(created.stderr.strip() or "junction create failed")
+        before = httpd.catalog.changes_since(0)
+        code, out = self._run(
+            ["upload", "逃逸\\系统.txt", "--root", str(root), "--state", str(state)]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertEqual(httpd.catalog.changes_since(0), before)
+        self.assertEqual(leaked.read_bytes(), b"secret")
+        self.assertTrue(os.path.isdir(junction))
+
+    def test_windows_separators_keep_the_same_node_id(self) -> None:
+        from 资料库.directory import _relative_posix, directory_node_id
+
+        self.assertEqual(_relative_posix("子目录\\笔记.txt"), "子目录/笔记.txt")
+        self.assertEqual(
+            directory_node_id(_relative_posix("子目录\\笔记.txt")),
+            directory_node_id("子目录/笔记.txt"),
+        )
+        httpd = self._serve()
+        root, state = self._init(httpd)
+        nested = root / "子目录"
+        nested.mkdir()
+        sample = nested / "笔记.txt"
+        original = "正文".encode()
+        sample.write_bytes(original)
+        node_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "dir:子目录/笔记.txt"))
+        code, out = self._run(
+            ["upload", "子目录\\笔记.txt", "--root", str(root), "--state", str(state)]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), hashlib.sha256(original).hexdigest())
+        self.assertEqual(httpd.catalog.node(node_id)["content_id"], out.strip())
+        self.assertEqual(sample.read_bytes(), original)
 
     def test_fetch_returns_the_same_bytes_and_refuses_a_different_dest(self) -> None:
         httpd = self._serve()

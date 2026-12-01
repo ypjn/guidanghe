@@ -66,22 +66,30 @@ $Before = Get-TreeFingerprint $Root
 $Report.fingerprint_before = $Before
 $Report.file_count_before = (Get-ChildItem $Root -Recurse -File).Count
 
+$LibInit = Join-Path $Root "资料库\__init__.py"
+Add-Check "library_present" (Test-Path $LibInit) $LibInit
+
 $SmokePy = @"
 import json, os, sys, tempfile
 root = r'''$Root'''
+sys.path.insert(0, root)
 sys.path.insert(0, os.path.join(root, 'app'))
 os.environ['ARCHIVEBOX_APP_DIR'] = tempfile.mkdtemp(prefix='archivebox_accept_')
 os.environ['ARCHIVEBOX_LOG_DIR'] = os.environ['ARCHIVEBOX_APP_DIR']
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 import archivebox_dllpath
 import backup_dialog, backup_service, volume_identity, main
+import 资料库
 from app_metadata import APP_VERSION
-print(json.dumps({'imports_ok': True, 'version': APP_VERSION}, ensure_ascii=False))
+print(json.dumps({'imports_ok': True, 'library_ok': True, 'version': APP_VERSION}, ensure_ascii=False))
 "@
 $SmokeFile = Join-Path $EvidenceDir "smoke_imports.py"
 Set-Content -Encoding UTF8 $SmokeFile $SmokePy
 & $RuntimePy $SmokeFile
 Add-Check "smoke_imports" ($LASTEXITCODE -eq 0) "exit=$LASTEXITCODE"
+
+& $RuntimePy -m 资料库.directory --help | Out-Null
+Add-Check "library_directory_help" ($LASTEXITCODE -eq 0) "exit=$LASTEXITCODE"
 
 $AcceptWork = Join-Path $EvidenceDir "accept-workdir"
 New-Item -ItemType Directory -Force -Path $AcceptWork | Out-Null

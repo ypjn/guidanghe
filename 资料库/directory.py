@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 from 资料库.blocks import LibraryError
 from 资料库.client import LibraryClient
 from 资料库.endpoint import save_endpoint
-from 资料库.policy import archive_allowed
+from 资料库.policy import archive_allowed, archive_root_allowed
 
 _DEVICE_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -62,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
 def _init(base_url: str, root: str, name: str, state: str) -> int:
     if not _real_directory(root):
         print("归档目录不存在", file=sys.stderr)
+        return 2
+    if not archive_root_allowed(root):
+        print("路径不能进入归档", file=sys.stderr)
         return 2
     if name == "":
         print("缺少设备名", file=sys.stderr)
@@ -217,9 +220,13 @@ def _real_directory(path: str) -> bool:
 
 
 def _relative_posix(text: str) -> str | None:
-    if text == "" or "\x00" in text or os.path.isabs(text):
+    if text == "" or "\x00" in text:
         return None
-    path = PurePosixPath(text)
+    # Windows 反斜杠也要收成和 Mac 相同的 POSIX 相对路径，节点 id 才一致。
+    normalized = text.replace("\\", "/")
+    if os.path.isabs(text) or os.path.isabs(normalized):
+        return None
+    path = PurePosixPath(normalized)
     if path.is_absolute():
         return None
     parts: list[str] = []

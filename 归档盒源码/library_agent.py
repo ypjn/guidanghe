@@ -1,8 +1,10 @@
-"""Mac 放置代理。摘录写入索引并标冷之后，才删除本地正文。"""
+"""放置代理。摘录写入索引并标冷之后，才删除本地正文。"""
 
 from __future__ import annotations
 
+import argparse
 import os
+import shutil
 import sys
 import unicodedata
 import urllib.parse
@@ -19,8 +21,10 @@ from index_content import extract_document
 from index_service import _file_id, _path_key
 from library_state import load_cursor, opens_db_path, record_open, save_cursor
 from scanner import classify_type
+from scheme_store import app_data_dir
 from 资料库.blocks import LibraryError
-from 资料库.directory import directory_node_id
+from 资料库.client import LibraryClient
+from 资料库.directory import directory_node_id, main as directory_main
 from 资料库.hashing import sha256_file
 from 资料库.policy import archive_allowed
 
@@ -191,9 +195,169 @@ def _remote_file_name(change) -> str | None:
     return name
 
 
+def library_dir() -> str:
+    path = os.path.join(app_data_dir(), "library")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def agent_client() -> LibraryClient:
+    state = library_dir()
+    return LibraryClient.from_endpoint(
+        os.path.join(state, "endpoint.json"),
+        _load_device_id(os.path.join(state, "device.json")),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    del argv
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        return 0
+    parser = argparse.ArgumentParser(prog="library_agent")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    init = commands.add_parser("init")
+    init.add_argument("--base-url", required=True)
+    init.add_argument("--root", required=True)
+    init.add_argument("--name", required=True)
+
+    commands.add_parser("status")
+
+    pull = commands.add_parser("pull")
+    pull.add_argument("--space-id", required=True)
+
+    archive = commands.add_parser("archive")
+    archive.add_argument("paths", nargs="+")
+    archive.add_argument("--root", required=True)
+    archive.add_argument("--space-id", required=True)
+    archive.add_argument("--yes", action="store_true")
+
+    open_cmd = commands.add_parser("open")
+    open_cmd.add_argument("path")
+    open_cmd.add_argument("--root", required=True)
+    open_cmd.add_argument("--space-id", required=True)
+
+    args = parser.parse_args(argv)
+    if args.command == "init":
+        return directory_main(
+            [
+                "init",
+                "--base-url",
+                args.base_url,
+                "--root",
+                args.root,
+                "--name",
+                args.name,
+                "--state",
+                library_dir(),
+            ]
+        )
+    if args.command == "status":
+        return directory_main(["status", "--state", library_dir()])
+    if args.command == "pull":
+        return _cli_pull(args.space_id)
+    if args.command == "archive":
+        return _cli_archive(args.paths, args.root, args.space_id, yes=args.yes)
+    return _cli_open(args.path, args.root, args.space_id)
+
+
+def _cli_pull(space_id: str) -> int:
+    from index_store import IndexStore
+
+    try:
+        client = agent_client()
+    except LibraryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    store = IndexStore()
+    try:
+        added = pull_remote(client, store, space_id)
+    finally:
+        store.close()
+    for name in added:
+        print(name)
     return 0
+
+
+def _cli_archive(paths: list[str], root: str, space_id: str, *, yes: bool) -> int:
+    from index_store import IndexStore
+    from library_heat import archive_confirm_lines, archive_with_confirmation
+
+    try:
+        client = agent_client()
+    except LibraryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    store = IndexStore()
+    try:
+        free = shutil.disk_usage(root).free
+
+        def ask(candidates: list[str]) -> bool:
+            if yes:
+                return True
+            print(archive_confirm_lines(candidates), end="")
+            try:
+                answer = input("确认归档？[y/N] ").strip().lower()
+            except EOFError:
+                return False
+            return answer in {"y", "yes", "是"}
+
+        done = archive_with_confirmation(
+            paths,
+            root=root,
+            space_id=space_id,
+            store=store,
+            client=client,
+            now=datetime.now(),
+            ask=ask,
+            free_bytes=free,
+        )
+    finally:
+        store.close()
+    for path in done:
+        print(path)
+    return 0 if done else 2
+
+
+def _cli_open(path: str, root: str, space_id: str) -> int:
+    from index_store import IndexStore
+
+    try:
+        client = agent_client()
+    except LibraryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    store = IndexStore()
+    try:
+        ok = open_cold(
+            path,
+            root=root,
+            space_id=space_id,
+            store=store,
+            client=client,
+            opened_at=datetime.now().isoformat(timespec="seconds"),
+        )
+    finally:
+        store.close()
+    return 0 if ok else 2
+
+
+def _load_device_id(path: str) -> str:
+    import json
+    import re
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError, UnicodeError) as exc:
+        raise LibraryError("读不到设备") from exc
+    if not isinstance(payload, dict):
+        raise LibraryError("设备文件无效")
+    device_id = payload.get("device_id")
+    if not isinstance(device_id, str) or re.fullmatch(r"[0-9a-f]{32}", device_id) is None:
+        raise LibraryError("设备文件无效")
+    return device_id
 
 
 def _posix_rel(root: str, path: str) -> str | None:

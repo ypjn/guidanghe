@@ -23,11 +23,8 @@ class BlockTests(unittest.TestCase):
         self.assertEqual(store.put(digest, b"abc"), "created")
         self.assertEqual(store.put(digest, b"abc"), "exists")
         self.assertEqual(store.get(digest), b"abc")
-        self.assertTrue(
-            published_path(str(self.tmp), digest).endswith(
-                f"/blocks/{digest[:2]}/{digest[2:4]}/{digest}"
-            )
-        )
+        expected = os.path.join("blocks", digest[:2], digest[2:4], digest)
+        self.assertTrue(published_path(str(self.tmp), digest).endswith(expected))
 
     def test_publish_interrupted_leaves_no_block(self) -> None:
         def boom() -> None:

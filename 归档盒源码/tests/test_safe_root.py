@@ -96,11 +96,14 @@ class PolicyTest(unittest.TestCase):
             windows_root_reason(r"C:\Users\me\Documents", home=home), "")
         self.assertEqual(
             windows_root_reason(r"\\nas\share\docs", home=home), "")
+        self.assertEqual(
+            windows_root_reason(r"C:\Users\me\AppData\Local\Temp\job", home=home), "")
         refused = [
             r"C:\\",
             r"C:\Users",
             r"C:\Users\me",
             r"C:\Users\me\AppData\Roaming",
+            r"C:\Users\me\AppData\Local\Temp",
             r"C:\Windows\System32",
             r"C:\Program Files\App",
             r"C:\ProgramData",

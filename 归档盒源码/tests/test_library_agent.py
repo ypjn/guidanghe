@@ -268,10 +268,15 @@ class LibraryAgentTests(unittest.TestCase):
         outside = os.path.join(self.tmp, "外面.txt")
         with open(outside, "wb") as handle:
             handle.write(b"secret")
-        os.symlink(outside, link)
-        self.assertFalse(archive_file(
-            link, root=root, space_id=spec.space_id, store=store, client=client))
-        self.assertTrue(os.path.islink(link))
+        try:
+            os.symlink(outside, link)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+        else:
+            self.assertFalse(archive_file(
+                link, root=root, space_id=spec.space_id, store=store, client=client))
+            self.assertTrue(os.path.islink(link))
         protected = os.path.join(root, "保护.txt")
         protected_bytes = open(protected, "rb").read()
         self.assertFalse(archive_file(
@@ -377,6 +382,108 @@ class LibraryAgentTests(unittest.TestCase):
         self.assertNotIn("library_agent", main_source)
         for source in pathlib.Path(REPO, "资料库").glob("*.py"):
             self.assertNotIn("归档盒源码", source.read_text(encoding="utf-8"))
+
+    def test_large_file_keeps_excerpt_after_cold_archive(self):
+        import pathlib
+
+        from content_search import search_files
+        from index_service import _path_key, register_space, update_space
+        from index_store import IndexStore, SearchQuery
+        from library_agent import archive_file, open_cold
+        from library_heat import MIN_BYTES
+        from library_state import opens_for
+        from 资料库.directory import directory_node_id
+
+        root = os.path.join(self.tmp, "大空间")
+        os.makedirs(root)
+        path = os.path.join(root, "大文件.txt")
+        marker = "冷归档大文件摘录标记\n"
+        payload = (marker + ("x" * (MIN_BYTES + 1))).encode("utf-8")
+        pathlib.Path(path).write_bytes(payload)
+        store = IndexStore(self.db)
+        self.addCleanup(store.close)
+        spec = register_space(root, "大空间", store=store)
+        report = update_space(spec.space_id, store=store, read_content=True)
+        self.assertTrue(report.completed, report.errors)
+        client = self._library()
+        self.assertTrue(archive_file(
+            path, root=root, space_id=spec.space_id, store=store, client=client))
+        self.assertFalse(os.path.exists(path))
+        cold = store.get_file(spec.space_id, _path_key("大文件.txt"))
+        self.assertEqual(cold["availability"], "cold")
+        hits = search_files(store, SearchQuery(text="冷归档大文件摘录标记", scope="body")).hits
+        self.assertEqual([hit.rel_path for hit in hits], ["大文件.txt"])
+        self.assertEqual(hits[0].availability, "cold")
+        self.assertTrue(open_cold(
+            path, root=root, space_id=spec.space_id, store=store, client=client,
+            opened_at="2026-11-30T15:00:00"))
+        self.assertEqual(pathlib.Path(path).read_bytes(), payload)
+        self.assertEqual(
+            opens_for(directory_node_id("大文件.txt")), ["2026-11-30T15:00:00"])
+
+    def test_cli_init_status_archive_open_and_pull(self):
+        import contextlib
+        import io
+        import pathlib
+
+        from content_search import search_files
+        from index_service import _path_key, register_space, update_space
+        from index_store import IndexStore, SearchQuery
+        from library_agent import library_dir, main
+        from library_heat import MIN_BYTES
+        from 资料库.directory import directory_node_id
+
+        client = self._library()
+        httpd = self.servers[-1]
+        port = httpd.server_address[1]
+        root = os.path.join(self.tmp, "cli空间")
+        os.makedirs(root)
+        path = os.path.join(root, "大文件.txt")
+        marker = "CLI冷归档摘录还在\n"
+        payload = (marker + ("y" * (MIN_BYTES + 1))).encode("utf-8")
+        pathlib.Path(path).write_bytes(payload)
+        store = IndexStore(self.db)
+        self.addCleanup(store.close)
+        spec = register_space(root, "cli空间", store=store)
+        report = update_space(spec.space_id, store=store, read_content=True)
+        self.assertTrue(report.completed, report.errors)
+        client.upload_file(path, node_id=directory_node_id("大文件.txt"))
+
+        base = f"http://127.0.0.1:{port}"
+        self.assertEqual(
+            main(["init", "--base-url", base, "--root", root, "--name", "windows"]), 0)
+        self.assertTrue(os.path.exists(os.path.join(library_dir(), "endpoint.json")))
+        self.assertTrue(os.path.exists(os.path.join(library_dir(), "device.json")))
+        with contextlib.redirect_stdout(io.StringIO()) as status_out:
+            self.assertEqual(main(["status"]), 0)
+        self.assertEqual(status_out.getvalue().strip(), "通")
+
+        with contextlib.redirect_stdout(io.StringIO()) as archive_out:
+            self.assertEqual(
+                main([
+                    "archive", path, "--root", root,
+                    "--space-id", spec.space_id, "--yes",
+                ]),
+                0,
+            )
+        self.assertEqual(archive_out.getvalue().strip(), path)
+        self.assertFalse(os.path.exists(path))
+        hits = search_files(store, SearchQuery(text="CLI冷归档摘录还在", scope="body")).hits
+        self.assertEqual([hit.rel_path for hit in hits], ["大文件.txt"])
+        self.assertEqual(
+            store.get_file(spec.space_id, _path_key("大文件.txt"))["availability"], "cold")
+
+        self.assertEqual(
+            main(["open", path, "--root", root, "--space-id", spec.space_id]), 0)
+        self.assertEqual(pathlib.Path(path).read_bytes(), payload)
+
+        remote = os.path.join(self.tmp, "远程笔记.txt")
+        pathlib.Path(remote).write_text("另一台\n", encoding="utf-8")
+        client.upload_file(remote, node_id=directory_node_id("远程笔记.txt"))
+        with contextlib.redirect_stdout(io.StringIO()) as pull_out:
+            self.assertEqual(main(["pull", "--space-id", spec.space_id]), 0)
+        self.assertEqual(pull_out.getvalue().strip(), "远程笔记.txt")
+        self.assertFalse(os.path.exists(os.path.join(root, "远程笔记.txt")))
 
     def test_pull_records_remote_names_without_downloading(self):
         from content_search import search_files
