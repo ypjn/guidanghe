@@ -1,0 +1,14 @@
+{
+  "ArchiveBoxBuildCommit" => "a8a9605aceaba4065062ad91527d9cee4d9f3d2a"
+  "CFBundleDisplayName" => "归档盒"
+  "CFBundleExecutable" => "archivebox"
+  "CFBundleIconFile" => "归档盒.icns"
+  "CFBundleIdentifier" => "local.ypjn.archivebox"
+  "CFBundleInfoDictionaryVersion" => "6.0"
+  "CFBundleName" => "归档盒"
+  "CFBundlePackageType" => "APPL"
+  "CFBundleShortVersionString" => "1.8.3"
+  "CFBundleVersion" => "1.8.3"
+  "LSMinimumSystemVersion" => "12.0"
+  "NSHighResolutionCapable" => true
+}
