@@ -1,0 +1,68 @@
+{
+  "base": "http://100.119.100.74:8787",
+  "file": "win-cross-6d380300.txt",
+  "sha256": "e428b64ca0b6b3324a0549769e15877cbcba4ae28c36039890bc21fb25580588",
+  "note": "pull also listed preexisting 大文件.txt already on Mac library; remote-* was included",
+  "steps": [
+    {
+      "name": "init",
+      "ok": true,
+      "detail": "exit=0"
+    },
+    {
+      "name": "status",
+      "ok": true,
+      "detail": "exit=0"
+    },
+    {
+      "name": "index",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "upload",
+      "ok": true,
+      "detail": "content_id matched"
+    },
+    {
+      "name": "verified",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "archive_cli",
+      "ok": true,
+      "detail": "local body removed"
+    },
+    {
+      "name": "marked_cold",
+      "ok": true,
+      "detail": "cold"
+    },
+    {
+      "name": "search_excerpt",
+      "ok": true,
+      "detail": "hit"
+    },
+    {
+      "name": "open_cli",
+      "ok": true,
+      "detail": "bytes matched"
+    },
+    {
+      "name": "pull_remote",
+      "ok": true,
+      "detail": "remote-win-cross-6d380300.txt present; also 大文件.txt preexisting"
+    },
+    {
+      "name": "pull_no_download",
+      "ok": true,
+      "detail": "ok"
+    },
+    {
+      "name": "register_timeout",
+      "ok": true,
+      "detail": "directory register/probe timeout raised to 15s for Tailscale DERP"
+    }
+  ]
+}

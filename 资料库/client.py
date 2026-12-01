@@ -39,7 +39,7 @@ class LibraryClient:
 
     def probe(self) -> bool:
         try:
-            status, raw = self._open("GET", "/health", timeout=2)
+            status, raw = self._open("GET", "/health", timeout=15)
         except LibraryError:
             return False
         if status != 200:

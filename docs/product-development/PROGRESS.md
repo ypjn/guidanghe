@@ -254,8 +254,12 @@ powershell -File 打包/build_windows.ps1 -PythonExe .venv\Scripts\python.exe -G
 - `accept_windows_app.ps1` 退出码 0；证据 `docs/product-development/evidence/batchD-win/`
 - 验收脚本改为绝对工作目录，并禁止冒烟写入 `__pycache__`，避免改包指纹
 
-待用户 / 待 Mac：
-- 跨机：Mac 上把库重新拉起 `http://100.119.100.74:8787`（`~/归档盒库`）后再联调
+跨机联调（2026-12-01，Tailscale DERP）：
+- Windows `100.116.119.96` → Mac `http://100.119.100.74:8787`：`init/status`、>8MB 上传、冷归档、摘录搜索、`open` 字节一致、`pull` 记下远端名不下载正文
+- 证据：`docs/product-development/evidence/batchD-win/cross_machine_report.json`
+- DERP 延迟下原 2s 注册/探测易超时，已改为 15s（`资料库/directory.py`、`资料库/client.py` probe）
+
+仍待用户 / Mac：
 - 真盘：指定只读资料目录与可写测试目录后跑 `打包/windows_volume_realdisk_check.py`
 - Mac DMG / 公证仍在 Mac 侧
 
