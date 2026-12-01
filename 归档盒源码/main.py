@@ -63,7 +63,7 @@ from planner import (
     DEFAULT_COURSE_RULES, parse_rules_text, rules_to_text,
     ocr_maps_from_plan,
     resolve_ambiguity, skip_plan_item, package_items_for_scan,
-    outermost_paths,
+    keep_items_for_scan, outermost_paths,
 )
 from ocr_engine import OcrError, collect_image_text, engine_label, ocr_supported
 from content_extract import extract_contents
@@ -781,7 +781,9 @@ class ExecuteConfirmDialog(QDialog):
                 seen_dirs.add(dest_dir)
                 dest_dirs.append(dest_dir)
             dest_file = os.path.normpath(os.path.join(root, item.target_rel_path))
-            source_label = (item.file.filename if getattr(item, "is_package", False)
+            source_label = (item.file.filename
+                            if getattr(item, "action_kind", "") in ("package", "keep")
+                            or getattr(item, "is_package", False)
                             else item.file.rel_path)
             file_lines.append(f"{source_label}  →  {dest_file}")
         shown_dirs = dest_dirs[:8]
@@ -1052,6 +1054,16 @@ def build_scan_notices(result: ScanResult, quiet_drop: bool = False) -> list[str
             "子目录里的项目仍会跳过。根目录里的课程文件会进入预览。"
         )
     if result.protected_roots and not quiet_drop:
+        keeps = keep_items_for_scan(result)
+        if keeps:
+            shown = keeps[:SCAN_NOTICE_LIST_LIMIT]
+            keep_lines = [f"  • {item.file.filename}" for item in shown]
+            extra = len(keeps) - len(shown)
+            if extra:
+                keep_lines.append(f"  … 还有 {extra} 个文件夹未列出。")
+            keep_lines.append("\n这些文件夹已手动保护，保持原位，不会移动。")
+            notices.append(
+                "以下文件夹保持原位：\n\n" + "\n".join(keep_lines))
         packages = package_items_for_scan(result)
         if packages:
             shown = packages[:SCAN_NOTICE_LIST_LIMIT]
@@ -1062,10 +1074,10 @@ def build_scan_notices(result: ScanResult, quiet_drop: bool = False) -> list[str
                     f"  … 还有 {extra} 个文件夹未列出。预览里每个文件夹单独一行。"
                 )
             protect_lines.append(
-                "\n分类时不拆开这些文件夹，确认后整个文件夹一起移动到「项目」。"
+                "\n分类时不拆开这些文件夹。默认不勾选；勾选后才整个文件夹移动到「项目」。"
             )
             notices.append(
-                "以下项目按一个文件夹整包整理：\n\n" + "\n".join(protect_lines))
+                "以下项目可以整包归档：\n\n" + "\n".join(protect_lines))
         default_roots = [
             path for path, kinds in result.protected_kinds.items()
             if "default" in str(kinds).split(",")
@@ -6514,6 +6526,9 @@ class MainWindow(QMainWindow):
             pending = (item.direction or "") == "待定"
             cb = QCheckBox()
             cb.setChecked(item.selected)
+            if getattr(item, "action_kind", "") == "keep":
+                cb.setEnabled(False)
+                cb.setToolTip("手动保护，保持原位")
             cb.stateChanged.connect(
                 lambda state, r=row: self._on_check_changed(r, state))
             cell_widget = QWidget()
@@ -6525,13 +6540,19 @@ class MainWindow(QMainWindow):
             if row_color is not None:
                 cell_widget.setStyleSheet(f"background:{row_color.name()};")
 
-            source_text = (item.file.filename if getattr(item, "is_package", False)
-                           else item.file.rel_path)
+            folder_row = (
+                getattr(item, "action_kind", "") in ("package", "keep")
+                or getattr(item, "is_package", False))
+            source_text = item.file.filename if folder_row else item.file.rel_path
             orig = QTableWidgetItem(source_text)
-            if getattr(item, "is_package", False):
+            if getattr(item, "action_kind", "") == "keep":
                 orig.setToolTip(
-                    f"整包文件夹：{item.file.rel_path}\n"
-                    "内部文件不单独列出，确认后整个文件夹一起移动。")
+                    f"手动保护：{item.file.rel_path}\n"
+                    "保持原位。整理不会移动这个文件夹。")
+            elif getattr(item, "is_package", False):
+                orig.setToolTip(
+                    f"整包归档：{item.file.rel_path}\n"
+                    "内部文件不单独列出。默认不勾选，勾选后整个文件夹一起移动。")
             else:
                 orig.setToolTip(f"源文件：{item.file.abs_path}")
             if row_color is not None:
@@ -6621,6 +6642,18 @@ class MainWindow(QMainWindow):
         # 已跳过的条目不能被行内复选框重新勾选：弹回未勾选，不进入执行批次。
         item = self.current_plan.items[row]
         checked = Qt.CheckState(state) == Qt.CheckState.Checked
+        if checked and getattr(item, "action_kind", "") == "keep":
+            self._suppress_cell_signals = True
+            try:
+                cb = self.table.cellWidget(row, 0)
+                box = cb.findChild(QCheckBox) if cb is not None else None
+                if box is not None:
+                    box.setChecked(False)
+            finally:
+                self._suppress_cell_signals = False
+            item.selected = False
+            self.statusBar().showMessage("这个文件夹已手动保护，保持原位。")
+            return
         if checked and getattr(item, "skipped", False):
             self._suppress_cell_signals = True
             try:
@@ -6935,6 +6968,8 @@ class MainWindow(QMainWindow):
             item = plan.items[row]
             # 已跳过的条目保持不勾选：批量勾选/对调都不能把它重新纳入执行批次。
             if getattr(item, "skipped", False):
+                continue
+            if getattr(item, "action_kind", "") == "keep":
                 continue
             new_value = (not item.selected) if invert else bool(value)
             item.selected = new_value

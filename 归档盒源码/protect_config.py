@@ -6,7 +6,8 @@
 - 按根目录持久化到 {root}/.organizer/protect_config.json
 - 重启后按根目录恢复，切换根目录不会串用
 
-保护语义与 scanner 一致：被保护目录及其全部后代都不进入整理计划。
+保护语义与 scanner 一致：手动保护的目录保持原位，后代不逐个移动。
+自动识别的项目可以在预览里作为不勾选的整包建议出现。
 本模块只负责“配置”，不负责扫描；扫描时由 main.py 把 manual 路径传给
 scan_directory(protect_dirs=[(path, "manual", "用户手动保护"), ...])。
 

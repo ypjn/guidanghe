@@ -463,7 +463,8 @@ class Storage:
                     auto_target = os.path.join(auto_dir, item.file.filename)
             except Exception:
                 auto_target = ""
-        kind = "package" if getattr(item, "is_package", False) else "file"
+        from planner import plan_action_kind
+        kind = plan_action_kind(item)
         return (batch_id, action_index, item.file.rel_path, item.target_rel_path,
                 item.file.size, source_sha256, STATUS_PLANNED,
                 auto_target, auto_rule_applied, override_note,

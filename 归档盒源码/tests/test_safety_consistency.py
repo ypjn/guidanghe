@@ -118,10 +118,14 @@ class PackageUndoTests(unittest.TestCase):
 
         apply_handbook_pack(plan, "财务", _Ready(), transport=ask)
         package = next(item for item in plan.items if item.is_package)
-        self.assertEqual(package.rule_key, "handbook")
-        self.assertTrue(package.selected)
+        self.assertEqual(package.action_kind, "package")
+        self.assertEqual(package.rule_key, "package")
+        self.assertFalse(package.selected)
+        package.rule_key = "handbook"
+        package.selected = True
         for item in plan.items:
-            item.selected = item.is_package
+            if item is not package:
+                item.selected = False
 
         storage = Storage(root)
         self.addCleanup(storage.close)
@@ -180,6 +184,104 @@ class PackageUndoTests(unittest.TestCase):
         undone = undo_latest_batch(storage)
         self.assertEqual(undone.restored, 1, undone.errors_list)
         self.assertTrue(os.path.isfile(os.path.join(root, "note.txt")))
+
+
+class ProtectVersusPackageTests(unittest.TestCase):
+    def test_manual_protection_stays_put_even_if_checked(self) -> None:
+        root = tempfile.mkdtemp(prefix="archivebox_keep_")
+        self.addCleanup(shutil.rmtree, root, True)
+        private = os.path.join(root, "私有资料")
+        os.makedirs(private)
+        with open(os.path.join(private, "secret.txt"), "w", encoding="utf-8") as handle:
+            handle.write("secret\n")
+        with open(os.path.join(root, "散页.txt"), "w", encoding="utf-8") as handle:
+            handle.write("note\n")
+        scan = scan_directory(
+            root,
+            protect_dirs=[(private, "manual", "用户手动保护")],
+            detect_project_roots=False,
+        )
+        plan = generate_plan(scan, MODE_BY_DIRECTION_SEMESTER, [])
+        kept = next(item for item in plan.items if item.file.filename == "私有资料")
+        self.assertEqual(kept.action_kind, "keep")
+        self.assertFalse(kept.is_package)
+        self.assertFalse(kept.selected)
+        self.assertEqual(kept.file.rel_path, kept.target_rel_path)
+        self.assertNotIn("secret.txt", [item.file.rel_path for item in plan.items])
+        kept.selected = True
+        for item in plan.items:
+            if item is not kept:
+                item.selected = False
+        storage = Storage(root)
+        self.addCleanup(storage.close)
+        executed = execute_plan(plan, storage)
+        self.assertEqual(executed.moved, 0, executed.errors)
+        self.assertTrue(os.path.isfile(os.path.join(private, "secret.txt")))
+        action = storage.get_actions(executed.batch_id)[0]
+        self.assertEqual(action.action_kind, "keep")
+        self.assertEqual(action.status, "skipped")
+
+    def test_auto_project_is_an_unchecked_package_until_chosen(self) -> None:
+        root = tempfile.mkdtemp(prefix="archivebox_auto_pkg_")
+        self.addCleanup(shutil.rmtree, root, True)
+        project = os.path.join(root, "mathorcup")
+        os.makedirs(os.path.join(project, ".git"))
+        with open(os.path.join(project, "main.py"), "w", encoding="utf-8") as handle:
+            handle.write("print(1)\n")
+        plan = generate_plan(
+            scan_directory(root), MODE_BY_DIRECTION_SEMESTER, [])
+        package = next(item for item in plan.items if item.file.filename == "mathorcup")
+        self.assertEqual(package.action_kind, "package")
+        self.assertTrue(package.is_package)
+        self.assertFalse(package.selected)
+        self.assertIn("项目", package.target_rel_path.replace("\\", "/"))
+
+    def test_manual_folder_inside_a_project_blocks_the_package_move(self) -> None:
+        root = tempfile.mkdtemp(prefix="archivebox_nested_keep_")
+        self.addCleanup(shutil.rmtree, root, True)
+        project = os.path.join(root, "mathorcup")
+        private = os.path.join(project, "私有")
+        os.makedirs(os.path.join(project, ".git"))
+        os.makedirs(private)
+        with open(os.path.join(project, "main.py"), "w", encoding="utf-8") as handle:
+            handle.write("print(1)\n")
+        with open(os.path.join(private, "secret.txt"), "w", encoding="utf-8") as handle:
+            handle.write("secret\n")
+        plan = generate_plan(
+            scan_directory(root, protect_dirs=[(private, "manual", "用户手动保护")]),
+            MODE_BY_DIRECTION_SEMESTER, [])
+        names = {item.file.filename: item for item in plan.items}
+        self.assertNotIn("mathorcup", names)
+        self.assertEqual(names["私有"].action_kind, "keep")
+        self.assertFalse(names["私有"].selected)
+        self.assertTrue(os.path.isfile(os.path.join(project, "main.py")))
+
+    def test_handbook_does_not_retarget_keep_or_package(self) -> None:
+        root = tempfile.mkdtemp(prefix="archivebox_frozen_")
+        self.addCleanup(shutil.rmtree, root, True)
+        private = os.path.join(root, "私有资料")
+        os.makedirs(private)
+        with open(os.path.join(private, "secret.txt"), "w", encoding="utf-8") as handle:
+            handle.write("secret\n")
+        project = os.path.join(root, "mathorcup")
+        os.makedirs(os.path.join(project, ".git"))
+        with open(os.path.join(project, "main.py"), "w", encoding="utf-8") as handle:
+            handle.write("print(1)\n")
+        plan = generate_plan(
+            scan_directory(root, protect_dirs=[(private, "manual", "用户手动保护")]),
+            MODE_BY_DIRECTION_SEMESTER, [])
+
+        def ask(_settings, _messages):
+            return _invoice("文件名写明是发票")
+
+        apply_handbook_pack(plan, "财务", _Ready(), transport=ask)
+        by_name = {item.file.filename: item for item in plan.items}
+        self.assertEqual(by_name["私有资料"].action_kind, "keep")
+        self.assertEqual(by_name["私有资料"].rule_key, "protect:manual")
+        self.assertFalse(by_name["私有资料"].selected)
+        self.assertEqual(by_name["mathorcup"].action_kind, "package")
+        self.assertEqual(by_name["mathorcup"].rule_key, "package")
+        self.assertFalse(by_name["mathorcup"].selected)
 
 
 class HandbookFailureTests(unittest.TestCase):

@@ -19,7 +19,10 @@ from handbook_session import (
     open_pack_session,
     parse_handbook,
 )
-from planner import MODE_BY_TYPE, assign_unique_targets
+from planner import (
+    ACTION_KEEP, ACTION_PACKAGE, MODE_BY_TYPE, assign_unique_targets,
+    plan_action_kind,
+)
 
 _HANDBOOK_NAME = "2026-11-23-classification-handbook.md"
 _PACK_VERSION = 1
@@ -119,6 +122,11 @@ def _keep_user_choice(item) -> bool:
     return bool(item.is_manual_overridden or item.user_resolved)
 
 
+def _frozen_folder(item) -> bool:
+    """整包归档和手动保护不改动作，也不改成课程目标。"""
+    return plan_action_kind(item) in (ACTION_KEEP, ACTION_PACKAGE)
+
+
 def _hold(item, reason: str) -> None:
     item.target_dir_rel = _parent_dir(item.file.rel_path)
     item.direction = "待定"
@@ -169,7 +177,7 @@ def apply_handbook_pack(plan, pack: str, settings=None, *,
     book = handbook_file()
     if not book:
         for item in plan.items:
-            if item.is_manual_overridden or item.user_resolved:
+            if _keep_user_choice(item) or _frozen_folder(item):
                 continue
             _hold(item, "找不到分类手册，保持原位。")
         assign_unique_targets(plan.items, plan.root)
@@ -183,7 +191,7 @@ def apply_handbook_pack(plan, pack: str, settings=None, *,
         note = f"「{chosen}」包没有用上：{exc}"
         reason = note + "，保持原位。"
         for item in plan.items:
-            if _keep_user_choice(item):
+            if _keep_user_choice(item) or _frozen_folder(item):
                 continue
             _hold(item, reason)
         assign_unique_targets(plan.items, plan.root)
@@ -209,7 +217,7 @@ def apply_handbook_pack(plan, pack: str, settings=None, *,
 
     pending_new = []
     for item in plan.items:
-        if item.is_manual_overridden or item.user_resolved:
+        if _keep_user_choice(item) or _frozen_folder(item):
             continue
         key = item.file.rel_path
         saved = session.decisions.get(key)

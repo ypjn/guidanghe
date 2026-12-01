@@ -28,7 +28,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-from planner import OrganizePlan, PlanItem
+from planner import ACTION_KEEP, ACTION_PACKAGE, OrganizePlan, PlanItem, plan_action_kind
 from storage import (
     Storage, BatchRecord, ActionRecord,
     STATUS_PLANNED, STATUS_MOVED, STATUS_FAILED, STATUS_SKIPPED,
@@ -185,8 +185,9 @@ def execute_plan(
     # S3 / F-20：整批一次性写入（单次 commit），不再每个动作单独 commit。
     sha_by_index: List[str] = []
     for item in selected_items:
-        if getattr(item, "is_package", False):
-            # 整包是目录，不能按文件计算指纹。撤销时按文件夹路径移回。
+        kind = plan_action_kind(item)
+        if kind in (ACTION_PACKAGE, ACTION_KEEP):
+            # 文件夹不按文件计算指纹。整包撤销时按路径移回，保护目录不移动。
             sha_by_index.append("")
             continue
         src_path = os.path.join(root, item.file.rel_path)
@@ -270,7 +271,15 @@ def execute_plan(
                 f"失败（源越出整理空间）：{item.file.rel_path}")
             continue
 
-        package = bool(getattr(item, "is_package", False))
+        kind = plan_action_kind(item)
+        if kind == ACTION_KEEP:
+            _record(idx, STATUS_SKIPPED, error="手动保护，保持原位，未移动")
+            result.skipped += 1
+            result.errors.append(
+                f"跳过（手动保护，保持原位）：{item.file.rel_path}")
+            continue
+
+        package = kind == ACTION_PACKAGE
         danger = affected_reason(src_path, is_dir=package)
         if not danger:
             danger = affected_reason(target_path, is_dir=package)
@@ -284,7 +293,7 @@ def execute_plan(
         if progress_cb:
             progress_cb(idx + 1, len(selected_items), item.file.rel_path)
 
-        if getattr(item, "is_package", False):
+        if package:
             if not os.path.isdir(win_long_path(target_dir)):
                 try:
                     for rel_dir in _makedirs_tracked(root, target_dir):

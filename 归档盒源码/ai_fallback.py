@@ -21,9 +21,10 @@ from dataclasses import dataclass, field
 from ai_prompts import CLASSIFY_SYSTEM_PROMPT
 from classification_config import compile_config, default_config
 from planner import (
-    DEFAULT_UNCLASSIFIED, MODE_BY_COURSE_THEN_TYPE, MODE_BY_DIRECTION_SEMESTER,
+    ACTION_KEEP, ACTION_PACKAGE, DEFAULT_UNCLASSIFIED,
+    MODE_BY_COURSE_THEN_TYPE, MODE_BY_DIRECTION_SEMESTER,
     MODE_BY_TYPE, OrganizePlan, _assign_unique_names, _build_target_dir,
-    _build_target_dir_v2, assign_unique_targets,
+    _build_target_dir_v2, assign_unique_targets, plan_action_kind,
 )
 from scheme_store import app_data_dir
 
@@ -406,6 +407,8 @@ def save_settings(settings: AiSettings) -> None:
 def needs_ai(item, mode: str) -> bool:
     """待定，或图片识别失败时，才问外部 AI。"""
     if getattr(item, "is_manual_overridden", False):
+        return False
+    if plan_action_kind(item) in (ACTION_KEEP, ACTION_PACKAGE):
         return False
     if mode == MODE_BY_TYPE:
         return False

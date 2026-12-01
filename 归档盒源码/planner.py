@@ -134,8 +134,10 @@ class PlanItem:
     ambiguity: Optional[dict] = None  # 会改变落点的歧义（候选与原因）
     user_resolved: bool = False     # 用户已在预览里改选
     skipped: bool = False           # 用户已在预览里跳过，保持原位
-    # 保护目录整包：预览只显示文件夹名，执行时移动整个目录
+    # 整包归档才为真。手动保护是 keep，不是整包。
     is_package: bool = False
+    # file：移动一个文件。package：整包归档。keep：保护后保持原位。
+    action_kind: str = "file"
 
     @property
     def has_duplicates(self) -> bool:
@@ -280,6 +282,13 @@ def assign_unique_targets(items: List[PlanItem], root: str) -> None:
         item.conflict_with_existing = False
 
     for item in order:
+        if getattr(item, "action_kind", "") == "keep":
+            item.target_filename = item.file.filename
+            item.target_dir_rel = os.path.dirname(item.file.rel_path)
+            item.target_rel_path = item.file.rel_path
+            item.conflict_with_existing = False
+            taken.add(os.path.normcase(item.file.rel_path))
+            continue
         base_name = item.file.filename
         # 文件夹名里的点不是扩展名，避免把「项目.v2」收成「项目 (1).v2」。
         if getattr(item, "is_package", False):
@@ -884,6 +893,20 @@ def _leave_unchecked(rel_path: str, mode: str, target_dir_rel: str) -> bool:
 
 
 PACKAGE_RULE_KEY = "package"
+KEEP_RULE_KEY = "protect:manual"
+ACTION_FILE = "file"
+ACTION_PACKAGE = "package"
+ACTION_KEEP = "keep"
+
+
+def plan_action_kind(item) -> str:
+    """计划和历史共用的动作类型。规则标识可以改，动作类型不跟着改。"""
+    kind = getattr(item, "action_kind", "") or ""
+    if kind == ACTION_KEEP:
+        return ACTION_KEEP
+    if kind == ACTION_PACKAGE or getattr(item, "is_package", False):
+        return ACTION_PACKAGE
+    return ACTION_FILE
 
 
 def _path_is_inside(child: str, parent: str) -> bool:
@@ -907,64 +930,153 @@ def outermost_paths(paths: List[str]) -> List[str]:
     return kept
 
 
-def package_items_for_scan(scan_result: ScanResult) -> List[PlanItem]:
-    """把自动识别和手动保护的目录收成整包条目。
+def _kind_set(kinds: str) -> set:
+    return {part for part in str(kinds).split(",") if part}
 
-    嵌套的项目标记不再各占一行。归档盒自身的默认保护目录不移动。
-    """
+
+def _inside_any(path: str, parents: List[str]) -> bool:
+    for parent in parents:
+        if os.path.normcase(os.path.abspath(path)) == os.path.normcase(
+                os.path.abspath(parent)):
+            return True
+        if _path_is_inside(path, parent):
+            return True
+    return False
+
+
+def _protected_groups(scan_result: ScanResult) -> tuple:
+    """分出手动保护和自动识别的目录。默认保护不进入计划。"""
+    manual: List[str] = []
+    auto: List[str] = []
     if scan_result is None:
-        return []
-    eligible: List[str] = []
+        return manual, auto
     for path, kinds in (scan_result.protected_kinds or {}).items():
-        kind_set = {part for part in str(kinds).split(",") if part}
-        if "default" in kind_set or not ({"auto", "manual"} & kind_set):
+        kind_set = _kind_set(kinds)
+        if "default" in kind_set:
             continue
         if os.path.islink(path) or not os.path.isdir(path):
             continue
-        eligible.append(path)
-    if not eligible:
-        return []
+        if "manual" in kind_set:
+            manual.append(path)
+        elif "auto" in kind_set:
+            auto.append(path)
+    return manual, auto
 
+
+def _skipped_inside(scan_result: ScanResult, path: str) -> int:
+    prefix = os.path.normcase(os.path.abspath(path))
+    inside = 0
+    for entry in scan_result.skipped or []:
+        entry_path = os.path.normcase(os.path.abspath(entry.abs_path))
+        if entry_path == prefix or entry_path.startswith(prefix + os.sep):
+            inside += 1
+    return inside
+
+
+def _folder_item(scan_result: ScanResult, path: str, *, action_kind: str,
+                 selected: bool, rule: str, rule_key: str, target_dir: str,
+                 direction: str, file_type: str, size_display: str) -> Optional[PlanItem]:
     root = os.path.abspath(scan_result.root)
+    rel = os.path.relpath(path, root)
+    if rel.startswith("..") or os.path.isabs(rel):
+        return None
+    name = os.path.basename(path.rstrip("\\/")) or rel
+    target_rel = rel if action_kind == ACTION_KEEP else os.path.join(target_dir, name)
+    return PlanItem(
+        file=FileEntry(
+            abs_path=os.path.abspath(path),
+            rel_path=rel,
+            filename=name,
+            file_type=file_type,
+            size=0,
+            size_display=size_display,
+        ),
+        course=direction,
+        file_type=file_type,
+        rule_applied=rule,
+        rule_key=rule_key,
+        target_dir_rel=os.path.dirname(rel) if action_kind == ACTION_KEEP else target_dir,
+        target_filename=name,
+        target_rel_path=target_rel,
+        direction=direction,
+        category=name,
+        selected=selected,
+        is_package=action_kind == ACTION_PACKAGE,
+        action_kind=action_kind,
+    )
+
+
+def keep_items_for_scan(scan_result: ScanResult) -> List[PlanItem]:
+    """手动保护只表示保持原位，不生成移动。"""
+    if scan_result is None:
+        return []
+    manual, _auto = _protected_groups(scan_result)
     items: List[PlanItem] = []
+    for path in outermost_paths(manual):
+        name = os.path.basename(path.rstrip("\\/")) or os.path.relpath(
+            path, scan_result.root)
+        inside = _skipped_inside(scan_result, path)
+        item = _folder_item(
+            scan_result, path,
+            action_kind=ACTION_KEEP,
+            selected=False,
+            rule=(f"手动保护：文件夹「{name}」内部 {inside} 个文件不拆开，"
+                   "整个文件夹保持原位"),
+            rule_key=KEEP_RULE_KEY,
+            target_dir="",
+            direction="保护",
+            file_type="保护",
+            size_display="保持原位",
+        )
+        if item is not None:
+            items.append(item)
+    return items
+
+
+def package_items_for_scan(scan_result: ScanResult) -> List[PlanItem]:
+    """自动识别的项目可以整包归档，默认不勾选。
+
+    手动保护过的目录，以及里面含有手动保护的项目，不进入整包。
+    嵌套标记只留最外层。归档盒自身的默认保护目录不移动。
+    """
+    if scan_result is None:
+        return []
+    manual, auto = _protected_groups(scan_result)
+    eligible = []
+    for path in auto:
+        if _inside_any(path, manual):
+            continue
+        if any(_path_is_inside(protected, path) for protected in manual):
+            continue
+        eligible.append(path)
+    items: List[PlanItem] = []
+    root = os.path.abspath(scan_result.root)
     for path in outermost_paths(eligible):
         rel = os.path.relpath(path, root)
-        if rel.startswith("..") or os.path.isabs(rel):
-            continue
         name = os.path.basename(path.rstrip("\\/")) or rel
-        prefix = os.path.normcase(os.path.abspath(path))
-        inside = 0
-        for entry in scan_result.skipped or []:
-            entry_path = os.path.normcase(os.path.abspath(entry.abs_path))
-            if entry_path == prefix or entry_path.startswith(prefix + os.sep):
-                inside += 1
+        inside = _skipped_inside(scan_result, path)
         target_dir = os.path.join(TARGET_ROOT, "项目")
-        target_rel = os.path.join(target_dir, name)
-        already = os.path.normcase(rel) == os.path.normcase(target_rel)
-        rule = f"整包归档：文件夹「{name}」内部 {inside} 个文件不拆开，整个文件夹一起移动"
+        already = os.path.normcase(rel) == os.path.normcase(
+            os.path.join(target_dir, name))
+        rule = (f"整包归档：文件夹「{name}」内部 {inside} 个文件不拆开，"
+                "勾选后整个文件夹一起移动")
         if already:
-            rule += "；已经在项目文件夹里，默认不移动"
-        items.append(PlanItem(
-            file=FileEntry(
-                abs_path=os.path.abspath(path),
-                rel_path=rel,
-                filename=name,
-                file_type="项目",
-                size=0,
-                size_display="整包",
-            ),
-            course="项目",
-            file_type="项目",
-            rule_applied=rule,
+            rule += "；已经在项目文件夹里，保持原位"
+        else:
+            rule += "；默认不勾选"
+        item = _folder_item(
+            scan_result, path,
+            action_kind=ACTION_PACKAGE,
+            selected=False,
+            rule=rule,
             rule_key=PACKAGE_RULE_KEY,
-            target_dir_rel=target_dir,
-            target_filename=name,
-            target_rel_path=target_rel,
+            target_dir=target_dir,
             direction="项目",
-            category=name,
-            selected=not already,
-            is_package=True,
-        ))
+            file_type="项目",
+            size_display="整包",
+        )
+        if item is not None:
+            items.append(item)
     return items
 
 
@@ -1187,15 +1299,15 @@ def classify_entries(
         _group_unregistered_with_neighbors(items, root)
         _detect_ambiguities(items, compiled)
 
-    # 保护目录不逐个文件分类。每个最外层文件夹变成一条整包，
-    # 预览里只出现文件夹名，内部文件留在这个文件夹里一起移动。
+    # 手动保护保持原位。自动识别的项目另成不勾选的整包建议。
+    items.extend(keep_items_for_scan(scan_result))
     items.extend(package_items_for_scan(scan_result))
 
     # 全部分类/归组完成后再统一分配唯一名（稳定、大小写归一，见函数说明）
     assign_unique_targets(items, root)
 
     for item in items:
-        if getattr(item, "is_package", False):
+        if plan_action_kind(item) in (ACTION_KEEP, ACTION_PACKAGE):
             continue
         # 已经放在自有文件夹里的文件，不要在「按类型」里默认勾走。
         # 推荐模式仍默认勾选：它会按原有课程目录归位，而不是拆成类型文件夹。

@@ -324,10 +324,11 @@ class FlowPolishTests(unittest.TestCase):
         self.assertTrue(any(item.file.filename == "散页.txt" for item in plan.items))
         package = next(item for item in plan.items if item.file.filename == "mathorcup")
         self.assertTrue(package.is_package)
+        self.assertEqual(package.action_kind, "package")
         self.assertEqual(package.file.filename, "mathorcup")
         self.assertIn("项目", package.target_rel_path)
         self.assertTrue(package.target_rel_path.endswith("mathorcup"))
-        self.assertTrue(package.selected)
+        self.assertFalse(package.selected)
 
         for item in plan.items:
             item.selected = item.is_package
