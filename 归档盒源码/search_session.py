@@ -14,14 +14,14 @@ import time
 from dataclasses import replace
 
 from content_extract import _is_within_root
-from content_search import SearchPage, search_files
+from content_search import SCAN_CAP, SearchPage, search_files
 from index_service import _path_key
 from scan_cache import file_identity, identity_matches
 from scanner import _looks_like_project_root
 from volume_identity import probe_volume, volumes_match
 
 # 单次查找在内存中聚合的上限。超过后结果仍正确分页，但会注明截断。
-_LOOKUP_SCAN_CAP = 20_000
+_LOOKUP_SCAN_CAP = SCAN_CAP
 
 
 class SearchSession:
@@ -54,7 +54,7 @@ def run_lookup(store, understood, space_ids=None, limit=50, offset=0):
             limit=_LOOKUP_SCAN_CAP, offset=0))
         if page.note:
             notes.append(page.note)
-        truncated = truncated or page.truncated_query
+        truncated = truncated or page.truncated_query or page.truncated_scan
         if len(page.hits) >= _LOOKUP_SCAN_CAP:
             truncated = True
         hits = _aggregate_by_file(page.hits)
@@ -68,7 +68,7 @@ def run_lookup(store, understood, space_ids=None, limit=50, offset=0):
                 limit=_LOOKUP_SCAN_CAP, offset=0))
             if page.note:
                 notes.append(page.note)
-            truncated = truncated or page.truncated_query
+            truncated = truncated or page.truncated_query or page.truncated_scan
             if len(page.hits) >= _LOOKUP_SCAN_CAP:
                 truncated = True
             by_id = _aggregate_by_file(page.hits)

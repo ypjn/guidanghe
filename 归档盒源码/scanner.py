@@ -395,19 +395,26 @@ def _prune_dirnames(result: "ScanResult", dirpath: str, dirnames: List[str]) -> 
     dirnames[:] = kept
 
 
+def _is_app_temp_name(fname: str) -> bool:
+    """是否为归档盒自己的临时副本名。
+
+    现在的跨卷复制使用固定名 ``.abtmp``。旧副本以 ``.archivetmp`` 结尾。
+    只认这两种名字：``notes.archivetmp.backup`` 含有这段文字，但是用户文件。
+    """
+    low = fname.casefold()
+    return low == ".abtmp" or low.endswith(".archivetmp")
+
+
 def _consider_file(result: "ScanResult", root: str, full_path: str) -> None:
-    """把一个路径按扫描规则纳入或跳过。规则与整目录扫描一致。"""
+    """把一个路径按扫描规则纳入或跳过。规则与整目录扫描一致。
+
+    扫描不修改文件。临时副本只是不进入计划，删除留给核对，避免把
+    仅存的那一份副本或用户自己的文件清掉。
+    """
     import stat as st_mod
 
     fname = os.path.basename(full_path)
-    if ".archivetmp" in fname.lower():
-        # 跨盘复制中断留下的临时副本：超过一天就删掉，任何时候都不进计划。
-        try:
-            stat = os.stat(win_long_path(full_path), follow_symlinks=False)
-            if time.time() - stat.st_mtime > 86400:
-                os.unlink(win_long_path(full_path))
-        except OSError:
-            pass
+    if _is_app_temp_name(fname):
         result.skipdir_count += 1
         return
     if os.path.islink(full_path):

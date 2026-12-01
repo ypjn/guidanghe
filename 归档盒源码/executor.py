@@ -393,6 +393,21 @@ def execute_plan(
 
 # ======================== 撤销器 ========================
 
+def _action_is_package(action) -> bool:
+    """这条历史是不是整包文件夹。
+
+    新记录看 action_kind。规则标识会被分类手册、长期偏好或手动修正改掉，
+    不能再用它决定撤销时按文件夹还是按文件处理。
+    旧记录没有动作类型，只在规则标识仍是 package 时按文件夹恢复。
+    """
+    kind = getattr(action, "action_kind", "") or ""
+    if kind == "package":
+        return True
+    if kind == "file":
+        return False
+    return (getattr(action, "rule_key", "") or "") == "package"
+
+
 def undo_latest_batch(
     storage: Storage,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
@@ -510,7 +525,7 @@ def undo_latest_batch(
             _flush_undo()
             continue
 
-        if (action.rule_key or "") == "package":
+        if _action_is_package(action):
             if os.path.islink(target_abs) or not os.path.isdir(win_long_path(target_abs)):
                 _mark_conflict(action, "目标文件夹已消失，无法恢复（需人工核对）")
                 _flush_undo()
@@ -791,7 +806,7 @@ def recover_batch(storage: Storage, batch_id: Optional[int] = None,
         src_abs = os.path.join(root, action.source_rel)
         tgt_abs = os.path.join(root, action.target_rel)
 
-        if (action.rule_key or "") == "package":
+        if _action_is_package(action):
             src_dir = os.path.isdir(win_long_path(src_abs)) and not os.path.islink(src_abs)
             tgt_dir = os.path.isdir(win_long_path(tgt_abs)) and not os.path.islink(tgt_abs)
             if src_dir and not tgt_dir:
