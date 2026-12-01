@@ -1,0 +1,83 @@
+{
+  "base": "http://100.119.100.74:8787",
+  "file": "e2e-1db02962.txt",
+  "steps": [
+    {
+      "name": "reject_home_root",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "reject_drive_root",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "allow_space_root",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "init",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "status",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "index",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "upload",
+      "ok": true,
+      "detail": "08091df373c4b5a5"
+    },
+    {
+      "name": "verified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "archive",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "cold",
+      "ok": true,
+      "detail": "cold"
+    },
+    {
+      "name": "search",
+      "ok": true,
+      "detail": "['e2e-1db02962.txt']"
+    },
+    {
+      "name": "open",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "pull",
+      "ok": true,
+      "detail": "['大文件.txt', 'win-cross-6d380300.txt', 'remote-win-cross-6d380300.txt', 'remote-e2e-1db02962.txt']"
+    },
+    {
+      "name": "pull_no_body",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "open_no_overwrite",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "sha256": "08091df373c4b5a5de0a39e9aafbca7d975f97c455eae64bc8cd07929cc8a787",
+  "failed": []
+}

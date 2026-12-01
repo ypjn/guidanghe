@@ -9,6 +9,29 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def _writable_temp_root() -> str:
+    candidates = [
+        os.environ.get("TEMP"),
+        os.environ.get("TMP"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Temp"),
+        os.path.join(os.path.expanduser("~"), "AppData", "Local", "Temp"),
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            os.makedirs(candidate, exist_ok=True)
+            probe = tempfile.mkdtemp(prefix="archivebox_probe_", dir=candidate)
+            os.rmdir(probe)
+            return candidate
+        except OSError:
+            continue
+    return tempfile.gettempdir()
+
+
+tempfile.tempdir = _writable_temp_root()
 _APP_DIR = tempfile.mkdtemp(prefix="archivebox_safe_root_")
 os.environ["ARCHIVEBOX_APP_DIR"] = _APP_DIR
 os.environ["ARCHIVEBOX_LOG_DIR"] = os.path.join(_APP_DIR, "logs")
@@ -119,41 +142,51 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("文件包", reason)
 
     def test_this_machine_refuses_system_and_allows_documents(self):
-        self.assertIn("磁盘", unsafe_root_reason("/"))
         home = os.path.expanduser("~")
         self.assertIn("主目录", unsafe_root_reason(home))
-        self.assertIn("资源库", unsafe_root_reason(os.path.join(home, "Library")))
-        self.assertTrue(unsafe_root_reason("/Applications"))
-        self.assertTrue(unsafe_root_reason("/System/Library"))
-        data = "/System/Volumes/Data"
-        if os.path.isdir(data):
-            self.assertTrue(unsafe_root_reason(data))
         desktop = os.path.join(home, "Desktop")
         documents = os.path.join(home, "Documents")
         if os.path.isdir(desktop):
             self.assertEqual(unsafe_root_reason(desktop), "")
         if os.path.isdir(documents):
             self.assertEqual(unsafe_root_reason(documents), "")
+        with tempfile.TemporaryDirectory(dir=tempfile.gettempdir()) as folder:
+            self.assertEqual(unsafe_root_reason(folder), "")
+        if os.name == "nt":
+            drive = os.path.splitdrive(home)[0] + "\\"
+            self.assertIn("磁盘", unsafe_root_reason(drive))
+            self.assertTrue(unsafe_root_reason(os.environ.get("WINDIR", r"C:\Windows")))
+            return
+        self.assertIn("磁盘", unsafe_root_reason("/"))
+        self.assertIn("资源库", unsafe_root_reason(os.path.join(home, "Library")))
+        self.assertTrue(unsafe_root_reason("/Applications"))
+        self.assertTrue(unsafe_root_reason("/System/Library"))
+        data = "/System/Volumes/Data"
+        if os.path.isdir(data):
+            self.assertTrue(unsafe_root_reason(data))
         data_desktop = "/System/Volumes/Data" + desktop
         if os.path.isdir(data_desktop):
             self.assertEqual(unsafe_root_reason(data_desktop), "")
         data_library = os.path.join("/System/Volumes/Data", home.lstrip("/"), "Library")
         if os.path.isdir(data_library):
             self.assertIn("资源库", unsafe_root_reason(data_library))
-        with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(unsafe_root_reason(folder), "")
 
 
 class ScanAndMoveTest(unittest.TestCase):
     def test_dangerous_roots_are_not_walked(self):
         with patch("scanner.os.walk", side_effect=AssertionError("不应扫描")):
-            for path in ("/", os.path.expanduser("~"), "/Applications"):
+            dangerous = [os.path.expanduser("~")]
+            if os.name == "nt":
+                dangerous.append(os.path.splitdrive(os.path.expanduser("~"))[0] + "\\")
+            else:
+                dangerous.extend(("/", "/Applications"))
+            for path in dangerous:
                 result = scan_directory(path)
                 self.assertEqual(result.files, [])
                 self.assertTrue(result.errors, path)
 
     def test_scan_keeps_ordinary_files_and_skips_packages(self):
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(dir=tempfile.gettempdir()) as root:
             _write(root, "note.txt", "n")
             _write(root, "课件.key", "keynote-file")
             _write(root, "Library/book.txt", "b")
@@ -167,40 +200,48 @@ class ScanAndMoveTest(unittest.TestCase):
             self.assertEqual(picked.files, [])
 
     def test_execute_skips_package_contents(self):
-        with tempfile.TemporaryDirectory() as root:
-            _write(root, "note.txt", "NOTE")
-            secret = os.path.join(root, "Demo.app", "Contents", "Info.plist")
-            _write(root, "Demo.app/Contents/Info.plist", "SECRET")
-            plan = OrganizePlan(
-                root=root, mode="by_type", rules=[],
-                items=[
-                    _item(root, "note.txt", os.path.join("_已整理", "note.txt")),
-                    _item(root, "Demo.app/Contents/Info.plist",
-                          os.path.join("_已整理", "Info.plist")),
-                ],
-            )
-            result = execute_plan(plan, Storage(root))
-            self.assertEqual(result.moved, 1, result.errors)
-            self.assertEqual(result.skipped, 1, result.errors)
-            self.assertTrue(os.path.isfile(secret))
-            with open(secret, encoding="utf-8") as handle:
-                self.assertEqual(handle.read(), "SECRET")
-            self.assertTrue(os.path.isfile(os.path.join(root, "_已整理", "note.txt")))
-            self.assertFalse(os.path.isfile(os.path.join(root, "_已整理", "Info.plist")))
+        root = tempfile.mkdtemp(dir=tempfile.gettempdir())
+        storage = Storage(root)
+        self.addCleanup(storage.close)
+        self.addCleanup(shutil.rmtree, root, True)
+        _write(root, "note.txt", "NOTE")
+        secret = os.path.join(root, "Demo.app", "Contents", "Info.plist")
+        _write(root, "Demo.app/Contents/Info.plist", "SECRET")
+        plan = OrganizePlan(
+            root=root, mode="by_type", rules=[],
+            items=[
+                _item(root, "note.txt", os.path.join("_已整理", "note.txt")),
+                _item(root, "Demo.app/Contents/Info.plist",
+                      os.path.join("_已整理", "Info.plist")),
+            ],
+        )
+        result = execute_plan(plan, storage)
+        self.assertEqual(result.moved, 1, result.errors)
+        self.assertEqual(result.skipped, 1, result.errors)
+        self.assertTrue(os.path.isfile(secret))
+        with open(secret, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "SECRET")
+        self.assertTrue(os.path.isfile(os.path.join(root, "_已整理", "note.txt")))
+        self.assertFalse(os.path.isfile(os.path.join(root, "_已整理", "Info.plist")))
 
     def test_execute_refuses_disk_root_before_any_batch(self):
-        with tempfile.TemporaryDirectory() as root:
-            plan = OrganizePlan(
-                root="/", mode="by_type", rules=[],
-                items=[_item("/", "archivebox-safe-root-probe.txt",
-                             "archivebox-safe-root-probe-out.txt")],
-            )
-            before = os.path.exists("/.organizer")
-            result = execute_plan(plan, Storage(root))
-            self.assertEqual(result.batch_id, 0)
-            self.assertEqual(result.moved, 0)
-            self.assertTrue(result.errors)
-            self.assertEqual(os.path.exists("/.organizer"), before)
+        root = tempfile.mkdtemp(dir=tempfile.gettempdir())
+        storage = Storage(root)
+        self.addCleanup(storage.close)
+        self.addCleanup(shutil.rmtree, root, True)
+        bad_root = "/" if os.name != "nt" else (os.path.splitdrive(root)[0] + "\\")
+        plan = OrganizePlan(
+            root=bad_root, mode="by_type", rules=[],
+            items=[_item(bad_root, "archivebox-safe-root-probe.txt",
+                         "archivebox-safe-root-probe-out.txt")],
+        )
+        marker = os.path.join(bad_root, ".organizer")
+        before = os.path.exists(marker)
+        result = execute_plan(plan, storage)
+        self.assertEqual(result.batch_id, 0)
+        self.assertEqual(result.moved, 0)
+        self.assertTrue(result.errors)
+        self.assertEqual(os.path.exists(marker), before)
 
     def test_register_space_refuses_home(self):
         with self.assertRaises(IndexStoreError):

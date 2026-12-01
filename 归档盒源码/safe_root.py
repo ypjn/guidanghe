@@ -159,8 +159,11 @@ def affected_reason(path: str, is_dir: bool = False) -> str:
 
 
 def posix_root_reason(canonical: str, home: str = "") -> str:
-    """canonical 已是真实路径，并且去掉了 Data 卷前缀。不访问磁盘。"""
-    canonical = os.path.normpath(canonical or "")
+    """canonical 已是真实路径，并且去掉了 Data 卷前缀。不访问磁盘。
+
+    即使用 Windows 跑测试，也按 POSIX 斜杠规则判断，不能走 os.path.normpath。
+    """
+    canonical = _norm_posix(canonical or "")
     if canonical in {"", "."}:
         return _UNRESOLVED
     bundle = _bundle_reason(canonical, is_dir=True)
@@ -173,14 +176,14 @@ def posix_root_reason(canonical: str, home: str = "") -> str:
     exact = _POSIX_EXACT.get(key)
     if exact:
         return exact
-    parent = os.path.dirname(canonical).lower()
+    parent = _posix_dirname(canonical).lower()
     if parent == "/volumes":
         return _VOLUME_REASON
     if home and _same_posix(canonical, home):
         return _HOME_REASON
     if _is_posix_home(canonical):
         return _HOME_REASON
-    base = os.path.basename(canonical)
+    base = _posix_basename(canonical)
     if base.startswith(".") and base not in {".", ".."}:
         return "这是隐藏目录，里面通常是软件自己的配置，不能作为整理空间"
     return ""
@@ -188,6 +191,7 @@ def posix_root_reason(canonical: str, home: str = "") -> str:
 
 def posix_tree_reason(canonical: str) -> str:
     """子树不能进入整理计划的原因。磁盘根和用户主目录不在这里拒绝。"""
+    canonical = _norm_posix(canonical)
     named = _named_danger(canonical)
     if named:
         return named
@@ -287,7 +291,7 @@ def _windows_temp_reason(parts: list[str]) -> str | None:
 
 
 def _posix_affected(path: str, is_dir: bool) -> str:
-    lexical = _strip_data_prefix(os.path.normpath(path))
+    lexical = _strip_data_prefix(_norm_posix(path))
     bundle = _bundle_reason(path, is_dir=is_dir) or _bundle_reason(lexical, is_dir=is_dir)
     if bundle:
         return bundle
@@ -295,29 +299,60 @@ def _posix_affected(path: str, is_dir: bool) -> str:
 
 
 def _strip_data_prefix(path: str) -> str:
+    path = _norm_posix(path)
     data = "/System/Volumes/Data"
     if path.lower() == data.lower():
         return "/"
     prefix = data + "/"
     if path.lower().startswith(prefix.lower()):
-        return os.path.normpath("/" + path[len(prefix):])
+        return _norm_posix("/" + path[len(prefix):])
     return path
 
 
 def _canonical_posix(path: str) -> str:
     """解析符号链接，并把 /System/Volumes/Data 折叠回对应的系统路径。"""
     try:
-        real = os.path.normpath(os.path.realpath(
-            os.path.abspath(os.path.expanduser(path))))
+        real = os.path.realpath(os.path.abspath(os.path.expanduser(path)))
     except (OSError, ValueError):
         return ""
-    data = "/System/Volumes/Data"
-    if real.lower() == data.lower():
+    return _strip_data_prefix(real.replace("\\", "/"))
+
+
+def _norm_posix(path: str) -> str:
+    """按 POSIX 规则折叠路径，避免 Windows 上 os.path.normpath 把 / 变成 \\。"""
+    text = (path or "").replace("\\", "/")
+    if text == "":
+        return ""
+    absolute = text.startswith("/")
+    parts: list[str] = []
+    for part in text.split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    if absolute:
+        return "/" + "/".join(parts) if parts else "/"
+    return "/".join(parts) if parts else "."
+
+
+def _posix_dirname(path: str) -> str:
+    path = _norm_posix(path)
+    if path == "/":
         return "/"
-    prefix = data + "/"
-    if real.lower().startswith(prefix.lower()):
-        return os.path.normpath("/" + real[len(prefix):])
-    return real
+    if "/" not in path:
+        return "."
+    parent = path.rsplit("/", 1)[0]
+    return parent if parent else "/"
+
+
+def _posix_basename(path: str) -> str:
+    path = _norm_posix(path)
+    if path == "/":
+        return "/"
+    return path.rsplit("/", 1)[-1]
 
 
 def _bundle_reason(path: str, is_dir: bool) -> str:
@@ -340,7 +375,7 @@ def _named_danger(path: str) -> str:
 
 
 def _user_library_reason(canonical: str) -> str:
-    parts = [part for part in canonical.split("/") if part]
+    parts = [part for part in _norm_posix(canonical).split("/") if part]
     for index in range(len(parts) - 2):
         if parts[index].lower() != "users":
             continue
@@ -355,7 +390,7 @@ def _user_library_reason(canonical: str) -> str:
 
 
 def _is_posix_home(canonical: str) -> bool:
-    parts = [part for part in canonical.split("/") if part]
+    parts = [part for part in _norm_posix(canonical).split("/") if part]
     if len(parts) != 2:
         return False
     head, name = parts[0].lower(), parts[1].lower()
@@ -367,7 +402,7 @@ def _is_posix_home(canonical: str) -> bool:
 
 
 def _same_posix(left: str, right: str) -> bool:
-    return os.path.normpath(left).lower() == os.path.normpath(right).lower()
+    return _norm_posix(left).lower() == _norm_posix(right).lower()
 
 
 def _norm_win(path: str) -> str:
