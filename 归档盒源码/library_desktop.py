@@ -11,19 +11,38 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QVBoxLayout,
 )
 
+from index_policy import normalize_rel
 from library_agent import agent_client, open_cold, sync_remote
 from library_heat import MIN_BYTES, archive_confirm_lines, archive_with_confirmation
+from library_state import drop_pending_conflict
 from 资料库.blocks import LibraryError
 
 
-def link_text(client) -> str:
+def link_status(client) -> tuple[bool, str]:
     try:
         online = bool(client.probe())
     except (LibraryError, OSError):
         online = False
     if online:
-        return "资料库现在连得上。本地正文还在，冷归档要单独确认。"
-    return "资料库暂时连不上。本地文件保持原样，不会删除。"
+        return True, "资料库现在连得上。本地正文还在，冷归档要单独确认。"
+    return False, "资料库暂时连不上。本地文件保持原样，不会删除。"
+
+
+def link_text(client) -> str:
+    return link_status(client)[1]
+
+
+def safe_rel_parts(rel: object) -> list[str] | None:
+    """相对路径的每一段。绝对路径、空段和 .. 都不要。"""
+    if not isinstance(rel, str):
+        return None
+    text = normalize_rel(rel)
+    if not text or text.startswith("/"):
+        return None
+    parts = text.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        return None
+    return parts
 
 
 def large_online_paths(store, space_id: str, root: str) -> list[str]:
@@ -34,12 +53,10 @@ def large_online_paths(store, space_id: str, root: str) -> list[str]:
     ).fetchall()
     paths: list[str] = []
     for row in rows:
-        rel = str(row["rel_path"] or "")
-        if not rel or os.path.isabs(rel) or rel.split(os.sep)[0] in {"", ".", ".."}:
+        parts = safe_rel_parts(row["rel_path"])
+        if parts is None:
             continue
-        if ".." in rel.split(os.sep):
-            continue
-        path = os.path.join(root, rel)
+        path = os.path.join(root, *parts)
         if os.path.isfile(path) and not os.path.islink(path):
             paths.append(path)
     return paths
@@ -101,14 +118,13 @@ def cold_rel_paths(store, space_id: str, root: str) -> list[str]:
     ).fetchall()
     paths: list[str] = []
     for row in rows:
-        rel = str(row["rel_path"] or "").replace("\\", "/")
-        parts = rel.split("/")
-        if not rel or os.path.isabs(rel) or any(part in {"", ".", ".."} for part in parts):
+        parts = safe_rel_parts(row["rel_path"])
+        if parts is None:
             continue
         local = os.path.join(root, *parts)
         if os.path.islink(local):
             continue
-        paths.append(rel)
+        paths.append("/".join(parts))
     return paths
 
 
@@ -117,7 +133,10 @@ def choose_conflict(client, node_id: str, content_id: str) -> bool:
         result = client.choose(node_id, content_id)
     except (LibraryError, OSError, AttributeError):
         return False
-    return not result.conflict and result.content_id == content_id
+    ok = not result.conflict and result.content_id == content_id
+    if ok:
+        drop_pending_conflict(node_id)
+    return ok
 
 
 class LibraryDialog(QDialog):
@@ -155,7 +174,6 @@ class LibraryDialog(QDialog):
         layout.addLayout(row)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
-        buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
         self._refresh_status()
         self._reload_cold()
@@ -172,15 +190,27 @@ class LibraryDialog(QDialog):
             self.btn_archive.setEnabled(False)
             self.btn_restore.setEnabled(False)
             return
-        self.status.setText(link_text(client))
-        online = "连得上" in self.status.text()
-        self.btn_sync.setEnabled(online and not self.organize_busy)
-        self.btn_archive.setEnabled(online and not self.organize_busy)
+        online, text = link_status(client)
+        self.status.setText(text)
+        busy = self._busy()
+        self.btn_sync.setEnabled(online and not busy)
+        self.btn_archive.setEnabled(online and not busy)
         self.btn_restore.setEnabled(online)
+
+    def _busy(self) -> bool:
+        parent = self.parent()
+        task = getattr(parent, "task", None)
+        if task is not None and hasattr(task, "busy"):
+            return bool(task.busy)
+        return self.organize_busy
 
     def _sync(self) -> None:
         from index_store import IndexStore
 
+        if self._busy():
+            self._refresh_status()
+            self.events.addItem("正在整理，先不同步。")
+            return
         try:
             client = self._client()
         except (LibraryError, OSError) as exc:
@@ -226,6 +256,10 @@ class LibraryDialog(QDialog):
     def _archive(self) -> None:
         from index_store import IndexStore
 
+        if self._busy():
+            self._refresh_status()
+            self.events.addItem("正在整理，先不归档。本地正文还在。")
+            return
         try:
             client = self._client()
         except (LibraryError, OSError) as exc:
@@ -236,13 +270,15 @@ class LibraryDialog(QDialog):
             paths = large_online_paths(store, self.space_id, self.root)
 
             def ask(candidates: list[str]) -> bool:
+                if self._busy():
+                    return False
                 answer = QMessageBox.question(
                     self, "确认归档", archive_confirm_lines(candidates))
                 return answer == QMessageBox.Yes
 
             done = archive_large_files(
                 paths, root=self.root, space_id=self.space_id, store=store,
-                client=client, ask=ask, organize_busy=self.organize_busy,
+                client=client, ask=ask, organize_busy=self._busy(),
             )
         finally:
             store.close()
@@ -271,8 +307,11 @@ class LibraryDialog(QDialog):
         if current is None:
             self.events.addItem("先在冷文件列表里选一项。")
             return
-        rel = current.text().replace("\\", "/")
-        path = os.path.join(self.root, *rel.split("/"))
+        parts = safe_rel_parts(current.text())
+        if parts is None:
+            self.events.addItem("这条路径不能取回。")
+            return
+        path = os.path.join(self.root, *parts)
         try:
             client = self._client()
         except (LibraryError, OSError) as exc:

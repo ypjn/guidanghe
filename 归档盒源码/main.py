@@ -5714,9 +5714,17 @@ class MainWindow(QMainWindow):
             return
         existing = getattr(self, "_library_dialog", None)
         if existing is not None:
-            existing.raise_()
-            existing.activateWindow()
-            return
+            try:
+                same = os.path.realpath(existing.root) == os.path.realpath(root)
+            except OSError:
+                same = False
+            if same:
+                existing._refresh_status()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            existing.close()
+            self._library_dialog = None
         dlg = LibraryDialog(
             root, spec.space_id, self, organize_busy=self.task.busy)
         dlg.finished.connect(lambda _=0: setattr(self, "_library_dialog", None))
@@ -6625,6 +6633,17 @@ class MainWindow(QMainWindow):
         for col in range(1, self.table.columnCount()):
             self.table.takeItem(row, col)
 
+    def _plan_row_source_text(self, item) -> str:
+        """预览原位置列实际写下的文字。核对行身份时用同一份。"""
+        if item.is_manual_overridden:
+            return "✎ " + item.file.rel_path
+        folder_row = (
+            getattr(item, "action_kind", "") in ("package", "keep")
+            or getattr(item, "is_package", False))
+        if folder_row:
+            return item.file.filename
+        return item.file.rel_path
+
     def _fill_plan_row(self, row: int, item) -> None:
         # 只给手动修正整行上色。待定只标状态格，避免大表每一格都建代理对象。
         manual = item.is_manual_overridden
@@ -6646,11 +6665,7 @@ class MainWindow(QMainWindow):
         if row_color is not None:
             cell_widget.setStyleSheet(f"background:{row_color.name()};")
 
-        folder_row = (
-            getattr(item, "action_kind", "") in ("package", "keep")
-            or getattr(item, "is_package", False))
-        source_text = item.file.filename if folder_row else item.file.rel_path
-        orig = QTableWidgetItem(source_text)
+        orig = QTableWidgetItem(self._plan_row_source_text(item))
         if getattr(item, "action_kind", "") == "keep":
             orig.setToolTip(
                 f"手动保护：{item.file.rel_path}\n"
@@ -7153,8 +7168,7 @@ class MainWindow(QMainWindow):
         if self.table.item(row, 1) is None:
             self._ensure_plan_row(row)
         cell = self.table.item(row, 1)
-        shown = (cell.text() if cell is not None else "").replace("✎ ", "")
-        if shown != item.file.rel_path:
+        if cell is None or cell.text() != self._plan_row_source_text(item):
             return None
         return item
 

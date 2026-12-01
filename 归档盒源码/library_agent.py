@@ -20,7 +20,14 @@ if _REPO not in sys.path:
 
 from index_content import extract_document
 from index_service import _file_id, _path_key
-from library_state import load_cursor, opens_db_path, record_open, save_cursor
+from library_state import (
+    load_cursor,
+    load_pending_conflicts,
+    opens_db_path,
+    record_open,
+    save_cursor,
+    save_pending_conflicts,
+)
 from scanner import classify_type
 from scheme_store import app_data_dir
 from 资料库.blocks import LibraryError
@@ -142,16 +149,24 @@ def pull_remote(client, store, space_id: str) -> list[str]:
     return sync_remote(client, store, space_id).added
 
 
+def _merge_conflicts(saved: list[dict], fresh: list[dict]) -> list[dict]:
+    by_node = {item["node_id"]: item for item in saved}
+    for item in fresh:
+        by_node[item["node_id"]] = item
+    return list(by_node.values())
+
+
 def sync_remote(client, store, space_id: str) -> RemoteSync:
-    """记下新增路径，并带回尚未选择的内容冲突。连不上时两边都空，不改游标。"""
+    """记下新增路径，并带回尚未选择的内容冲突。连不上时不改游标。"""
     since = load_cursor()
+    pending = load_pending_conflicts()
     try:
         changes = client.pull(since)
     except (LibraryError, OSError):
-        return RemoteSync([], [])
+        return RemoteSync([], pending)
     spec = store.get_space(space_id)
     if spec is None:
-        return RemoteSync([], [])
+        return RemoteSync([], pending)
     generation = store.generation(space_id)
     added: list[str] = []
     conflicts: list[dict] = []
@@ -163,7 +178,10 @@ def sync_remote(client, store, space_id: str) -> RemoteSync:
             if item is not None:
                 conflicts.append(item)
             continue
-        name = _remote_rel_path(client, change)
+        try:
+            name = _remote_rel_path(client, change)
+        except (LibraryError, OSError):
+            return RemoteSync(added, _merge_conflicts(pending, conflicts))
         if name is None:
             continue
         key = _path_key(name)
@@ -194,9 +212,14 @@ def sync_remote(client, store, space_id: str) -> RemoteSync:
         )
         if written == "written":
             added.append(name)
+    merged = _merge_conflicts(pending, conflicts)
+    try:
+        save_pending_conflicts(merged)
+    except OSError:
+        return RemoteSync(added, merged)
     if last != since:
         save_cursor(last)
-    return RemoteSync(added, conflicts)
+    return RemoteSync(added, merged)
 
 
 def _conflict_item(change) -> dict | None:
@@ -223,30 +246,39 @@ def _safe_rel_name(name: object) -> str | None:
     return "/".join(parts)
 
 
-def _remote_file_name(change) -> str | None:
-    if change.op != "upsert":
+def _one_segment(name: object) -> str | None:
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name:
         return None
-    payload = change.payload or {}
-    if payload.get("kind") != "file":
+    if name in {".", ".."}:
         return None
-    if payload.get("parent_id"):
-        return None
-    return _safe_rel_name(payload.get("name"))
+    return name
+
+
+def _node_is_gone(exc: LibraryError) -> bool:
+    """节点不存在是永久无效。网络错误和 5xx 还要再拉一次。"""
+    code = getattr(exc.__cause__, "code", None)
+    if code in {400, 404}:
+        return True
+    text = str(exc)
+    return " -> 400 " in text or " -> 404 " in text
 
 
 def _remote_rel_path(client, change) -> str | None:
-    direct = _remote_file_name(change)
-    if direct is not None:
-        return direct
+    """没有父节点时，名字可以是相对路径。有父节点时，每一段都不能再带斜杠。
+
+    节点不存在、成环、超深返回 None。这次没读到节点时抛出，调用方不推进游标。
+    """
     if change.op != "upsert":
         return None
     payload = change.payload or {}
     if payload.get("kind") != "file":
         return None
-    name = _safe_rel_name(payload.get("name"))
-    if name is None or "/" in name:
-        return None
     parent = str(payload.get("parent_id") or "")
+    if not parent:
+        return _safe_rel_name(payload.get("name"))
+    name = _one_segment(payload.get("name"))
+    if name is None:
+        return None
     parts = [name]
     seen: set[str] = set()
     while parent:
@@ -256,9 +288,13 @@ def _remote_rel_path(client, change) -> str | None:
         try:
             node = client._json(
                 "GET", "/nodes/" + urllib.parse.quote(parent, safe=""))
-        except (LibraryError, OSError):
-            return None
-        segment = _safe_rel_name(node.get("name"))
+        except LibraryError as exc:
+            if _node_is_gone(exc):
+                return None
+            raise
+        except OSError:
+            raise
+        segment = _one_segment(node.get("name"))
         if segment is None:
             return None
         parts.append(segment)

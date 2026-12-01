@@ -45,8 +45,10 @@ class PackageCrossVolumeTests(unittest.TestCase):
             self.assertEqual(executed.moved, 1, executed.errors)
             moved = os.path.join(root, "_已整理", "项目", "mathorcup")
             self.assertFalse(os.path.exists(project))
-            self.assertTrue(os.path.isfile(os.path.join(moved, "main.py")))
-            self.assertTrue(os.path.isfile(os.path.join(moved, "web", "index.js")))
+            with open(os.path.join(moved, "main.py"), encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "print(1)\n")
+            with open(os.path.join(moved, "web", "index.js"), encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "console.log(1)\n")
             undone = undo_latest_batch(storage)
             self.assertEqual(undone.restored, 1, undone.errors_list)
         self.assertTrue(os.path.isfile(os.path.join(project, "main.py")))
