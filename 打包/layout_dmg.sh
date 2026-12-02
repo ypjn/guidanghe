@@ -13,19 +13,21 @@ DMG="$2"
 BACKGROUND="$3"
 VOLNAME="归档盒"
 RW="$(mktemp "${TMPDIR:-/tmp}/archivebox-rw.XXXXXX.dmg")"
-MOUNT="/Volumes/$VOLNAME"
+# 不用 /Volumes/归档盒。本机如果已经挂着同名盘，挂载点会被占用，
+# Finder 里这张盘的名字是挂载目录名，排版完成后再按卷名归档盒打开。
+MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/archivebox-mount.XXXXXX")"
+DISKNAME="${MOUNT:t}"
 
 cleanup() {
-  if mount | awk -v target="$MOUNT" '$0 ~ target { found=1 } END { exit !found }'; then
-    hdiutil detach "$MOUNT" >/dev/null 2>&1 || hdiutil detach -force "$MOUNT" >/dev/null 2>&1 || true
-  fi
+  hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+  rmdir "$MOUNT" >/dev/null 2>&1 || true
   rm -f "$RW"
 }
 trap cleanup EXIT
 
 rm -f "$RW"
 hdiutil create -size 900m -fs HFS+ -volname "$VOLNAME" "$RW" >/dev/null
-hdiutil attach "$RW" -nobrowse -mountpoint "$MOUNT" >/dev/null
+hdiutil attach "$RW" -mountpoint "$MOUNT" >/dev/null
 
 ditto "$APP" "$MOUNT/归档盒.app"
 ln -s /Applications "$MOUNT/应用程序"
@@ -35,7 +37,7 @@ cp "$BACKGROUND" "$MOUNT/.background/background.png"
 # 窗口 660×400，图标中心与 create-dmg 示例一致：(165, 200) 和 (495, 200)。
 osascript <<EOF
 tell application "Finder"
-  tell disk "$VOLNAME"
+  tell disk "$DISKNAME"
     open
     delay 1
     set theXOrigin to 200
@@ -77,7 +79,10 @@ tell application "Finder"
 end tell
 EOF
 
-hdiutil detach "$MOUNT" >/dev/null
+hdiutil detach "$MOUNT" >/dev/null 2>&1 || {
+  sleep 1
+  hdiutil detach "$MOUNT" >/dev/null
+}
 rm -f "$DMG"
 hdiutil convert "$RW" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
 hdiutil verify "$DMG" >/dev/null
