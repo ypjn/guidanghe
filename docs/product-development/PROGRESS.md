@@ -263,3 +263,30 @@ zsh 打包/accept_mac_app.sh 打包/dist/归档盒-1.8.1-macos-arm64.dmg docs/pr
 
 未测：Apple 开发者签名和公证；未接真实外置盘的拔插；辅助功能下的手工逐项点击。
 
+## Linux 卷身份（2026-12-02）
+
+机器：Ubuntu 26.04.1，x86_64，Python 3.14.4，PySide6 6.12.0。源码解释器：仓库 `.venv`。
+
+问题：Linux 上 `probe_volume` 读不到块设备 UUID，改用路径最后一段当卷标。同一块盘的 `/`、`/home` 和子目录因此得到不同的 `label-dev:` 身份；`stat -f` 还把 ext4 报成 `ext2/ext3`。
+
+修复：用 `/dev/disk/by-uuid` 对齐 `st_rdev`，卷标只认 `/dev/disk/by-label`，文件系统类型优先读 `/proc/self/mountinfo`。没有 UUID 的临时文件系统退回 `dev:`，父子路径仍然相同。
+
+```sh
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s 归档盒源码/tests -p 'test_product_*.py' -v
+```
+
+54 项通过，3 项跳过（Windows 卷序列号、Windows junction、macOS 卷 UUID），进程退出码 0。其中 1 万文件冷索引 6.98 秒、5 万增量 156.62 秒。新增 `test_linux_child_path_keeps_same_volume_identity` 先失败再通过。本机 `/`、`/home`、`/home/ypjn` 都是 `uuid:3a3a54e8-c36e-41e5-8862-6dada463567a` / `ext4`。
+
+```sh
+QT_QPA_PLATFORM=offscreen .venv/bin/python 打包/verify_release_features.py
+```
+
+搜索、备份、schema 升级和模块导入四项都通过，版本 1.8.3，进程退出码 0。
+
+2026-12-02 黑盒与白盒：
+
+- 黑盒：`main.py --product-acceptance` 依次跑 imports、organize、reopen-undo、learning-agent、upgrade-seed、upgrade-check、backup-roundtrip、smoke-gui，隔离目录 `/tmp/archivebox-blackbox-*`，八项退出码都是 0。另有公开接口 `probe_volume` 的父子路径对照通过。
+- 白盒：`LinuxVolumeIdentityWhiteBoxTests` 4 项通过，覆盖块设备别名、损坏或读不到的 mountinfo、UUID 优先于卷标、以及文件系统类型先看挂载表。
+
+未测：外置盘拔插；Windows 真盘；Mac DMG。
+

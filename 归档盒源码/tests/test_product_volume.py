@@ -8,13 +8,17 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import shutil
 import sqlite3
+import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -43,6 +47,36 @@ def _sha_tree(root: str) -> dict[str, str]:
                     digest.update(handle.read())
                 found[os.path.relpath(path, root)] = digest.hexdigest()
     return found
+
+
+def _linux_uuid_for_dev(dev: int) -> str:
+    """独立对照：/dev/disk/by-uuid 里指向同一块设备的名字。"""
+    directory = "/dev/disk/by-uuid"
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return ""
+    for name in names:
+        path = os.path.join(directory, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISBLK(st.st_mode) and int(st.st_rdev) == int(dev):
+            return name
+    return ""
+
+
+def _findmnt_fstype(path: str) -> str:
+    try:
+        out = subprocess.run(
+            ["findmnt", "-n", "-o", "FSTYPE", "-T", path],
+            capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if out.returncode != 0:
+        return ""
+    return (out.stdout or "").strip()
 
 
 class VolumeIndexTests(unittest.TestCase):
@@ -336,6 +370,38 @@ class VolumeIndexTests(unittest.TestCase):
         self.assertEqual(info.volume_id, child_info.volume_id)
         self.assertEqual(info.filesystem, child_info.filesystem)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux volume identity")
+    def test_linux_child_path_keeps_same_volume_identity(self):
+        """子目录必须和父目录得到同一卷身份，不能用文件夹名冒充卷标。"""
+        from volume_identity import probe_volume
+
+        info = probe_volume(self.tmp)
+        self.assertIsNotNone(info)
+        child = os.path.join(self.tmp, "子目录 测试")
+        os.makedirs(child)
+        child_info = probe_volume(child)
+        self.assertIsNotNone(child_info)
+        self.assertEqual(info.volume_id, child_info.volume_id)
+        self.assertNotIn("子目录", child_info.volume_id)
+        self.assertEqual(info.filesystem, child_info.filesystem)
+        self.assertEqual(info.dev, child_info.dev)
+
+        source = os.path.dirname(os.path.abspath(__file__))
+        source_info = probe_volume(source)
+        parent_info = probe_volume(os.path.dirname(source))
+        self.assertIsNotNone(source_info)
+        self.assertIsNotNone(parent_info)
+        self.assertEqual(source_info.volume_id, parent_info.volume_id)
+        self.assertNotIn(os.path.basename(source).casefold(), source_info.volume_id)
+        expected = _linux_uuid_for_dev(os.stat(source).st_dev)
+        if expected:
+            self.assertEqual(source_info.volume_id, f"uuid:{expected.lower()}")
+        else:
+            self.assertTrue(source_info.volume_id.startswith("dev:"), source_info.volume_id)
+        fstype = _findmnt_fstype(source)
+        if fstype:
+            self.assertEqual(source_info.filesystem, fstype)
+
     @unittest.skipIf(os.name == "nt", "POSIX directory symlink escape check")
     def test_directory_symlink_outside_space_not_indexed(self):
         """目录符号链接指向空间外时，索引不得把哨兵登记成空间内文件。"""
@@ -395,6 +461,132 @@ class VolumeIndexTests(unittest.TestCase):
         self.assertIn("inside.txt", names)
         self.assertNotIn("逃逸链接/secret.txt", names)
         self.assertNotIn("secret.txt", names)
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux volume identity internals")
+class LinuxVolumeIdentityWhiteBoxTests(unittest.TestCase):
+    """直接走卷身份内部分支：别名匹配、挂载表和回退顺序。"""
+
+    def test_disk_alias_matches_only_block_device(self):
+        import volume_identity as vi
+
+        class _Stat:
+            def __init__(self, mode: int, rdev: int):
+                self.st_mode = mode
+                self.st_rdev = rdev
+
+        def listdir(path):
+            if path == "/fake/by-uuid":
+                return ["good", "file", "broken"]
+            raise AssertionError(path)
+
+        def stat_path(path, *args, **kwargs):
+            del args, kwargs
+            if path == "/fake/by-uuid/good":
+                return _Stat(stat.S_IFBLK, 99)
+            if path == "/fake/by-uuid/file":
+                return _Stat(stat.S_IFREG, 99)
+            if path == "/fake/by-uuid/broken":
+                raise OSError("stat failed")
+            raise AssertionError(path)
+
+        with patch.object(vi.os, "listdir", listdir), patch.object(vi.os, "stat", stat_path):
+            self.assertEqual(vi._disk_alias_name("/fake/by-uuid", 99), "good")
+            self.assertEqual(vi._disk_alias_name("/fake/by-uuid", 100), "")
+
+        with patch.object(vi.os, "listdir", side_effect=OSError("missing")):
+            self.assertEqual(vi._disk_alias_name("/missing", 1), "")
+
+    def test_mountinfo_fstype_and_unreadable_table(self):
+        import volume_identity as vi
+
+        sample = (
+            "not a mount\n"
+            "1 2 bad:xx / / rw - ext4 /dev/sda rw\n"
+            "36 1 8:5 / /mnt/data rw,relatime shared:1 - ext4 /dev/sdb1 rw\n"
+        )
+        dev = os.makedev(8, 5)
+        with patch("builtins.open", _open_mountinfo(sample)):
+            self.assertEqual(vi._fstype_from_mountinfo(dev), "ext4")
+            self.assertEqual(vi._fstype_from_mountinfo(os.makedev(9, 1)), "")
+
+        def missing(path, *args, **kwargs):
+            if path == "/proc/self/mountinfo":
+                raise OSError("gone")
+            return open(path, *args, **kwargs)
+
+        with patch("builtins.open", missing):
+            self.assertEqual(vi._fstype_from_mountinfo(dev), "")
+
+    def test_uuid_prefers_by_uuid_then_mountinfo_then_label(self):
+        import volume_identity as vi
+
+        with patch.object(vi, "_disk_alias_name", return_value="AbC-UUID"):
+            self.assertEqual(vi._linux_mount_uuid(7), "AbC-UUID")
+            self.assertEqual(
+                vi._volume_id("/tmp/子目录", 7, "ext4", "子目录"),
+                "uuid:abc-uuid")
+
+        sample = (
+            "36 1 8:5 / /mnt/data rw - ext4 "
+            "UUID=3a3a54e8-c36e-41e5-8862-6dada463567a rw\n"
+        )
+        with patch.object(vi, "_disk_alias_name", return_value=""), \
+                patch("builtins.open", _open_mountinfo(sample)):
+            self.assertEqual(
+                vi._linux_mount_uuid(os.makedev(8, 5)),
+                "3a3a54e8-c36e-41e5-8862-6dada463567a")
+
+        missing = 2 ** 31 - 1
+        with patch.object(vi, "_linux_mount_uuid", return_value=""):
+            self.assertEqual(
+                vi._volume_id("/tmp/子目录", missing, "tmpfs", "子目录"),
+                f"label-dev:子目录:{missing}")
+            self.assertEqual(
+                vi._volume_id("/tmp/子目录", missing, "tmpfs", ""),
+                f"dev:{missing}")
+
+    def test_label_comes_from_alias_and_fstype_prefers_mountinfo(self):
+        import volume_identity as vi
+
+        self.assertEqual(vi._linux_volume_label("/no/such/archivebox/path"), "")
+        with patch.object(vi, "_disk_alias_name", return_value="DATA"):
+            label = vi._linux_volume_label(self._existing_dir())
+        self.assertEqual(label, "DATA")
+
+        seen = []
+
+        def fstype(dev):
+            seen.append(dev)
+            return "btrfs"
+
+        with patch.object(vi, "_fstype_from_mountinfo", fstype):
+            found = vi._linux_filesystem_type(self._existing_dir())
+        self.assertEqual(found, "btrfs")
+        self.assertEqual(seen, [os.stat(self._existing_dir()).st_dev])
+
+        class _Completed:
+            returncode = 0
+            stdout = "ext2/ext3\n"
+
+        with patch.object(vi, "_fstype_from_mountinfo", return_value=""), \
+                patch("subprocess.run", return_value=_Completed()):
+            self.assertEqual(
+                vi._linux_filesystem_type(self._existing_dir()), "ext2/ext3")
+
+    def _existing_dir(self) -> str:
+        return os.path.dirname(os.path.abspath(__file__))
+
+
+def _open_mountinfo(sample: str):
+    real_open = open
+
+    def _open(path, *args, **kwargs):
+        if path == "/proc/self/mountinfo":
+            return io.StringIO(sample)
+        return real_open(path, *args, **kwargs)
+
+    return _open
 
 
 if __name__ == "__main__":
