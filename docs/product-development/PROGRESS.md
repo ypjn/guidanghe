@@ -337,3 +337,13 @@ python3 -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资�
 
 未在这台 Mac 上做：Ubuntu 真机再跑资料库测试、外置盘拔插、Windows 真盘、Mac 安装包和公证。
 
+## Mac DMG（2026-12-02，提交 49783a9）
+
+按合并后的 `49783a9` 重打 1.8.3，本机 ad-hoc 签名，没有公证。
+
+- 文件：`打包/dist/归档盒-1.8.3-macos-arm64.dmg`，已复制到桌面
+- SHA-256：`d559f67840c64d83cdbb557df02dd0e839394354a0f5eb5cdbcfcbd2d6d428b9`
+- `accept_mac_app.sh` 八项进程退出码都是 0
+- 包指纹运行前后都是 1421 条
+- 证据：`docs/product-development/evidence/batch-mac-1.8.3-49783a9/`
+
