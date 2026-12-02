@@ -103,7 +103,7 @@ def _upload(rel: str, root: str, state: str) -> int:
         return 2
     try:
         client = _client(state)
-        result = client.upload_file(path, node_id=_node_id(posix))
+        result = client.upload_file(path, node_id=_node_id(posix), name=posix)
     except LibraryError as exc:
         print(str(exc), file=sys.stderr)
         return 3 if _caused_by_offline(exc) else 2

@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import shutil
 import stat
@@ -28,7 +29,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-from planner import OrganizePlan, PlanItem
+from planner import ACTION_KEEP, ACTION_PACKAGE, OrganizePlan, PlanItem, plan_action_kind
 from storage import (
     Storage, BatchRecord, ActionRecord,
     STATUS_PLANNED, STATUS_MOVED, STATUS_FAILED, STATUS_SKIPPED,
@@ -185,8 +186,9 @@ def execute_plan(
     # S3 / F-20：整批一次性写入（单次 commit），不再每个动作单独 commit。
     sha_by_index: List[str] = []
     for item in selected_items:
-        if getattr(item, "is_package", False):
-            # 整包是目录，不能按文件计算指纹。撤销时按文件夹路径移回。
+        kind = plan_action_kind(item)
+        if kind in (ACTION_PACKAGE, ACTION_KEEP):
+            # 文件夹不按文件计算指纹。整包撤销时按路径移回，保护目录不移动。
             sha_by_index.append("")
             continue
         src_path = os.path.join(root, item.file.rel_path)
@@ -270,7 +272,15 @@ def execute_plan(
                 f"失败（源越出整理空间）：{item.file.rel_path}")
             continue
 
-        package = bool(getattr(item, "is_package", False))
+        kind = plan_action_kind(item)
+        if kind == ACTION_KEEP:
+            _record(idx, STATUS_SKIPPED, error="手动保护，保持原位，未移动")
+            result.skipped += 1
+            result.errors.append(
+                f"跳过（手动保护，保持原位）：{item.file.rel_path}")
+            continue
+
+        package = kind == ACTION_PACKAGE
         danger = affected_reason(src_path, is_dir=package)
         if not danger:
             danger = affected_reason(target_path, is_dir=package)
@@ -284,7 +294,7 @@ def execute_plan(
         if progress_cb:
             progress_cb(idx + 1, len(selected_items), item.file.rel_path)
 
-        if getattr(item, "is_package", False):
+        if package:
             if not os.path.isdir(win_long_path(target_dir)):
                 try:
                     for rel_dir in _makedirs_tracked(root, target_dir):
@@ -307,8 +317,14 @@ def execute_plan(
                 else:
                     _record(idx, STATUS_FAILED, error=f"移动失败：{move_err}")
                     result.failed += 1
-                result.errors.append(
-                    f"整包未移动（文件夹仍在原处）：{item.file.rel_path} → {move_err}")
+                if "没有全部删除" in (move_err or ""):
+                    summary = (
+                        f"整包没有记为已移动：{item.file.rel_path} → {move_err}")
+                else:
+                    summary = (
+                        f"整包未移动（文件夹仍在原处）："
+                        f"{item.file.rel_path} → {move_err}")
+                result.errors.append(summary)
                 continue
             _record(idx, STATUS_MOVED)
             result.moved += 1
@@ -392,6 +408,21 @@ def execute_plan(
 
 
 # ======================== 撤销器 ========================
+
+def _action_is_package(action) -> bool:
+    """这条历史是不是整包文件夹。
+
+    新记录看 action_kind。规则标识会被分类手册、长期偏好或手动修正改掉，
+    不能再用它决定撤销时按文件夹还是按文件处理。
+    旧记录没有动作类型，只在规则标识仍是 package 时按文件夹恢复。
+    """
+    kind = getattr(action, "action_kind", "") or ""
+    if kind == "package":
+        return True
+    if kind == "file":
+        return False
+    return (getattr(action, "rule_key", "") or "") == "package"
+
 
 def undo_latest_batch(
     storage: Storage,
@@ -511,7 +542,7 @@ def undo_latest_batch(
             _flush_undo()
             continue
 
-        if (action.rule_key or "") == "package":
+        if _action_is_package(action):
             if os.path.islink(target_abs) or not os.path.isdir(win_long_path(target_abs)):
                 _mark_conflict(action, "目标文件夹已消失，无法恢复（需人工核对）")
                 _flush_undo()
@@ -792,7 +823,7 @@ def recover_batch(storage: Storage, batch_id: Optional[int] = None,
         src_abs = os.path.join(root, action.source_rel)
         tgt_abs = os.path.join(root, action.target_rel)
 
-        if (action.rule_key or "") == "package":
+        if _action_is_package(action):
             src_dir = os.path.isdir(win_long_path(src_abs)) and not os.path.islink(src_abs)
             tgt_dir = os.path.isdir(win_long_path(tgt_abs)) and not os.path.islink(tgt_abs)
             if src_dir and not tgt_dir:
@@ -1366,7 +1397,7 @@ def _move_package(src_path: str, dst_path: str, root: str) -> tuple[bool, str, b
     """把一个文件夹整包改名到目标位置。目标已存在时不覆盖。
 
     返回 (是否成功, 说明, 是否因为目标已存在而没动)。
-    跨卷时不复制整棵目录，文件夹留在原地。
+    同一块磁盘上改不了名时，逐个普通文件复制过去再删原件。
     """
     if not _is_within_root(src_path, root) or not _is_within_root(dst_path, root):
         return False, "整包路径越出整理空间，未移动", False
@@ -1387,8 +1418,188 @@ def _move_package(src_path: str, dst_path: str, root: str) -> tuple[bool, str, b
     if status == "exists":
         return False, "目标位置已存在，为避免覆盖未移动", True
     if status == "unsupported":
-        return False, "整包移动需要同一块磁盘，文件夹仍在原处", False
+        return _copy_package_across_volumes(src_path, dst_path, root)
     return False, f"整包移动失败：{detail or '重命名没有完成'}", False
+
+
+@dataclass
+class _PackageCopy:
+    rel: str
+    src: str
+    dest: str
+    src_ino: int
+    src_dev: int
+    dest_ino: int
+    dest_dev: int
+
+
+def _copy_package_across_volumes(src_path: str, dst_path: str, root: str
+                                 ) -> tuple[bool, str, bool]:
+    """同一块磁盘上无法改名时，按清单复制普通文件，再只删除这份清单。
+
+    符号链接和特殊文件整包留下。复制没完成时只删本次创建的 inode，原文件夹不动。
+    原件没删干净时不记为已移动。这时不要再说文件夹仍在原处。
+    """
+    if os.path.lexists(dst_path):
+        return False, "目标位置已存在，为避免覆盖未移动", True
+    try:
+        directories, files = _package_tree(src_path, root)
+    except OSError as exc:
+        return False, str(exc), False
+    try:
+        os.mkdir(dst_path)
+    except OSError as exc:
+        return False, f"无法创建目标文件夹：{exc}", False
+    made_dirs = [dst_path]
+    copied: list[_PackageCopy] = []
+    try:
+        for rel_dir in directories:
+            target_dir = os.path.join(dst_path, rel_dir)
+            if not _is_within_root(target_dir, root):
+                raise OSError("目标文件夹越出整理空间")
+            os.mkdir(target_dir)
+            made_dirs.append(target_dir)
+        for rel, src_file in files:
+            dest_file = os.path.join(dst_path, rel)
+            src_ino, src_dev, dest_ino, dest_dev = _copy_regular_within(
+                src_file, dest_file, root)
+            copied.append(_PackageCopy(
+                rel, src_file, dest_file, src_ino, src_dev, dest_ino, dest_dev))
+    except OSError as exc:
+        _rollback_package_copy(copied, made_dirs)
+        return False, f"整包跨卷复制没有完成，原文件夹仍在原处：{exc}", False
+    try:
+        for item in copied:
+            current = os.lstat(win_long_path(item.src))
+            if (not stat.S_ISREG(current.st_mode)
+                    or current.st_ino != item.src_ino
+                    or current.st_dev != item.src_dev):
+                raise OSError(f"源文件在复制后变了，未删除：{item.rel}")
+            os.unlink(win_long_path(item.src))
+        for rel_dir in reversed(directories):
+            os.rmdir(os.path.join(src_path, rel_dir))
+        os.rmdir(src_path)
+    except OSError as exc:
+        return False, (
+            f"文件已复制到目标，但原文件夹没有全部删除：{exc}。"
+            "请核对两边，这次不记为已移动。"
+        ), False
+    if os.path.isdir(dst_path) and not os.path.exists(src_path):
+        return True, "", False
+    return False, "跨卷复制后文件夹不在目标位置", False
+
+
+def _package_tree(src_path: str, root: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """一次走完。返回要建的相对目录，以及要复制的普通文件。"""
+    directories: list[str] = []
+    files: list[tuple[str, str]] = []
+    for dirpath, dirnames, filenames in os.walk(src_path, followlinks=False):
+        if not _is_within_root(dirpath, root):
+            raise OSError("整包路径越出整理空间，未移动")
+        rel_dir = os.path.relpath(dirpath, src_path)
+        if rel_dir != ".":
+            directories.append(rel_dir)
+        for name in list(dirnames):
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                raise OSError("整包里有符号链接，跨卷未移动")
+            if not _is_within_root(path, root):
+                raise OSError("整包路径越出整理空间，未移动")
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path) or not stat.S_ISREG(os.lstat(path).st_mode):
+                raise OSError("整包里有符号链接或特殊文件，跨卷未移动")
+            if not _is_within_root(path, root):
+                raise OSError("整包路径越出整理空间，未移动")
+            files.append((os.path.relpath(path, src_path), path))
+    return directories, files
+
+
+def _rollback_package_copy(copied: list[_PackageCopy], made_dirs: list[str]) -> None:
+    """只删这次创建的文件 inode，再删空目录。换过目录项的文件留着。"""
+    for item in reversed(copied):
+        _unlink_if_ours(item.dest, item.dest_ino, item.dest_dev)
+    for directory in sorted(made_dirs, key=lambda path: path.count(os.sep), reverse=True):
+        try:
+            os.rmdir(directory)
+        except OSError:
+            pass
+
+
+def _copy_regular_within(src_path: str, dst_path: str, root: str
+                         ) -> tuple[int, int, int, int]:
+    """复制一个普通文件。返回源和目标的 inode、设备号。
+
+    内容按读到的字节核对，不只比大小。失败时只删本次创建的目标 inode。
+    """
+    if os.path.lexists(dst_path):
+        raise OSError("目标文件已存在")
+    if not _is_within_root(src_path, root) or not _is_within_root(dst_path, root):
+        raise OSError("复制路径越出整理空间")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    binary = getattr(os, "O_BINARY", 0)
+    src_fd = os.open(win_long_path(src_path), os.O_RDONLY | nofollow | binary)
+    dst_fd = -1
+    dest_ino = -1
+    dest_dev = -1
+    try:
+        src_st = os.fstat(src_fd)
+        if not stat.S_ISREG(src_st.st_mode):
+            raise OSError("不是普通文件")
+        dst_fd = os.open(
+            win_long_path(dst_path),
+            os.O_RDWR | os.O_CREAT | os.O_EXCL | nofollow | binary,
+            stat.S_IMODE(src_st.st_mode),
+        )
+        dest_st = os.fstat(dst_fd)
+        dest_ino = dest_st.st_ino
+        dest_dev = dest_st.st_dev
+        digest = hashlib.sha256()
+        remaining = src_st.st_size
+        while remaining:
+            chunk = os.read(src_fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            ok_chunk, chunk_err = _write_all(dst_fd, chunk)
+            if not ok_chunk:
+                raise OSError(chunk_err or "写入不完整")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if remaining:
+            raise OSError("源文件没有读完")
+        os.fsync(dst_fd)
+        os.lseek(dst_fd, 0, os.SEEK_SET)
+        written = hashlib.sha256()
+        left = src_st.st_size
+        while left:
+            chunk = os.read(dst_fd, min(1024 * 1024, left))
+            if not chunk:
+                break
+            written.update(chunk)
+            left -= len(chunk)
+        if left or written.digest() != digest.digest():
+            raise OSError("复制后内容不一致")
+        return src_st.st_ino, src_st.st_dev, dest_ino, dest_dev
+    except OSError:
+        if dst_fd >= 0:
+            try:
+                os.close(dst_fd)
+            except OSError:
+                pass
+            dst_fd = -1
+        if dest_ino >= 0:
+            _unlink_if_ours(dst_path, dest_ino, dest_dev)
+        raise
+    finally:
+        try:
+            os.close(src_fd)
+        except OSError:
+            pass
+        if dst_fd >= 0:
+            try:
+                os.close(dst_fd)
+            except OSError:
+                pass
 
 
 def _move_file(src_path: str, dst_path: str, root: str,

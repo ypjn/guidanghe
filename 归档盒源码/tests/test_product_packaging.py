@@ -31,6 +31,32 @@ def _sha256(path: str) -> str:
 
 
 class PackagingIdentityTests(unittest.TestCase):
+    def test_mac_and_windows_packages_share_acceptance_commands(self):
+        import re
+
+        import product_acceptance
+
+        expected = list(product_acceptance.PACKAGED_ACCEPTANCE)
+        mac = _read(os.path.join(ROOT, "打包", "accept_mac_app.sh"))
+        windows = _read(os.path.join(ROOT, "打包", "accept_windows_app.ps1"))
+        mac_commands = re.findall(r"--product-acceptance ([a-z0-9-]+)", mac)
+        listed = re.search(r"\$AcceptanceCommands = @\((.*?)\)", windows, re.S)
+        self.assertIsNotNone(listed)
+        win_commands = re.findall(r'"([a-z0-9-]+)"', listed.group(1))
+        self.assertEqual(mac_commands, expected)
+        self.assertEqual(win_commands, expected)
+        self.assertIn("upgrade-appdata", windows)
+        self.assertIn("replaced-app", windows)
+        launcher = _read(os.path.join(ROOT, "打包", "win-launcher", "main.go"))
+        self.assertIn("--product-acceptance", launcher)
+        self.assertLess(
+            launcher.find("acceptance"),
+            launcher.find("归档盒启动失败"))
+        for name in ("build_mac.sh", "build_windows.sh", "build_windows.ps1"):
+            build = _read(os.path.join(ROOT, "打包", name))
+            self.assertIn("未提交改动", build, name)
+
+
     def test_metadata_matches_stage6_desktop_release(self):
         import app_metadata
 
@@ -76,6 +102,8 @@ class PackagingIdentityTests(unittest.TestCase):
         self.assertIn("handbook_apply", spec)
         self.assertIn("2026-11-23-classification-handbook.md", spec)
         self.assertIn("归档盒.icns", spec)
+        self.assertIn("git -C", script)
+        self.assertIn("未提交改动", script)
         icon = os.path.join(ROOT, "打包", "assets", "归档盒.icns")
         self.assertTrue(os.path.isfile(icon))
         self.assertGreater(os.path.getsize(icon), 1000)

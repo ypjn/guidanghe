@@ -80,6 +80,8 @@ class ActionRecord:
     rule_applied: str = ""
     # V1.8：跨卷复制时临时副本的相对路径（重启后凭此列找到完整原件）
     temp_rel: str = ""
+    # 整包或普通文件。规则标识会被手册和偏好改写，撤销不能靠它认文件夹。
+    action_kind: str = ""
 
     @property
     def classification_source(self) -> str:
@@ -306,7 +308,9 @@ class Storage:
                     # V1.5：命中规则标识与依据
                     "rule_key", "rule_applied",
                     # V1.8：跨卷复制临时副本的相对路径（重启后定位原件）
-                    "temp_rel"):
+                    "temp_rel",
+                    # 整包 / 普通文件。旧库为空，撤销只在规则标识仍是 package 时按文件夹处理。
+                    "action_kind"):
             if col not in act_cols:
                 self.conn.execute(
                     f"ALTER TABLE actions ADD COLUMN {col} TEXT DEFAULT ''")
@@ -459,10 +463,12 @@ class Storage:
                     auto_target = os.path.join(auto_dir, item.file.filename)
             except Exception:
                 auto_target = ""
+        from planner import plan_action_kind
+        kind = plan_action_kind(item)
         return (batch_id, action_index, item.file.rel_path, item.target_rel_path,
                 item.file.size, source_sha256, STATUS_PLANNED,
                 auto_target, auto_rule_applied, override_note,
-                item.rule_key or "", item.rule_applied or "")
+                item.rule_key or "", item.rule_applied or "", kind)
 
     def create_actions_bulk(self, batch_id: int, items, sha_by_index) -> None:
         """S3 / filesafe F-20：一次性写入整批执行意图（单次 commit）。
@@ -474,8 +480,8 @@ class Storage:
         self.conn.executemany(
             "INSERT INTO actions(batch_id, action_index, source_rel, target_rel, "
             "source_size, source_sha256, status, auto_target_rel, "
-            "auto_rule_applied, override_note, rule_key, rule_applied) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "auto_rule_applied, override_note, rule_key, rule_applied, action_kind) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
         self.conn.commit()
@@ -485,8 +491,8 @@ class Storage:
         self.conn.execute(
             "INSERT INTO actions(batch_id, action_index, source_rel, target_rel, "
             "source_size, source_sha256, status, auto_target_rel, "
-            "auto_rule_applied, override_note, rule_key, rule_applied) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "auto_rule_applied, override_note, rule_key, rule_applied, action_kind) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             self._action_values(batch_id, item, action_index, source_sha256),
         )
         self.conn.commit()
@@ -550,7 +556,7 @@ class Storage:
             "SELECT action_index, source_rel, target_rel, source_size, source_sha256, "
             "status, error, executed_at, undone_at, "
             "auto_target_rel, auto_rule_applied, override_note, "
-            "rule_key, rule_applied, temp_rel "
+            "rule_key, rule_applied, temp_rel, action_kind "
             "FROM actions WHERE batch_id = ? ORDER BY action_index ASC",
             (batch_id,),
         )
@@ -567,6 +573,7 @@ class Storage:
                 rule_key=row[12] or "",
                 rule_applied=row[13] or "",
                 temp_rel=row[14] or "",
+                action_kind=row[15] or "",
             ))
         return results
 

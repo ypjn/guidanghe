@@ -28,6 +28,12 @@ INDEX="https://pypi.tuna.tsinghua.edu.cn/simple"
 
 mkdir -p "$CACHE"
 
+if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
+  echo "工作区还有未提交改动，不能把当前 HEAD 写成这只成品包的构建提交。" >&2
+  git -C "$ROOT" status --short >&2
+  exit 1
+fi
+
 if [[ ! -x "$GO" ]]; then
   echo "下载 Go ${GO_VER} ……"
   curl -fL --http1.1 --retry 3 -o "$GO_TGZ.part" "$GO_URL"
@@ -121,8 +127,17 @@ echo "编译 归档盒.exe ……"
     "$GO" build -ldflags="-H windowsgui -s -w" -o "$DIST/归档盒.exe" .
 )
 
+if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
+  echo "工作区还有未提交改动，不能把当前 HEAD 写成这只成品包的构建提交。" >&2
+  git -C "$ROOT" status --short >&2
+  exit 1
+fi
 VERSION="$("$PYBIN" -c 'import sys; sys.path.insert(0, sys.argv[1]); from app_metadata import APP_VERSION; print(APP_VERSION)' "$ROOT/归档盒源码")"
 COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [[ -z "$COMMIT" || "$COMMIT" == "unknown" ]]; then
+  echo "无法取得构建提交，停止打包。" >&2
+  exit 1
+fi
 "$PYBIN" -c 'import sys; sys.path.insert(0, sys.argv[1]); from app_metadata import write_build_identity; write_build_identity(sys.argv[2], sys.argv[3], "windows-x64")' \
   "$ROOT/归档盒源码" "$DIST/app/build_identity.json" "$COMMIT"
 

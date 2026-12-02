@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from index_store import SearchHit, SearchQuery
 
 MAX_QUERY_CHARS = 200
+# 统一查找要先拿齐候选再求交、排除和分页。交互页大小由上层自己切。
+SCAN_CAP = 20_000
 
 
 @dataclass
@@ -22,24 +24,27 @@ class SearchPage:
     note: str = ""
     elapsed_ms: float = 0.0
     truncated_query: bool = False
+    truncated_scan: bool = False
 
 
 def search_files(store, query: SearchQuery) -> SearchPage:
     started = time.perf_counter()
     text = (query.text or "").strip()
     notes = []
-    limit = max(1, min(int(query.limit or 50), 200))
+    limit = max(1, min(int(query.limit or 50), SCAN_CAP))
     offset = max(0, int(query.offset or 0))
     if not text and not _has_constraint(query):
         return SearchPage(note="请输入要查找的文字")
     if not text:
         # 多取一些行，按文件去重后再应用 offset/limit，排除词不会在上层空耗页容量。
-        rows = _filtered_files(store, query, offset + limit)
+        window = offset + limit
+        rows = _filtered_files(store, query, window)
         hits = _dedupe_file_hits([_hit_from_name(row, "") for row in rows])
         page = SearchPage(
             hits=hits[offset:offset + limit],
             note="没有关键词，只按空间、类型和时间筛选",
-            elapsed_ms=(time.perf_counter() - started) * 1000)
+            elapsed_ms=(time.perf_counter() - started) * 1000,
+            truncated_scan=_reached_scan_cap(len(rows), window))
         _attach_space_status(store, page.hits)
         return page
     if len(text) > MAX_QUERY_CHARS:
@@ -47,7 +52,8 @@ def search_files(store, query: SearchQuery) -> SearchPage:
         notes.append(f"查询已截断到 {MAX_QUERY_CHARS} 个字符")
     scope = getattr(query, "scope", "all") or "all"
     # 正文可能一文件多块，先按文件聚合再分页，因此多取候选。
-    need = min(max((offset + limit) * 8, 200), 20_000)
+    # 上限与统一查找的候选规模相同，避免上层要两万条时这里只交回一页。
+    need = min(max((offset + limit) * 8, limit, 200), SCAN_CAP)
     body_rows: list = []
     if scope in {"all", "body"}:
         if len(text) < 3:
@@ -64,14 +70,25 @@ def search_files(store, query: SearchQuery) -> SearchPage:
     hits.extend(_hit_from_name(row, text) for row in name_rows)
     hits = _dedupe_file_hits(hits)
     hits.sort(key=lambda item: (0 if item.field == "body" else 1, item.file_id, item.rank, item.location))
+    scan_capped = False
+    if scope in {"all", "body"} and _reached_scan_cap(len(body_rows), need):
+        scan_capped = True
+    if scope in {"all", "name"} and _reached_scan_cap(len(name_rows), need):
+        scan_capped = True
     page = SearchPage(
         hits=hits[offset:offset + limit],
         note="；".join(notes),
         elapsed_ms=(time.perf_counter() - started) * 1000,
         truncated_query=len((query.text or "").strip()) > MAX_QUERY_CHARS,
+        truncated_scan=scan_capped,
     )
     _attach_space_status(store, page.hits)
     return page
+
+
+def _reached_scan_cap(fetched: int, requested: int) -> bool:
+    """取满了候选上限，后面可能还有没拿到的命中。普通翻页不算截断。"""
+    return fetched >= requested and requested >= SCAN_CAP
 
 
 def _attach_space_status(store, hits: list[SearchHit]) -> None:

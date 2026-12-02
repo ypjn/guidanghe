@@ -63,7 +63,7 @@ from planner import (
     DEFAULT_COURSE_RULES, parse_rules_text, rules_to_text,
     ocr_maps_from_plan,
     resolve_ambiguity, skip_plan_item, package_items_for_scan,
-    outermost_paths,
+    keep_items_for_scan, outermost_paths,
 )
 from ocr_engine import OcrError, collect_image_text, engine_label, ocr_supported
 from content_extract import extract_contents
@@ -781,7 +781,9 @@ class ExecuteConfirmDialog(QDialog):
                 seen_dirs.add(dest_dir)
                 dest_dirs.append(dest_dir)
             dest_file = os.path.normpath(os.path.join(root, item.target_rel_path))
-            source_label = (item.file.filename if getattr(item, "is_package", False)
+            source_label = (item.file.filename
+                            if getattr(item, "action_kind", "") in ("package", "keep")
+                            or getattr(item, "is_package", False)
                             else item.file.rel_path)
             file_lines.append(f"{source_label}  →  {dest_file}")
         shown_dirs = dest_dirs[:8]
@@ -1052,6 +1054,16 @@ def build_scan_notices(result: ScanResult, quiet_drop: bool = False) -> list[str
             "子目录里的项目仍会跳过。根目录里的课程文件会进入预览。"
         )
     if result.protected_roots and not quiet_drop:
+        keeps = keep_items_for_scan(result)
+        if keeps:
+            shown = keeps[:SCAN_NOTICE_LIST_LIMIT]
+            keep_lines = [f"  • {item.file.filename}" for item in shown]
+            extra = len(keeps) - len(shown)
+            if extra:
+                keep_lines.append(f"  … 还有 {extra} 个文件夹未列出。")
+            keep_lines.append("\n这些文件夹已手动保护，保持原位，不会移动。")
+            notices.append(
+                "以下文件夹保持原位：\n\n" + "\n".join(keep_lines))
         packages = package_items_for_scan(result)
         if packages:
             shown = packages[:SCAN_NOTICE_LIST_LIMIT]
@@ -1062,10 +1074,10 @@ def build_scan_notices(result: ScanResult, quiet_drop: bool = False) -> list[str
                     f"  … 还有 {extra} 个文件夹未列出。预览里每个文件夹单独一行。"
                 )
             protect_lines.append(
-                "\n分类时不拆开这些文件夹，确认后整个文件夹一起移动到「项目」。"
+                "\n分类时不拆开这些文件夹。默认不勾选；勾选后才整个文件夹移动到「项目」。"
             )
             notices.append(
-                "以下项目按一个文件夹整包整理：\n\n" + "\n".join(protect_lines))
+                "以下项目可以整包归档：\n\n" + "\n".join(protect_lines))
         default_roots = [
             path for path, kinds in result.protected_kinds.items()
             if "default" in str(kinds).split(",")
@@ -2921,6 +2933,11 @@ class MainWindow(QMainWindow):
             "把文件夹做成可恢复的本地版本。备份不删源；"
             "恢复写入新的空目录。与「配置备份」无关。")
         self.btn_backup_manage.clicked.connect(self.on_backup_manage)
+        self.btn_library = nav(QPushButton("资料库"))
+        self.btn_library.setToolTip(
+            "查看资料库是否连得上，记下其他设备的路径，确认后才把大文件标冷。"
+            "连不上时不删除本地文件。")
+        self.btn_library.clicked.connect(self.on_library)
         self.btn_scheme_center = nav(QPushButton("导入或保存方案"))
         self.btn_scheme_center.setToolTip(
             "把当前分类规则保存成方案，或把已有方案应用到这个文件夹")
@@ -2971,6 +2988,7 @@ class MainWindow(QMainWindow):
             ]),
             ("资料", [
                 self.btn_search, self.btn_index_spaces, self.btn_backup_manage,
+                self.btn_library,
             ]),
             ("AI", [
                 self.ai_status_label, self.ai_side_hint,
@@ -3335,6 +3353,9 @@ class MainWindow(QMainWindow):
         self.table.setPalette(table_pal)
         self.table.itemSelectionChanged.connect(self._update_button_states)
         self._suppress_cell_signals = False
+        self._plan_materialized = set()
+        self._filling_plan = False
+        self.table.verticalScrollBar().valueChanged.connect(self._on_plan_scrolled)
         center.addWidget(self.table, stretch=1)
 
         footer = QHBoxLayout()
@@ -5241,9 +5262,7 @@ class MainWindow(QMainWindow):
             selection.setCurrentIndex(
                 self.table.model().index(rows[0], 1),
                 QItemSelectionModel.SelectionFlag.Current)
-        first = self.table.item(rows[0], 1)
-        if first is not None:
-            self.table.scrollToItem(first)
+        self._reveal_plan_row(rows[0])
         self._update_plan_counts()
         self._update_button_states()
         return (
@@ -5677,6 +5696,39 @@ class MainWindow(QMainWindow):
         dlg = BackupManageDialog(self, default_source=root)
         dlg.finished.connect(lambda _=0, d=dlg: self._clear_backup_dialog_ref(d))
         self._backup_dialog = dlg
+        dlg.show()
+
+    def on_library(self):
+        from library_desktop import LibraryDialog, space_for_root
+
+        root = self.path_edit.text().strip()
+        if not root or not os.path.isdir(root):
+            QMessageBox.warning(self, "归档盒", "请先选择一个有效的文件夹。")
+            return
+        spec = space_for_root(root)
+        if spec is None:
+            QMessageBox.information(
+                self, "资料库",
+                "这个文件夹还没登记到文件空间。先在「功能 → 资料 → 文件空间」里登记，"
+                "资料库才会记住它。现在不会移动文件。")
+            return
+        existing = getattr(self, "_library_dialog", None)
+        if existing is not None:
+            try:
+                same = os.path.realpath(existing.root) == os.path.realpath(root)
+            except OSError:
+                same = False
+            if same:
+                existing._refresh_status()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            existing.close()
+            self._library_dialog = None
+        dlg = LibraryDialog(
+            root, spec.space_id, self, organize_busy=self.task.busy)
+        dlg.finished.connect(lambda _=0: setattr(self, "_library_dialog", None))
+        self._library_dialog = dlg
         dlg.show()
 
     def _clear_backup_dialog_ref(self, dlg):
@@ -6423,6 +6475,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "ambiguity_panel"):
             self.ambiguity_panel.hide()
         self.table.setRowCount(0)
+        self._plan_materialized = set()
         self._reset_plan_filters()
         self._invalidate_duplicate_cache(close=True)
         self.invalid_label.setText(f"⚠ {message}")
@@ -6501,86 +6554,172 @@ class MainWindow(QMainWindow):
             # 刷新筛选项，但保留仍然有效的当前筛选条件。
             self._refresh_filter_options_preserve()
         self._suppress_cell_signals = True
+        self._filling_plan = True
+        self._plan_materialized = set()
         self.table.setRowCount(len(plan.items))
-        for row, item in enumerate(plan.items):
-            # ---- 手动修正行：整行浅黄色底 ----
-            # 只为手动行创建 QColor/QBrush 并 setBackground；非手动行保持
-            # 默认外观。此前对所有行无条件 setBackground(palette().base())
-            # 会让每行每列都产生一个 Qt 代理对象，在主线程 GC 与预览
-            # 线程并发时放大 shiboken6 mainThreadDeletionHandler 崩溃面。
-            manual = item.is_manual_overridden
-            # 只给手动修正整行上色。待定只标状态格，避免大表每一格都建代理对象。
-            row_color = QColor("#FFF9C4") if manual else None
-            pending = (item.direction or "") == "待定"
-            cb = QCheckBox()
-            cb.setChecked(item.selected)
-            cb.stateChanged.connect(
-                lambda state, r=row: self._on_check_changed(r, state))
-            cell_widget = QWidget()
-            cl = QHBoxLayout(cell_widget)
-            cl.addWidget(cb)
-            cl.setAlignment(Qt.AlignCenter)
-            cl.setContentsMargins(0, 0, 0, 0)
-            self.table.setCellWidget(row, 0, cell_widget)
-            if row_color is not None:
-                cell_widget.setStyleSheet(f"background:{row_color.name()};")
-
-            source_text = (item.file.filename if getattr(item, "is_package", False)
-                           else item.file.rel_path)
-            orig = QTableWidgetItem(source_text)
-            if getattr(item, "is_package", False):
-                orig.setToolTip(
-                    f"整包文件夹：{item.file.rel_path}\n"
-                    "内部文件不单独列出，确认后整个文件夹一起移动。")
-            else:
-                orig.setToolTip(f"源文件：{item.file.abs_path}")
-            if row_color is not None:
-                orig.setBackground(row_color)
-            if manual:
-                orig.setText("✎ " + item.file.rel_path)
-                orig.setToolTip(
-                    "手动修正过的文件：\n"
-                    f"自动分类：{item.auto_rule_applied}\n"
-                    f"当前目标：{item.target_rel_path}\n"
-                    f"修正说明：{item.override_note or '(无)'}")
-            self.table.setItem(row, 1, orig)
-
-            tgt = QTableWidgetItem(item.target_rel_path)
-            if row_color is not None:
-                tgt.setBackground(row_color)
-            # S3 / guib F-10：目标位置始终有完整路径 tooltip
-            if item.conflict_with_existing:
-                tgt.setForeground(Qt.red)
-                tgt.setToolTip(
-                    "⚠ 目标磁盘上已存在同名文件，计划已分配唯一名称\n"
-                    f"{item.target_rel_path}")
-            else:
-                tgt.setToolTip(f"目标位置：{item.target_rel_path}")
-            self.table.setItem(row, 2, tgt)
-
-            reason = QTableWidgetItem(item.rule_applied)
-            reason.setToolTip(item.rule_applied)
-            if row_color is not None:
-                reason.setBackground(row_color)
-            self.table.setItem(row, 3, reason)
-
-            status_text = self._plan_row_status(item)
-            st = QTableWidgetItem(status_text)
-            if row_color is not None:
-                st.setBackground(row_color)
-            elif pending:
-                st.setBackground(QColor("#FFF7ED"))
-            if item.conflict_with_existing:
-                st.setForeground(Qt.red)
-            self.table.setItem(row, 4, st)
-
-            size_item = QTableWidgetItem(item.file.size_display)
-            size_item.setData(Qt.UserRole, item.file.size)
-            if row_color is not None:
-                size_item.setBackground(row_color)
-            self.table.setItem(row, 5, size_item)
+        self._filling_plan = False
         self._suppress_cell_signals = False
         self._apply_plan_filters()
+        self._materialize_plan_window()
+
+    def _on_plan_scrolled(self, *_):
+        if self._filling_plan or self._suppress_cell_signals:
+            return
+        self._materialize_plan_window()
+
+    def _plan_row_window(self) -> tuple[int, int]:
+        plan = self.current_plan
+        count = len(plan.items) if plan is not None else 0
+        count = min(count, self.table.rowCount())
+        if count <= 0:
+            return 0, 0
+        top = self.table.rowAt(0)
+        bottom = self.table.rowAt(max(0, self.table.viewport().height() - 1))
+        if top < 0:
+            top = 0
+        if bottom < 0:
+            bottom = min(count - 1, top + 29)
+        start = max(0, top - 8)
+        end = min(count, bottom + 9)
+        return start, end
+
+    def _materialize_plan_window(self):
+        if not hasattr(self, "_plan_materialized"):
+            return
+        plan = self.current_plan
+        if plan is None:
+            return
+        start, end = self._plan_row_window()
+        stale = [row for row in self._plan_materialized if row < start or row >= end]
+        for row in stale:
+            self._clear_plan_row(row)
+            self._plan_materialized.discard(row)
+        self._suppress_cell_signals = True
+        try:
+            for row in range(start, end):
+                if row in self._plan_materialized:
+                    continue
+                self._fill_plan_row(row, plan.items[row])
+                self._plan_materialized.add(row)
+        finally:
+            self._suppress_cell_signals = False
+
+    def _ensure_plan_row(self, row: int) -> None:
+        plan = self.current_plan
+        if plan is None or row < 0 or row >= len(plan.items):
+            return
+        if row >= self.table.rowCount():
+            return
+        if row in self._plan_materialized and self.table.item(row, 1) is not None:
+            return
+        self._suppress_cell_signals = True
+        try:
+            self._fill_plan_row(row, plan.items[row])
+            self._plan_materialized.add(row)
+        finally:
+            self._suppress_cell_signals = False
+
+    def _reveal_plan_row(self, row: int) -> None:
+        if row < 0 or row >= self.table.rowCount():
+            return
+        self.table.scrollTo(self.table.model().index(row, 1))
+        self._materialize_plan_window()
+
+    def _clear_plan_row(self, row: int) -> None:
+        widget = self.table.cellWidget(row, 0)
+        if widget is not None:
+            self.table.removeCellWidget(row, 0)
+            widget.deleteLater()
+        for col in range(1, self.table.columnCount()):
+            self.table.takeItem(row, col)
+
+    def _plan_row_source_text(self, item) -> str:
+        """预览原位置列实际写下的文字。核对行身份时用同一份。"""
+        if item.is_manual_overridden:
+            return "✎ " + item.file.rel_path
+        folder_row = (
+            getattr(item, "action_kind", "") in ("package", "keep")
+            or getattr(item, "is_package", False))
+        if folder_row:
+            return item.file.filename
+        return item.file.rel_path
+
+    def _fill_plan_row(self, row: int, item) -> None:
+        # 只给手动修正整行上色。待定只标状态格，避免大表每一格都建代理对象。
+        manual = item.is_manual_overridden
+        row_color = QColor("#FFF9C4") if manual else None
+        pending = (item.direction or "") == "待定"
+        cb = QCheckBox()
+        cb.setChecked(item.selected)
+        if getattr(item, "action_kind", "") == "keep":
+            cb.setEnabled(False)
+            cb.setToolTip("手动保护，保持原位")
+        cb.stateChanged.connect(
+            lambda state, r=row: self._on_check_changed(r, state))
+        cell_widget = QWidget()
+        cl = QHBoxLayout(cell_widget)
+        cl.addWidget(cb)
+        cl.setAlignment(Qt.AlignCenter)
+        cl.setContentsMargins(0, 0, 0, 0)
+        self.table.setCellWidget(row, 0, cell_widget)
+        if row_color is not None:
+            cell_widget.setStyleSheet(f"background:{row_color.name()};")
+
+        orig = QTableWidgetItem(self._plan_row_source_text(item))
+        if getattr(item, "action_kind", "") == "keep":
+            orig.setToolTip(
+                f"手动保护：{item.file.rel_path}\n"
+                "保持原位。整理不会移动这个文件夹。")
+        elif getattr(item, "is_package", False):
+            orig.setToolTip(
+                f"整包归档：{item.file.rel_path}\n"
+                "内部文件不单独列出。默认不勾选，勾选后整个文件夹一起移动。")
+        else:
+            orig.setToolTip(f"源文件：{item.file.abs_path}")
+        if row_color is not None:
+            orig.setBackground(row_color)
+        if manual:
+            orig.setText("✎ " + item.file.rel_path)
+            orig.setToolTip(
+                "手动修正过的文件：\n"
+                f"自动分类：{item.auto_rule_applied}\n"
+                f"当前目标：{item.target_rel_path}\n"
+                f"修正说明：{item.override_note or '(无)'}")
+        self.table.setItem(row, 1, orig)
+
+        tgt = QTableWidgetItem(item.target_rel_path)
+        if row_color is not None:
+            tgt.setBackground(row_color)
+        if item.conflict_with_existing:
+            tgt.setForeground(Qt.red)
+            tgt.setToolTip(
+                "⚠ 目标磁盘上已存在同名文件，计划已分配唯一名称\n"
+                f"{item.target_rel_path}")
+        else:
+            tgt.setToolTip(f"目标位置：{item.target_rel_path}")
+        self.table.setItem(row, 2, tgt)
+
+        reason = QTableWidgetItem(item.rule_applied)
+        reason.setToolTip(item.rule_applied)
+        if row_color is not None:
+            reason.setBackground(row_color)
+        self.table.setItem(row, 3, reason)
+
+        status_text = self._plan_row_status(item)
+        st = QTableWidgetItem(status_text)
+        if row_color is not None:
+            st.setBackground(row_color)
+        elif pending:
+            st.setBackground(QColor("#FFF7ED"))
+        if item.conflict_with_existing:
+            st.setForeground(Qt.red)
+        self.table.setItem(row, 4, st)
+
+        size_item = QTableWidgetItem(item.file.size_display)
+        size_item.setData(Qt.UserRole, item.file.size)
+        if row_color is not None:
+            size_item.setBackground(row_color)
+        self.table.setItem(row, 5, size_item)
 
     def _on_check_changed(self, row: int, state: int):
         if self._suppress_cell_signals:
@@ -6621,6 +6760,18 @@ class MainWindow(QMainWindow):
         # 已跳过的条目不能被行内复选框重新勾选：弹回未勾选，不进入执行批次。
         item = self.current_plan.items[row]
         checked = Qt.CheckState(state) == Qt.CheckState.Checked
+        if checked and getattr(item, "action_kind", "") == "keep":
+            self._suppress_cell_signals = True
+            try:
+                cb = self.table.cellWidget(row, 0)
+                box = cb.findChild(QCheckBox) if cb is not None else None
+                if box is not None:
+                    box.setChecked(False)
+            finally:
+                self._suppress_cell_signals = False
+            item.selected = False
+            self.statusBar().showMessage("这个文件夹已手动保护，保持原位。")
+            return
         if checked and getattr(item, "skipped", False):
             self._suppress_cell_signals = True
             try:
@@ -6761,6 +6912,7 @@ class MainWindow(QMainWindow):
         self._update_plan_counts()
         self._update_button_states()
         self._schedule_tree_refresh()
+        self._materialize_plan_window()
 
     def _ambiguity_items(self):
         plan = self.current_plan
@@ -6936,6 +7088,8 @@ class MainWindow(QMainWindow):
             # 已跳过的条目保持不勾选：批量勾选/对调都不能把它重新纳入执行批次。
             if getattr(item, "skipped", False):
                 continue
+            if getattr(item, "action_kind", "") == "keep":
+                continue
             new_value = (not item.selected) if invert else bool(value)
             item.selected = new_value
             cell = self.table.cellWidget(row, 0)
@@ -7011,9 +7165,10 @@ class MainWindow(QMainWindow):
         if row < 0 or row >= len(plan.items):
             return None
         item = plan.items[row]
+        if self.table.item(row, 1) is None:
+            self._ensure_plan_row(row)
         cell = self.table.item(row, 1)
-        shown = (cell.text() if cell is not None else "").replace("✎ ", "")
-        if shown != item.file.rel_path:
+        if cell is None or cell.text() != self._plan_row_source_text(item):
             return None
         return item
 
@@ -7168,9 +7323,7 @@ class MainWindow(QMainWindow):
             selection.setCurrentIndex(
                 self.table.model().index(row, 1),
                 QItemSelectionModel.SelectionFlag.Current)
-        cell = self.table.item(row, 1)
-        if cell is not None:
-            self.table.scrollToItem(cell)
+        self._reveal_plan_row(row)
         self._update_inspector()
         self.statusBar().showMessage(f"已定位：{rel_path}")
         self.raise_()

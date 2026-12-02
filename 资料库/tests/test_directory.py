@@ -176,6 +176,7 @@ class DirectoryTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), hashlib.sha256(original).hexdigest())
         self.assertEqual(httpd.catalog.node(node_id)["content_id"], out.strip())
+        self.assertEqual(httpd.catalog.node(node_id)["name"], "子目录/笔记.txt")
         self.assertEqual(sample.read_bytes(), original)
 
     def test_fetch_returns_the_same_bytes_and_refuses_a_different_dest(self) -> None:

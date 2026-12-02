@@ -53,7 +53,7 @@ Windows 标准 ZIP 只带界面和 PDF 文字提取（PySide6 6.12.0、pypdf 6.4
 | | macOS（arm64） | Windows（x64） |
 | --- | --- | --- |
 | 构建 | `打包/build_mac.sh` → `.app` + DMG | `打包/build_windows.ps1` → 免安装 ZIP |
-| 验收 | `打包/accept_mac_app.sh`（功能链较全） | `打包/accept_windows_app.ps1`（目前以 imports + smoke-gui 为主） |
+| 验收 | `打包/accept_mac_app.sh` | `打包/accept_windows_app.ps1`（与 Mac 同一组产品命令） |
 | 运行时 | PyInstaller 冻结应用 | 嵌入式 Python + Go 启动器 `归档盒.exe` |
 | 签名 | 本地 ad-hoc；开发者签名/公证未做 | 未签名 |
 | OCR | 系统 Vision；扫描版 PDF 用 pypdfium2 | 标准 ZIP 不含 OCR 与扫描渲染 |

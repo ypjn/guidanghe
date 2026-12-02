@@ -68,6 +68,14 @@ func main() {
 		"启动时间: %s\r\n启动器: 归档盒.exe\r\nPython: %s\r\n程序: %s\r\n参数: %v\r\n",
 		time.Now().Format("2006-01-02 15:04:05"), pythonw, script, os.Args[1:]))
 
+	acceptance := false
+	for _, arg := range os.Args[1:] {
+		if arg == "--product-acceptance" {
+			acceptance = true
+			break
+		}
+	}
+
 	args := append([]string{script}, os.Args[1:]...)
 	cmd := exec.Command(pythonw, args...)
 	cmd.Dir = workdir
@@ -82,6 +90,10 @@ func main() {
 		code := 1
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			code = exitErr.ExitCode()
+		}
+		// 成品验收要拿到真实退出码。失败时弹窗会把验收脚本卡住。
+		if acceptance {
+			os.Exit(code)
 		}
 		fail("归档盒启动失败。\n请查看 %LOCALAPPDATA%\\归档盒\\启动日志.txt。", code)
 	}

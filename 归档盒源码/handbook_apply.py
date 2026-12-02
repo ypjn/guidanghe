@@ -19,7 +19,10 @@ from handbook_session import (
     open_pack_session,
     parse_handbook,
 )
-from planner import MODE_BY_TYPE, assign_unique_targets
+from planner import (
+    ACTION_KEEP, ACTION_PACKAGE, MODE_BY_TYPE, assign_unique_targets,
+    plan_action_kind,
+)
 
 _HANDBOOK_NAME = "2026-11-23-classification-handbook.md"
 _PACK_VERSION = 1
@@ -109,6 +112,21 @@ def _body(item) -> str:
     return "\n".join(parts)
 
 
+def _hold_each(items, reason: str) -> int:
+    for item in items:
+        _hold(item, reason)
+    return len(items)
+
+
+def _keep_user_choice(item) -> bool:
+    return bool(item.is_manual_overridden or item.user_resolved)
+
+
+def _frozen_folder(item) -> bool:
+    """整包归档和手动保护不改动作，也不改成课程目标。"""
+    return plan_action_kind(item) in (ACTION_KEEP, ACTION_PACKAGE)
+
+
 def _hold(item, reason: str) -> None:
     item.target_dir_rel = _parent_dir(item.file.rel_path)
     item.direction = "待定"
@@ -159,7 +177,7 @@ def apply_handbook_pack(plan, pack: str, settings=None, *,
     book = handbook_file()
     if not book:
         for item in plan.items:
-            if item.is_manual_overridden or item.user_resolved:
+            if _keep_user_choice(item) or _frozen_folder(item):
                 continue
             _hold(item, "找不到分类手册，保持原位。")
         assign_unique_targets(plan.items, plan.root)
@@ -171,6 +189,12 @@ def apply_handbook_pack(plan, pack: str, settings=None, *,
         session = open_pack_session(_session_path(plan.root, chosen), book, chosen)
     except (OSError, ValueError) as exc:
         note = f"「{chosen}」包没有用上：{exc}"
+        reason = note + "，保持原位。"
+        for item in plan.items:
+            if _keep_user_choice(item) or _frozen_folder(item):
+                continue
+            _hold(item, reason)
+        assign_unique_targets(plan.items, plan.root)
         plan.ai_note = note
         return note
 
@@ -193,7 +217,7 @@ def apply_handbook_pack(plan, pack: str, settings=None, *,
 
     pending_new = []
     for item in plan.items:
-        if item.is_manual_overridden or item.user_resolved:
+        if _keep_user_choice(item) or _frozen_folder(item):
             continue
         key = item.file.rel_path
         saved = session.decisions.get(key)
@@ -213,9 +237,10 @@ def apply_handbook_pack(plan, pack: str, settings=None, *,
             _hold(item, reason)
             held += 1
 
-    for index, item in enumerate(pending_new, start=1):
+    for index, item in enumerate(pending_new):
         if cancel_event is not None and cancel_event.is_set():
             stopped = "分类询问已取消。"
+            held += _hold_each(pending_new[index:], "分类询问已取消，保持原位。")
             break
         if not ask_new:
             _hold(item, f"「{chosen}」包还没有这份文件的分类，保持原位。打开 AI 后才会询问。")
@@ -226,16 +251,17 @@ def apply_handbook_pack(plan, pack: str, settings=None, *,
             held += 1
             continue
         if progress_cb is not None:
-            progress_cb(index, len(pending_new), f"按{chosen}包分类 {item.file.filename}")
+            progress_cb(index + 1, len(pending_new), f"按{chosen}包分类 {item.file.filename}")
         try:
             decision = session.classify(item.file.rel_path, _body(item), ask)
         except _Stopped:
             stopped = "分类询问已取消。"
+            held += _hold_each(pending_new[index:], "分类询问已取消，保持原位。")
             break
         except AiStop as exc:
             stopped = str(exc)
-            _hold(item, f"没能问到分类，保持原位。{exc}")
-            held += 1
+            reason = f"没能问到分类，保持原位。{exc}"
+            held += _hold_each(pending_new[index:], reason)
             break
         asked += 1
         if decision.action == "move" and decision.path:

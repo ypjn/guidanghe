@@ -533,6 +533,127 @@ class LibraryAgentTests(unittest.TestCase):
         self.assertEqual(pull_remote(client, store, spec.space_id), [])
         self.assertEqual(load_cursor(), kept)
 
+    def test_sync_records_nested_names_and_a_conflict_choice(self) -> None:
+        import json
+        import pathlib
+        import urllib.request
+
+        from library_agent import sync_remote
+        from library_desktop import choose_conflict, link_text
+        from 资料库.client import LibraryClient
+        from 资料库.directory import directory_node_id
+
+        root, spec, store = self._indexed_space({"留下.txt": "本地正文\n"})
+        client = self._library()
+        nested = os.path.join(self.tmp, "笔记.txt")
+        pathlib.Path(nested).write_text("嵌套正文\n", encoding="utf-8")
+        client.upload_file(
+            nested, node_id=directory_node_id("课程/笔记.txt"), name="课程/笔记.txt")
+        synced = sync_remote(client, store, spec.space_id)
+        self.assertEqual(synced.added, ["课程/笔记.txt"])
+        self.assertFalse(os.path.exists(os.path.join(root, "课程", "笔记.txt")))
+
+        httpd = self.servers[-1]
+        port = httpd.server_address[1]
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/devices",
+            data=json.dumps({"name": "另一台"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=3) as response:
+            other_id = json.loads(response.read().decode("utf-8"))["device_id"]
+        other = LibraryClient(f"http://127.0.0.1:{port}", other_id)
+        first = os.path.join(self.tmp, "冲突-甲.txt")
+        second = os.path.join(self.tmp, "冲突-乙.txt")
+        pathlib.Path(first).write_text("甲版本\n", encoding="utf-8")
+        pathlib.Path(second).write_text("乙版本\n", encoding="utf-8")
+        node = directory_node_id("冲突.txt")
+        client.upload_file(first, node_id=node, name="冲突.txt")
+        uploaded = other.upload_file(second, node_id=node, name="冲突.txt")
+        self.assertTrue(uploaded.conflict)
+        again = sync_remote(client, store, spec.space_id)
+        self.assertTrue(again.conflicts)
+        chosen = again.conflicts[0]
+        self.assertTrue(choose_conflict(client, chosen["node_id"], chosen["incoming"]))
+        self.assertIn("连得上", link_text(client))
+
+    def test_parent_chain_is_recorded_and_can_be_restored(self) -> None:
+        import pathlib
+
+        from PySide6.QtWidgets import QApplication
+
+        from library_agent import sync_remote
+        from library_desktop import LibraryDialog, restore_cold_file
+        from 资料库.directory import directory_node_id
+
+        QApplication.instance() or QApplication([])
+        root, spec, store = self._indexed_space({"留下.txt": "本地正文\n"})
+        client = self._library()
+        parent = os.path.join(self.tmp, "课程.txt")
+        child = os.path.join(self.tmp, "笔记.txt")
+        pathlib.Path(parent).write_text("目录占位\n", encoding="utf-8")
+        pathlib.Path(child).write_text("嵌套正文\n", encoding="utf-8")
+        client.upload_file(parent, node_id="parent-course", name="课程")
+        client.upload_file(
+            child, node_id=directory_node_id("课程/笔记.txt"),
+            name="笔记.txt", parent_id="parent-course")
+        synced = sync_remote(client, store, spec.space_id)
+        self.assertIn("课程/笔记.txt", synced.added)
+        local = os.path.join(root, "课程", "笔记.txt")
+        self.assertFalse(os.path.exists(local))
+        dialog = LibraryDialog(
+            root, spec.space_id, client_factory=lambda: client)
+        self.addCleanup(dialog.close)
+        listed = [dialog.cold_files.item(i).text() for i in range(dialog.cold_files.count())]
+        self.assertIn("课程/笔记.txt", listed)
+        self.assertEqual(
+            restore_cold_file(
+                local, root=root, space_id=spec.space_id, store=store, client=client),
+            "正文已取回。",
+        )
+        self.assertEqual(pathlib.Path(local).read_text(encoding="utf-8"), "嵌套正文\n")
+
+    def test_declined_confirmation_keeps_the_large_file(self) -> None:
+        import pathlib
+
+        from library_desktop import archive_large_files
+        from library_heat import MIN_BYTES
+        from 资料库.directory import directory_node_id
+
+        root, spec, store = self._indexed_space({})
+        path = os.path.join(root, "大文件.txt")
+        pathlib.Path(path).write_bytes(b"x" * (MIN_BYTES + 1))
+        client = self._library()
+        client.upload_file(
+            path, node_id=directory_node_id("大文件.txt"), name="大文件.txt")
+        done = archive_large_files(
+            [path], root=root, space_id=spec.space_id, store=store,
+            client=client, ask=lambda _paths: False)
+        self.assertEqual(done, [])
+        self.assertEqual(os.path.getsize(path), MIN_BYTES + 1)
+
+    def test_offline_archive_does_not_delete_the_large_file(self) -> None:
+        import pathlib
+
+        from library_desktop import archive_large_files, link_text, restore_cold_file
+        from library_heat import MIN_BYTES
+
+        root, spec, store = self._indexed_space({})
+        path = os.path.join(root, "大文件.txt")
+        pathlib.Path(path).write_bytes(b"x" * (MIN_BYTES + 1))
+        client = self._library()
+        self.servers[-1].shutdown()
+        self.servers[-1].server_close()
+        done = archive_large_files(
+            [path], root=root, space_id=spec.space_id, store=store,
+            client=client, ask=lambda _paths: True)
+        self.assertEqual(done, [])
+        self.assertTrue(os.path.isfile(path))
+        self.assertIn("连不上", link_text(client))
+        self.assertIn("没有取回", restore_cold_file(
+            path, root=root, space_id=spec.space_id, store=store, client=client))
+
     def _indexed_space(self, files: dict[str, str]):
         from index_service import register_space, update_space
         from index_store import IndexStore

@@ -36,8 +36,9 @@ from classification_config import (
     load_config, match_long_term_rule, save_config, validate_config,
 )
 from planner import (
-    MODE_BY_DIRECTION_SEMESTER, PlanItem, OrganizePlan,
-    _build_target_dir_v2, _sanitize_component, assign_unique_targets,
+    ACTION_KEEP, ACTION_PACKAGE, MODE_BY_DIRECTION_SEMESTER, PlanItem,
+    OrganizePlan, _build_target_dir_v2, _sanitize_component,
+    assign_unique_targets, plan_action_kind,
 )
 import scheme_store
 
@@ -1479,6 +1480,8 @@ def apply_preferences_to_plan(plan: OrganizePlan,
             continue
     for item in plan.items:
         if getattr(item, "skipped", False):
+            continue
+        if plan_action_kind(item) in (ACTION_KEEP, ACTION_PACKAGE):
             continue
         matches: List[Tuple[Preference, str]] = []
         for pref, compiled_rule in compiled:

@@ -324,10 +324,11 @@ class FlowPolishTests(unittest.TestCase):
         self.assertTrue(any(item.file.filename == "散页.txt" for item in plan.items))
         package = next(item for item in plan.items if item.file.filename == "mathorcup")
         self.assertTrue(package.is_package)
+        self.assertEqual(package.action_kind, "package")
         self.assertEqual(package.file.filename, "mathorcup")
         self.assertIn("项目", package.target_rel_path)
         self.assertTrue(package.target_rel_path.endswith("mathorcup"))
-        self.assertTrue(package.selected)
+        self.assertFalse(package.selected)
 
         for item in plan.items:
             item.selected = item.is_package
@@ -417,6 +418,31 @@ class FlowPolishTests(unittest.TestCase):
         self.assertEqual(window.home_empty_title.text(), "扫描「课程资料」")
         self.assertTrue(window.classifying_bar.isVisible())
         self.assertFalse(window.filter_host.isVisible())
+        window.close()
+
+    def test_preview_only_builds_the_visible_rows(self):
+        root = tempfile.mkdtemp(prefix="archivebox_rows_")
+        items = [
+            _item(root, f"文件{index}.txt", os.path.join("_已整理", "文档"))
+            for index in range(80)
+        ]
+        plan = OrganizePlan(root=root, mode=MODE_BY_TYPE, rules=[], items=items)
+        window = main.MainWindow()
+        window.current_plan = plan
+        window._plan_valid = True
+        window._populate_table(plan, reset_filters=True)
+        made = sum(
+            1 for row in range(80)
+            if window.table.cellWidget(row, 0) is not None)
+        self.assertGreater(made, 0)
+        self.assertLess(made, 80)
+        window._set_visible_checked(True)
+        self.assertTrue(plan.items[70].selected)
+        self.assertIsNone(window.table.cellWidget(70, 0))
+        window._fill_plan_row(70, plan.items[70])
+        box = window.table.cellWidget(70, 0).findChild(main.QCheckBox)
+        self.assertTrue(box.isChecked())
+        self.assertIs(window.btn_library.window(), window.function_panel)
         window.close()
 
 

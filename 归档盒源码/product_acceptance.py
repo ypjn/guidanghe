@@ -14,6 +14,9 @@
   backup-roundtrip 备份两版、校验后分别恢复到新空目录并核对内容
   smoke-gui        创建主窗口后退出，返回应用进程退出码
   show-and-quit    显示主窗口若干秒后退出，供原生截图
+
+PACKAGED_ACCEPTANCE 是 Mac 与 Windows 成品包都要跑的顺序。
+show-and-quit 只给人工截图，不进自动验收。
 """
 
 from __future__ import annotations
@@ -23,6 +26,19 @@ import json
 import os
 import sys
 import traceback
+
+# reopen-undo 使用 organize 的工作目录；upgrade-check 使用 upgrade-seed 的工作目录。
+# 两个平台的成品验收脚本都按这个顺序调用，不要只跑 imports 和 smoke-gui。
+PACKAGED_ACCEPTANCE = (
+    "imports",
+    "organize",
+    "reopen-undo",
+    "learning-agent",
+    "backup-roundtrip",
+    "upgrade-seed",
+    "upgrade-check",
+    "smoke-gui",
+)
 
 
 def main(argv: list[str]) -> int:
