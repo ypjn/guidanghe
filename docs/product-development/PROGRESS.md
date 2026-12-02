@@ -347,3 +347,13 @@ python3 -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资�
 - 包指纹运行前后都是 1421 条
 - 证据：`docs/product-development/evidence/batch-mac-1.8.3-49783a9/`
 
+## Mac DMG（2026-12-02，提交 7865889）
+
+按选定的开盖盒子图标重打 1.8.3，本机 ad-hoc 签名，没有公证。安装窗口仍是拖到应用程序的那一版。
+
+- 文件：`打包/dist/归档盒-1.8.3-macos-arm64.dmg`，已复制到桌面
+- SHA-256：`7115264705893e1024a58b7209a930f4f5ef8c4897866c1bcc98b90c0ee79e1c`
+- `accept_mac_app.sh` 八项进程退出码都是 0
+- 包指纹运行前后都是 1421 条
+- 证据：`docs/product-development/evidence/batch-mac-1.8.3-7865889/`
+

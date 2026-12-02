@@ -1,0 +1,3 @@
+预计CRC32 $DC99534D
+/dev/disk7          	GUID_partition_scheme          	
+/dev/disk7s1        	Apple_HFS                      	/private/var/folders/gl/crw__slj3qg7zbxjj_zc__gh0000gn/T/archivebox-mount.txn4Ss

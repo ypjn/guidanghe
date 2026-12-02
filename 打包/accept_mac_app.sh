@@ -32,8 +32,8 @@ if touch "$MOUNT/写入探测.txt" 2>/dev/null; then
   exit 1
 fi
 test -d "$MOUNT/归档盒.app"
-test -L "$MOUNT/Applications"
-test -f "$MOUNT/拖入应用程序文件夹.txt"
+test -L "$MOUNT/应用程序"
+test -f "$MOUNT/.background/background.png"
 
 INSTALLED="$WORK/Applications/归档盒.app"
 mkdir -p "$WORK/Applications"
