@@ -119,6 +119,8 @@ def _windows_volume_root(path: str) -> str:
 
 
 def _volume_label(root: str) -> str:
+    if sys.platform == "linux":
+        return _linux_volume_label(root)
     if os.name == "nt":
         try:
             import ctypes
@@ -203,18 +205,22 @@ def _macos_df_device(path: str) -> str:
 
 
 def _linux_mount_uuid(dev: int) -> str:
+    named = _disk_alias_name("/dev/disk/by-uuid", dev)
+    if named:
+        return named
     try:
         with open("/proc/self/mountinfo", "r", encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 # mountinfo: ... optional_fields - mount_point ... - source ...
                 parts = line.split()
-                if len(parts) < 5:
+                if len(parts) < 5 or ":" not in parts[2]:
                     continue
                 try:
-                    line_dev = int(parts[2].split(":")[0], 16) if ":" in parts[2] else 0
-                except ValueError:
-                    line_dev = 0
-                if line_dev and line_dev != dev:
+                    major_s, minor_s = parts[2].split(":", 1)
+                    line_dev = os.makedev(int(major_s), int(minor_s))
+                except (TypeError, ValueError):
+                    continue
+                if line_dev != dev:
                     continue
                 uuid = _uuid_from_mountinfo_parts(parts)
                 if uuid:
@@ -251,7 +257,62 @@ def _uuid_from_mountinfo_parts(parts: list[str]) -> str:
     return ""
 
 
+def _linux_volume_label(root: str) -> str:
+    """卷标来自块设备，不用路径最后一段冒充。"""
+    try:
+        dev = int(os.stat(root).st_dev)
+    except OSError:
+        return ""
+    return _disk_alias_name("/dev/disk/by-label", dev)
+
+
+def _disk_alias_name(directory: str, dev: int) -> str:
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return ""
+    for name in names:
+        path = os.path.join(directory, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISBLK(st.st_mode) and int(st.st_rdev) == int(dev):
+            return name
+    return ""
+
+
+def _fstype_from_mountinfo(dev: int) -> str:
+    try:
+        with open("/proc/self/mountinfo", "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                parts = line.split()
+                if "-" not in parts or len(parts) < 3 or ":" not in parts[2]:
+                    continue
+                dash = parts.index("-")
+                if dash + 1 >= len(parts):
+                    continue
+                try:
+                    major_s, minor_s = parts[2].split(":", 1)
+                    line_dev = os.makedev(int(major_s), int(minor_s))
+                except (TypeError, ValueError):
+                    continue
+                if line_dev == int(dev):
+                    return parts[dash + 1]
+    except OSError:
+        return ""
+    return ""
+
+
 def _linux_filesystem_type(path: str) -> str:
+    try:
+        dev = int(os.stat(path).st_dev)
+    except OSError:
+        dev = None
+    if dev is not None:
+        found = _fstype_from_mountinfo(dev)
+        if found:
+            return found
     try:
         import subprocess
         out = subprocess.run(
@@ -261,46 +322,4 @@ def _linux_filesystem_type(path: str) -> str:
             return (out.stdout or "").strip()
     except Exception:
         pass
-    try:
-        st = os.statvfs(path)
-        # Linux statvfs has f_fsid — not exposed in Python use mountinfo
-        del st
-    except OSError:
-        pass
-    dev = None
-    try:
-        dev = os.stat(path).st_dev
-    except OSError:
-        return ""
-    try:
-        with open("/proc/self/mountinfo", "r", encoding="utf-8", errors="replace") as handle:
-            best = ""
-            for line in handle:
-                parts = line.split()
-                if len(parts) < 10:
-                    continue
-                mount_point = parts[4]
-                try:
-                    if os.path.samefile(mount_point, path):
-                        best = parts[-3] if len(parts) > 8 else ""
-                except OSError:
-                    try:
-                        if path.startswith(mount_point.rstrip("/") + "/") or path == mount_point:
-                            best = parts[-3] if len(parts) > 8 else best
-                    except Exception:
-                        pass
-                if dev is not None:
-                    try:
-                        major_minor = parts[2]
-                        major = int(major_minor.split(":")[0], 16)
-                        minor = int(major_minor.split(":")[1], 16)
-                        import os as _os
-                        line_dev = _os.makedev(major, minor) if hasattr(_os, "makedev") else 0
-                    except (ValueError, IndexError):
-                        line_dev = 0
-                    if line_dev == dev and len(parts) > 8:
-                        best = parts[-3]
-            return best
-    except OSError:
-        return ""
     return ""
