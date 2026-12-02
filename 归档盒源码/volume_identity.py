@@ -227,18 +227,6 @@ def _linux_mount_uuid(dev: int) -> str:
                     return uuid
     except OSError:
         pass
-    try:
-        with open("/etc/mtab", "r", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                parts = line.split()
-                if len(parts) < 3:
-                    continue
-                source = parts[0]
-                m = re.search(r"UUID=([0-9a-fA-F-]+)", source)
-                if m:
-                    return m.group(1)
-    except OSError:
-        pass
     return ""
 
 

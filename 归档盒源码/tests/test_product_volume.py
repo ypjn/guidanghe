@@ -218,6 +218,25 @@ class VolumeIndexTests(unittest.TestCase):
         names = {item.rel_path for item in store.present_files(spec.space_id)}
         self.assertIn("deep/hidden.txt", names)
 
+    def test_removed_directory_drops_nested_files(self):
+        from index_service import register_space, update_space
+        from index_store import IndexStore
+
+        root = os.path.join(self.tmp, "library")
+        _write(root, "keep.txt", "留下\n")
+        _write(root, "gone/a.txt", "甲\n")
+        _write(root, "gone/sub/b.txt", "乙\n")
+        store = IndexStore(self.db)
+        self.addCleanup(store.close)
+        spec = register_space(root, "资料", store=store)
+        self.assertTrue(update_space(spec.space_id, store=store).completed)
+        shutil.rmtree(os.path.join(root, "gone"))
+        report = update_space(spec.space_id, store=store)
+        self.assertEqual(report.coverage, "complete")
+        self.assertGreaterEqual(report.deleted, 2)
+        names = {item.rel_path for item in store.present_files(spec.space_id)}
+        self.assertEqual(names, {"keep.txt"})
+
     def test_remove_cleans_local_index_only(self):
         from index_service import register_space, remove_space, update_space
         from index_store import IndexStore
@@ -545,6 +564,23 @@ class LinuxVolumeIdentityWhiteBoxTests(unittest.TestCase):
             self.assertEqual(
                 vi._volume_id("/tmp/子目录", missing, "tmpfs", ""),
                 f"dev:{missing}")
+
+    def test_unscoped_mtab_uuid_is_not_used(self):
+        import volume_identity as vi
+
+        mtab = "UUID=11111111-1111-1111-1111-111111111111 /mnt ext4 rw 0 0\n"
+        real_open = open
+
+        def _open(path, *args, **kwargs):
+            if path == "/proc/self/mountinfo":
+                return io.StringIO("")
+            if path == "/etc/mtab":
+                return io.StringIO(mtab)
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(vi, "_disk_alias_name", return_value=""), \
+                patch("builtins.open", _open):
+            self.assertEqual(vi._linux_mount_uuid(os.makedev(9, 9)), "")
 
     def test_label_comes_from_alias_and_fstype_prefers_mountinfo(self):
         import volume_identity as vi

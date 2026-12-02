@@ -166,10 +166,16 @@ def organize_block_reason(root: str, rel: str) -> str:
 
 
 def selection_plan(root: str, plan, chosen: set[str], space_id: str,
-                   hits_by_path: dict):
+                   hits_by_path: dict, expected_volume_id: str = ""):
     """只保留用户选中的、仍可移动的条目。跨空间的选择被分开拒绝。"""
     kept = []
     notes = []
+    if expected_volume_id:
+        current = probe_volume(root)
+        if not volumes_match(expected_volume_id, current):
+            for item in plan.items:
+                item.selected = False
+            return [], ["当前路径不是登记时的外置盘，不能整理"]
     for item in plan.items:
         rel = item.file.rel_path
         if rel not in chosen:
