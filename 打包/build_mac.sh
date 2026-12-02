@@ -77,29 +77,9 @@ codesign --verify --verbose=2 "$APP"
 VERSION="$("$PYBIN" -c 'import sys; sys.path.insert(0, sys.argv[1]); from app_metadata import APP_VERSION; print(APP_VERSION)' "$SRC")"
 DMG_NAME="归档盒-${VERSION}-macos-arm64.dmg"
 DMG="$DIST/$DMG_NAME"
-STAGE="$(mktemp -d "${TMPDIR:-/tmp}/archivebox-dmg.XXXXXX")"
-ditto "$APP" "$STAGE/归档盒.app"
-ln -s /Applications "$STAGE/Applications"
-cat > "$STAGE/拖入应用程序文件夹.txt" << 'EOF'
-安装归档盒
-
-1. 把「归档盒」拖到「应用程序」文件夹。
-2. 从启动台或「应用程序」打开。
-3. 打开后可以推出这个磁盘镜像，应用不依赖镜像继续运行。
-
-这是本机本地签名的安装镜像，尚未做 Apple 公证。
-EOF
-
-rm -f "$DMG"
-hdiutil create \
-  -volname "归档盒" \
-  -srcfolder "$STAGE" \
-  -ov \
-  -format UDZO \
-  -fs HFS+ \
-  -imagekey zlib-level=9 \
-  "$DMG"
-rm -rf "$STAGE"
+"$PYBIN" "$PACK/make_dmg_background.py"
+sips -s dpiWidth 144 -s dpiHeight 144 "$PACK/assets/dmg-background.png" >/dev/null
+zsh "$PACK/layout_dmg.sh" "$APP" "$DMG" "$PACK/assets/dmg-background.png"
 hdiutil verify "$DMG"
 hdiutil imageinfo "$DMG" | tee "$DIST/dmg-imageinfo.txt"
 
