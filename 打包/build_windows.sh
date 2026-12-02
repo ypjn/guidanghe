@@ -96,6 +96,10 @@ printf 'import archivebox_dllpath\n' > "$SITE/archivebox_dllpath.pth"
 for src in "$ROOT/归档盒源码"/*.py; do
   cp "$src" "$DIST/app/"
 done
+if [[ -d "$ROOT/归档盒源码/icons" ]]; then
+  mkdir -p "$DIST/app/icons"
+  cp "$ROOT/归档盒源码/icons/"*.png "$DIST/app/icons/"
+fi
 HANDBOOK="$ROOT/docs/handbooks/2026-11-23-classification-handbook.md"
 if [[ -f "$HANDBOOK" ]]; then
   mkdir -p "$DIST/app/handbooks"

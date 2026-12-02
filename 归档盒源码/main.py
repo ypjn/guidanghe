@@ -9093,12 +9093,36 @@ def _install_qt_chinese(app) -> None:
         pass
 
 
+def _install_app_icon(app) -> None:
+    """窗口、任务栏和 Dock 用同一套分尺寸图标。托盘图单独放着，不在这里挂上。"""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QIcon
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    folders = (
+        os.path.join(here, "icons"),
+        os.path.join(here, "..", "打包", "assets", "icons"),
+    )
+    icon = QIcon()
+    for folder in folders:
+        if not os.path.isdir(folder):
+            continue
+        for side in (16, 20, 24, 32, 40, 48, 64, 128, 256, 512):
+            path = os.path.join(folder, f"app-{side}.png")
+            if os.path.isfile(path):
+                icon.addFile(path, QSize(side, side))
+        if not icon.isNull():
+            app.setWindowIcon(icon)
+            return
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--product-acceptance":
         import product_acceptance
         raise SystemExit(product_acceptance.main(sys.argv))
     _install_crash_logging()
     app = QApplication(sys.argv)
+    _install_app_icon(app)
     _install_qt_chinese(app)
     app.setStyle("Fusion")
     # 界面是浅色。系统深色主题会把勾选框和说明变成白字或黑块，这里固定浅色调色板。
