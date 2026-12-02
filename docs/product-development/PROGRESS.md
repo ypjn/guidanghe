@@ -317,3 +317,23 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python 打包/verify_release_features.py
 
 未测：外置盘拔插；Windows 真盘；Mac DMG。
 
+## Mac 复跑资料库验收（2026-12-02）
+
+机器：`Darwin 27.2.0 arm64`，Python 3.14.8。分支 `product/desktop-finish-win`。Linux 推到 `main` 的两笔提交已接到这条分支，`资料库/` 没有改。索引扫描冲突处保留了原有的危险根拒绝，并加上父目录整段删除时的子孙清理。
+
+资料库测试，仓库根目录，进程退出码 0：
+
+```sh
+python3 -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资料库.tests.test_blocks 资料库.tests.test_catalog 资料库.tests.test_inbox 资料库.tests.test_http 资料库.tests.test_client 资料库.tests.test_two_devices 资料库.tests.test_reach 资料库.tests.test_directory
+```
+
+46 项通过，2 项跳过（Windows junction）。
+
+放置代理、热度、安全根、打包身份，在 `归档盒源码` 下 `QT_QPA_PLATFORM=offscreen`，38 项通过，进程退出码 0。
+
+目录命令回环 `127.0.0.1:8787`：`init`、`upload`、`status`、`fetch` 退出码都是 0。`status` 输出 `通`。原文件仍在，取回内容是 `linux验收`。
+
+卷身份、备份和搜索：`tests.test_product_volume`、`tests.test_product_backup`、`tests.test_product_search` 45 项通过，13 项跳过，进程退出码 0。其中 macOS 子目录卷身份为 `uuid:`。Linux 白盒 5 项在把平台标成 linux 后通过；真机 `/dev/disk/by-uuid` 仍只以 Ubuntu 那节为准。
+
+未在这台 Mac 上做：Ubuntu 真机再跑资料库测试、外置盘拔插、Windows 真盘、Mac 安装包和公证。
+
