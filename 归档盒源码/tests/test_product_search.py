@@ -206,6 +206,40 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(pathlib.Path(homework).read_bytes(), digest)
         self.assertTrue(os.path.isfile(os.path.join(project, "src", "main.py")))
 
+    def test_organize_stops_when_volume_identity_changes(self):
+        from PySide6.QtWidgets import QApplication
+
+        from index_service import register_space, update_space
+        from index_store import IndexStore
+        from search_dialog import SearchDialog
+        from volume_identity import VolumeInfo, set_probe_override
+
+        self.addCleanup(set_probe_override, None)
+        set_probe_override(lambda _path: VolumeInfo("uuid:disk-a", "ext4", 1, "A"))
+        root = os.path.join(self.tmp, "disk")
+        homework = _write(root, "高数作业.txt", "高等数学 极限 作业\n")
+        store = IndexStore(self.db)
+        self.addCleanup(store.close)
+        spec = register_space(root, "盘", store=store)
+        self.assertTrue(update_space(spec.space_id, store=store).completed)
+        app = QApplication.instance() or QApplication([])
+        del app
+        dialog = SearchDialog(store=store)
+        dialog.query.setText("把高数作业整理一下")
+        dialog.search_blocking()
+        self.assertGreater(dialog.results.count(), 0)
+        dialog.results.setCurrentRow(0)
+        kept, _notes = dialog.prepare_organize()
+        self.assertTrue(kept)
+        set_probe_override(lambda _path: VolumeInfo("uuid:disk-b", "ext4", 2, "B"))
+        result = dialog.confirm_organize()
+        self.assertIsNone(result)
+        self.assertTrue(os.path.isfile(homework))
+        self.assertIn("外置盘", dialog.status.text())
+        again, notes = dialog.prepare_organize()
+        self.assertEqual(again, [])
+        self.assertTrue(any("外置盘" in note for note in notes))
+
     def test_dialog_pages_late_results_and_widths(self):
         from PySide6.QtWidgets import QApplication
         from index_service import register_space, update_space

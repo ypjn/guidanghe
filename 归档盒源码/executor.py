@@ -403,6 +403,7 @@ def undo_latest_batch(
             pending_updates.clear()
         except Exception as e:
             db_write_failed = True
+            result.errors += 1
             result.errors_list.append(f"写库失败（{len(pending_updates)} 项）：{e}")
             pending_updates.clear()
 

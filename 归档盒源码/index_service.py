@@ -99,17 +99,19 @@ def update_space(space_id: str, cancel_event=None, progress_cb: Progress = None,
             store.upsert_space(spec, now)
         listed: set[str] = set()
         seen: set[str] = set()
+        unreadable: set[str] = set()
         excluded_prefixes: list[tuple[str, str]] = []
         _scan(
-            store, spec, generation, report, listed, seen, excluded_prefixes,
-            cancel_event, progress_cb)
+            store, spec, generation, report, listed, seen, unreadable,
+            excluded_prefixes, cancel_event, progress_cb)
         if report.superseded:
             report.coverage = "partial"
             return report
         _apply_exclusions(store, spec, generation, excluded_prefixes, report)
         if report.superseded:
             return report
-        _apply_deletions(store, spec, generation, listed, seen, report)
+        _apply_deletions(
+            store, spec, generation, listed, seen, unreadable, report)
         if not report.cancelled and not report.superseded:
             store.prune_text(space_id)
             if read_content:
@@ -217,8 +219,8 @@ def overlap_notes(store: IndexStore) -> dict[str, str]:
     return notes
 
 
-def _scan(store, spec, generation, report, listed, seen, excluded_prefixes,
-          cancel_event, progress_cb) -> None:
+def _scan(store, spec, generation, report, listed, seen, unreadable,
+          excluded_prefixes, cancel_event, progress_cb) -> None:
     protected = _protected_rels(spec.root)
     policy = dict(spec.policy)
     policy["protected_prefixes"] = protected
@@ -237,6 +239,7 @@ def _scan(store, spec, generation, report, listed, seen, excluded_prefixes,
             entries = list(os.scandir(absolute))
         except OSError as exc:
             report.errors.append(f"{rel or '.'}：{exc.strerror or exc}")
+            unreadable.add(rel)
             return
         if cancelled():
             report.cancelled = True
@@ -413,7 +416,24 @@ def _apply_exclusions(store, spec, generation, prefixes, report) -> None:
             raise
 
 
-def _apply_deletions(store, spec, generation, listed, seen, report) -> None:
+def _ancestor_was_fully_scanned(rel_path: str, listed: set[str],
+                                unreadable: set[str]) -> bool:
+    """父目录整段删掉时，根目录已经扫完，也不能把子孙留成在线。
+
+    读不了的目录不在 listed 里。它的子孙保持原样，避免一次 I/O 失败清空索引。
+    """
+    parts = rel_path.split("/")
+    ancestors = [""]
+    built: list[str] = []
+    for part in parts[:-1]:
+        built.append(part)
+        ancestors.append("/".join(built))
+    if any(ancestor in unreadable for ancestor in ancestors):
+        return False
+    return any(ancestor in listed for ancestor in ancestors)
+
+
+def _apply_deletions(store, spec, generation, listed, seen, unreadable, report) -> None:
     if report.superseded:
         return
     rows = store.conn.execute(
@@ -424,8 +444,7 @@ def _apply_deletions(store, spec, generation, listed, seen, report) -> None:
     for row in rows:
         if row["path_key"] in seen:
             continue
-        parent = row["rel_path"].rsplit("/", 1)[0] if "/" in row["rel_path"] else ""
-        if parent in listed:
+        if _ancestor_was_fully_scanned(row["rel_path"], listed, unreadable):
             stale.append(row["path_key"])
     changed = store.mark_deleted(spec.space_id, generation, stale, _now())
     if changed < 0:

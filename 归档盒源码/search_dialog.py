@@ -224,9 +224,17 @@ class SearchDialog(QDialog):
         scan = scan_directory(spec.root)
         plan = generate_plan(scan, MODE_BY_COURSE_THEN_TYPE, DEFAULT_COURSE_RULES)
         hits_by_path = {item.rel_path: item for item in self.hits}
-        kept, notes = selection_plan(spec.root, plan, chosen, hit.space_id, hits_by_path)
+        kept, notes = selection_plan(
+            spec.root, plan, chosen, hit.space_id, hits_by_path, spec.volume_id)
+        if not kept:
+            self._pending_plan = None
+            self._pending_root = ""
+            self._pending_space_id = ""
+            self.status.setText("；".join(notes) or "没有可移动的文件")
+            return kept, notes
         self._pending_plan = plan
         self._pending_root = spec.root
+        self._pending_space_id = spec.space_id
         lines = [f"{item.file.rel_path} → {item.target_rel_path}" for item in kept]
         self.status.setText("；".join(lines + notes) or "没有可移动的文件")
         return kept, notes
@@ -234,17 +242,32 @@ class SearchDialog(QDialog):
     def confirm_organize(self):
         from executor import execute_plan
         from storage import Storage
+        from volume_identity import probe_volume, volumes_match
 
         if self._pending_plan is None or not self._pending_root:
             self.status.setText("还没有可确认的整理计划。")
             return None
+        space_id = getattr(self, "_pending_space_id", "")
+        spec = self.store.get_space(space_id) if space_id else None
+        if spec is not None and spec.volume_id:
+            current = probe_volume(self._pending_root)
+            if not volumes_match(spec.volume_id, current):
+                self._pending_plan = None
+                self.status.setText("当前路径不是登记时的外置盘，不能整理")
+                return None
         storage = Storage(self._pending_root)
         try:
             result = execute_plan(self._pending_plan, storage)
         finally:
             storage.close()
         self._pending_plan = None
-        self.status.setText(f"已移动 {result.moved} 个文件。可在历史里撤销。")
+        detail = result.summary()
+        if result.errors:
+            detail += "。" + "；".join(result.errors[:3])
+        if result.was_cancelled or result.errors or result.failed:
+            self.status.setText(f"整理未完整完成：{detail}")
+        else:
+            self.status.setText(f"已移动 {result.moved} 个文件。可在历史里撤销。")
         return result
 
     def shutdown(self) -> None:

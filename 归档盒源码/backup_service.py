@@ -283,6 +283,7 @@ def restore_version(vault: str, version_id: str, target: str, *,
     else:
         os.makedirs(target_abs, exist_ok=True)
     target_real = os.path.realpath(target_abs)
+    pending_tmp = ""
     try:
         total = len(manifest.files)
         for index, entry in enumerate(manifest.files, start=1):
@@ -296,16 +297,7 @@ def restore_version(vault: str, version_id: str, target: str, *,
                 raise BackupStoreError(
                     f"路径逃逸或非法：{entry.rel_path}（{'；'.join(path_errors)}）")
             rel = normalize_backup_rel(entry.rel_path)
-            dest = os.path.join(target_abs, *rel.split("/"))
-            parent = os.path.dirname(dest)
-            os.makedirs(parent, exist_ok=True)
-            parent_real = os.path.realpath(parent)
-            try:
-                inside = os.path.commonpath([parent_real, target_real]) == target_real
-            except ValueError:
-                inside = False
-            if not inside:
-                raise BackupStoreError(f"恢复路径越界：{entry.rel_path}")
+            dest = _destination_inside(target_abs, target_real, rel)
             if os.path.lexists(dest):
                 raise BackupStoreError(f"恢复目标已被占用，拒绝覆盖：{entry.rel_path}")
             if entry.is_symlink:
@@ -316,6 +308,7 @@ def restore_version(vault: str, version_id: str, target: str, *,
                 raise BackupStoreError(f"备份对象缺失或损坏：{entry.rel_path}")
             obj = object_path(paths, entry.sha256)
             tmp = dest + ".restoring"
+            pending_tmp = tmp
             if os.path.lexists(tmp):
                 if os.path.isdir(tmp) and not os.path.islink(tmp):
                     shutil.rmtree(tmp)
@@ -338,6 +331,7 @@ def restore_version(vault: str, version_id: str, target: str, *,
             if os.path.lexists(dest):
                 raise BackupStoreError(f"恢复过程中目标被替换：{entry.rel_path}")
             os.replace(tmp, dest)
+            pending_tmp = ""
             report.restored += 1
         if cancel_event is not None and cancel_event.is_set():
             report.cancelled = True
@@ -345,6 +339,11 @@ def restore_version(vault: str, version_id: str, target: str, *,
         report.ok = True
         return report
     except Exception as exc:
+        if pending_tmp and os.path.lexists(pending_tmp) and not os.path.isdir(pending_tmp):
+            try:
+                os.remove(pending_tmp)
+            except OSError:
+                pass
         report.errors.append(str(exc))
         report.ok = False
         return report
@@ -375,6 +374,39 @@ def list_backup_versions(vault: str, recoverable_only: bool = False):
     return list_versions(paths)
 
 
+def _destination_inside(target_abs: str, target_real: str, rel: str) -> str:
+    """逐段创建父目录。已有符号链接不跟随，越界时不先把目录建到目标外面。"""
+    parts = [part for part in rel.split("/") if part]
+    if not parts:
+        raise BackupStoreError("空相对路径")
+    cursor = target_abs
+    for part in parts[:-1]:
+        cursor = os.path.join(cursor, part)
+        if os.path.islink(cursor):
+            raise BackupStoreError(f"恢复路径经过符号链接：{rel}")
+        if os.path.isdir(cursor):
+            _require_inside(cursor, target_real, rel)
+            continue
+        if os.path.lexists(cursor):
+            raise BackupStoreError(f"恢复目标已被占用，拒绝覆盖：{rel}")
+        os.mkdir(cursor)
+        _require_inside(cursor, target_real, rel)
+    dest = os.path.join(target_abs, *parts)
+    if os.path.islink(dest):
+        raise BackupStoreError(f"恢复路径经过符号链接：{rel}")
+    _require_inside(os.path.dirname(dest), target_real, rel)
+    return dest
+
+
+def _require_inside(path: str, target_real: str, rel: str) -> None:
+    try:
+        inside = os.path.commonpath([os.path.realpath(path), target_real]) == target_real
+    except ValueError:
+        inside = False
+    if not inside:
+        raise BackupStoreError(f"恢复路径越界：{rel}")
+
+
 def _copy_restore_file(src: str, dst: str, cancel_event=None) -> None:
     from backup_store import OBJECT_CHUNK
     from utils import win_long_path
@@ -403,11 +435,22 @@ def _collect_files(source: str, policy: Optional[dict],
         skip_dirs.update(
             name.casefold() for name in (policy.get("exclude_dir_names") or []))
     for dirpath, dirnames, filenames in os.walk(source, followlinks=False):
-        dirnames[:] = [
-            name for name in dirnames
-            if name.casefold() not in {n.casefold() for n in skip_dirs}
-            and not name.startswith(".演示")
-        ]
+        kept_dirs = []
+        for name in list(dirnames):
+            path = os.path.join(dirpath, name)
+            rel = normalize_backup_rel(os.path.relpath(path, source))
+            if os.path.islink(path):
+                excluded.append({"path": rel, "reason": "目录符号链接，不跟随"})
+                continue
+            if (name.casefold() in {n.casefold() for n in skip_dirs}
+                    or name.startswith(".演示")):
+                excluded.append({"path": rel, "reason": f"跳过目录 {name}"})
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        rel_dir = normalize_backup_rel(os.path.relpath(dirpath, source))
+        if rel_dir and not filenames and not dirnames:
+            excluded.append({"path": rel_dir, "reason": "空目录，备份只记录文件"})
         for name in filenames:
             if name in {".DS_Store", "Thumbs.db", "desktop.ini"}:
                 continue

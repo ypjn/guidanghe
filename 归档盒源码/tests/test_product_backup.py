@@ -255,6 +255,116 @@ class ProductBackupTests(unittest.TestCase):
         self.assertIn("note", p.metadata_support)
         self.assertFalse(p.metadata_support.get("xattrs"))
 
+    def test_restore_does_not_mkdir_through_symlink(self):
+        r1 = run_backup(self.source, self.vault)
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        vpaths = vault_paths(self.vault)
+        mpath = os.path.join(vpaths["versions"], r1.version_id, "manifest.json")
+        with open(mpath, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        data["files"] = [
+            {
+                "rel_path": "a",
+                "size": 0,
+                "sha256": "",
+                "mtime_ns": 0,
+                "mode": 0,
+                "object_ref": "",
+                "is_symlink": True,
+                "link_target": outside,
+            },
+            {
+                "rel_path": "a/created_outside/f.txt",
+                "size": 4,
+                "sha256": "ab" * 32,
+                "mtime_ns": 0,
+                "mode": 0,
+                "object_ref": "ab/" + "ab" * 32,
+                "is_symlink": False,
+                "link_target": "",
+            },
+        ]
+        with open(mpath, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        dest = os.path.join(self.tmp, "restore_link")
+        os.makedirs(dest)
+        report = restore_version(self.vault, r1.version_id, dest)
+        self.assertFalse(report.ok)
+        self.assertFalse(os.path.isdir(os.path.join(outside, "created_outside")))
+
+    def test_cancel_restore_removes_partial_temp(self):
+        _write(self.source, "big.bin", "x" * (256 * 1024))
+        report = run_backup(self.source, self.vault)
+        self.assertTrue(report.recoverable, report.errors)
+        dest = os.path.join(self.tmp, "restore_cancel")
+        os.makedirs(dest)
+        cancel = threading.Event()
+
+        def progress(_index, _total, rel):
+            if rel.endswith("big.bin"):
+                cancel.set()
+
+        restored = restore_version(
+            self.vault, report.version_id, dest,
+            cancel_event=cancel, progress_cb=progress)
+        self.assertFalse(restored.ok)
+        names = []
+        for dirpath, _, filenames in os.walk(dest):
+            names.extend(filenames)
+        self.assertFalse(any(name.endswith(".restoring") for name in names))
+
+    def test_preview_records_skipped_directories(self):
+        os.makedirs(os.path.join(self.source, "empty"))
+        _write(self.source, ".git/config", "git\n")
+        outside = os.path.join(self.tmp, "link-target")
+        os.makedirs(outside)
+        _write(outside, "secret.txt", "不要跟进去\n")
+        os.symlink(
+            outside, os.path.join(self.source, "linkdir"), target_is_directory=True)
+        preview = preview_backup(self.source, self.vault)
+        reasons = {item["path"]: item["reason"] for item in preview.exclusions}
+        self.assertIn("empty", reasons)
+        self.assertIn(".git", reasons)
+        self.assertIn("linkdir", reasons)
+        vault = os.path.join(self.tmp, "vault-skip")
+        backed = run_backup(self.source, vault)
+        manifest = load_manifest(vault_paths(vault), backed.version_id)
+        rels = {entry.rel_path for entry in manifest.files}
+        self.assertNotIn("linkdir/secret.txt", rels)
+        self.assertNotIn(".git/config", rels)
+
+    def test_undo_database_failure_is_not_complete(self):
+        from executor import execute_plan, undo_latest_batch
+        from planner import DEFAULT_COURSE_RULES, MODE_BY_COURSE_THEN_TYPE, generate_plan
+        from scanner import scan_directory
+        from storage import Storage
+
+        root = os.path.join(self.tmp, "undo_root")
+        _write(root, "高数作业.txt", "高等数学 极限 作业\n")
+        plan = generate_plan(
+            scan_directory(root), MODE_BY_COURSE_THEN_TYPE, DEFAULT_COURSE_RULES)
+        for item in plan.items:
+            item.selected = True
+        storage = Storage(root)
+        self.addCleanup(storage.close)
+        executed = execute_plan(plan, storage)
+        self.assertEqual(executed.moved, 1)
+        real_bulk = storage.update_actions_bulk
+
+        def fail_undo(batch_id, updates, commit=True):
+            for _index, status, _error in updates:
+                if status == "undone":
+                    raise RuntimeError("模拟写库失败")
+            return real_bulk(batch_id, updates, commit=commit)
+
+        storage.update_actions_bulk = fail_undo
+        undone = undo_latest_batch(storage)
+        self.assertGreater(undone.restored, 0)
+        self.assertGreater(undone.errors, 0)
+        self.assertFalse(undone.is_complete)
+        self.assertNotIn("完整撤销", undone.summary())
+
 
 if __name__ == "__main__":
     unittest.main()
