@@ -15,7 +15,6 @@ $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $Pack = Join-Path $Root "打包"
 $Src = Join-Path $Root "归档盒源码"
 $Dist = Join-Path $Pack "dist"
-$OutDir = Join-Path $Dist "归档盒-windows"
 $Tools = Join-Path $Pack "_tools"
 
 function Assert-ExitCode {
@@ -30,6 +29,26 @@ function Invoke-Native {
     Write-Host ">> $Label"
     & $FilePath @ArgumentList
     Assert-ExitCode $Label $LASTEXITCODE
+}
+
+function Copy-SourceTree {
+    param(
+        [string]$Source,
+        [string]$Destination,
+        [string[]]$SkipNames
+    )
+    $CacheDirs = @("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv")
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    Get-ChildItem -LiteralPath $Source -Force | ForEach-Object {
+        if ($_.PSIsContainer) {
+            if ($CacheDirs -contains $_.Name) { return }
+            Copy-SourceTree -Source $_.FullName -Destination (Join-Path $Destination $_.Name) -SkipNames $SkipNames
+            return
+        }
+        if ($SkipNames -contains $_.Name) { return }
+        if ($_.Extension -in @(".pyc", ".pyo")) { return }
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Destination $_.Name) -Force
+    }
 }
 
 if (-not $PythonExe) {
@@ -66,7 +85,17 @@ Assert-ExitCode "read-version" $LASTEXITCODE
 $Version = ($Version | Select-Object -Last 1).ToString().Trim()
 if (-not $Version) { throw "empty version" }
 
-if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
+$Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$DraftLeaf = "windows-build-$Stamp"
+if ($Commit -and $Commit -ne "unknown") {
+    $DraftLeaf = "windows-build-" + $Commit.Substring(0, [int][Math]::Min(12, $Commit.Length)) + "-$Stamp"
+}
+$Draft = Join-Path (Join-Path $Root ".tmp") $DraftLeaf
+if (Test-Path -LiteralPath $Draft) {
+    throw "草稿目录已存在，停止以免覆盖：$Draft"
+}
+New-Item -ItemType Directory -Path $Draft | Out-Null
+$OutDir = Join-Path $Draft "归档盒-windows"
 New-Item -ItemType Directory -Path $OutDir | Out-Null
 $AppDir = Join-Path $OutDir "app"
 New-Item -ItemType Directory -Path $AppDir | Out-Null
@@ -85,10 +114,7 @@ if (Test-Path $Handbook) {
     Copy-Item $Handbook (Join-Path $HandbookDir "2026-11-23-classification-handbook.md") -Force
 }
 Get-ChildItem $Src -Directory | Where-Object { $_.Name -notin $SkipDirs } | ForEach-Object {
-    $dest = Join-Path $AppDir $_.Name
-    Copy-Item $_.FullName $dest -Recurse -Force
-    Get-ChildItem $dest -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-SourceTree -Source $_.FullName -Destination (Join-Path $AppDir $_.Name) -SkipNames $SkipNames
 }
 
 $LibSrc = Join-Path $Root "资料库"
@@ -101,10 +127,7 @@ Get-ChildItem $LibSrc -File | Where-Object {
     Copy-Item $_.FullName (Join-Path $LibDest $_.Name) -Force
 }
 Get-ChildItem $LibSrc -Directory | Where-Object { $_.Name -notin $SkipDirs } | ForEach-Object {
-    $dest = Join-Path $LibDest $_.Name
-    Copy-Item $_.FullName $dest -Recurse -Force
-    Get-ChildItem $dest -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-SourceTree -Source $_.FullName -Destination (Join-Path $LibDest $_.Name) -SkipNames $SkipNames
 }
 
 $DllHelper = Join-Path $Pack "win-launcher\archivebox_dllpath.py"
@@ -119,11 +142,9 @@ sys.path.insert(0, r'$Src')
 from app_metadata import write_build_identity
 write_build_identity(r'$Identity', r'$Commit', 'windows-x64')
 "@
-$IdentityScript = Join-Path $Dist "_write_identity.py"
-New-Item -ItemType Directory -Force -Path $Dist | Out-Null
+$IdentityScript = Join-Path $Draft "_write_identity.py"
 Set-Content -Path $IdentityScript -Value $IdentityPy -Encoding UTF8
 Invoke-Native "write-identity" $PythonExe $IdentityScript
-Remove-Item $IdentityScript -Force -ErrorAction SilentlyContinue
 
 $Req = Join-Path $Pack "requirements-windows-portable.txt"
 if (-not (Test-Path $Req)) { throw "missing $Req" }
@@ -215,10 +236,25 @@ Set-Content -Encoding UTF8 (Join-Path $OutDir "使用说明.txt") $Readme
 
 $ZipName = "归档盒-$Version-windows-x64.zip"
 $ZipPath = Join-Path $Dist $ZipName
-if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
+if (Test-Path -LiteralPath $ZipPath) {
+    $Suffix = $Stamp
+    if ($Commit -and $Commit -ne "unknown") {
+        $Suffix = $Commit.Substring(0, [int][Math]::Min(12, $Commit.Length))
+    }
+    $ZipName = "归档盒-$Version-$Suffix-windows-x64.zip"
+    $ZipPath = Join-Path $Dist $ZipName
+}
+if (Test-Path -LiteralPath $ZipPath) {
+    $ZipName = "归档盒-$Version-$Stamp-windows-x64.zip"
+    $ZipPath = Join-Path $Dist $ZipName
+}
+if (Test-Path -LiteralPath $ZipPath) {
+    throw "正式输出已有同名候选包，停止以免覆盖：$ZipPath"
+}
+New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 Compress-Archive -Path $OutDir -DestinationPath $ZipPath
 $hash = (Get-FileHash -Algorithm SHA256 $ZipPath).Hash.ToLower()
-"$hash  $ZipName" | Set-Content -Encoding ASCII (Join-Path $Dist "SHA256SUMS-windows.txt")
+Add-Content -Encoding ASCII -Path (Join-Path $Dist "SHA256SUMS-windows.txt") -Value "$hash  $ZipName"
 
 Write-Host "OUT=$OutDir"
 Write-Host "ZIP=$ZipPath"

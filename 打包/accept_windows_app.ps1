@@ -8,7 +8,9 @@ param(
 $ErrorActionPreference = "Stop"
 $ZipPath = (Resolve-Path $ZipPath).Path
 if (-not $ExtractRoot) {
-    $ExtractRoot = Join-Path $env:TEMP ("ArchiveBox Accept " + [guid]::NewGuid().ToString("N").Substring(0, 8))
+    $PackDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $RepoRoot = Split-Path -Parent $PackDir
+    $ExtractRoot = Join-Path $RepoRoot (".tmp\windows-accept-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 }
 New-Item -ItemType Directory -Force -Path $EvidenceDir | Out-Null
 $EvidenceDir = (Resolve-Path $EvidenceDir).Path
@@ -132,8 +134,7 @@ foreach ($Command in $AcceptanceCommands) {
         New-Item -ItemType Directory -Force -Path $env:ARCHIVEBOX_APP_DIR, $env:ARCHIVEBOX_LOG_DIR | Out-Null
     }
     if ($Command -eq "upgrade-check") {
-        $CopyRoot = Join-Path $ExtractRoot "replaced-app"
-        if (Test-Path $CopyRoot) { Remove-Item -Recurse -Force $CopyRoot }
+        $CopyRoot = Join-Path $ExtractRoot ("replaced-app-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
         Copy-Item -Recurse -Force $Root $CopyRoot
         $CurrentExe = Join-Path $CopyRoot "归档盒.exe"
     }
