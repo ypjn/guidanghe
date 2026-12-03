@@ -442,24 +442,28 @@ class FlowPolishTests(unittest.TestCase):
 
         self.assertTrue(window.operation_feedback.isVisible())
         self.assertIn("预览完成", window.operation_feedback.message.text())
-        highlight = f"background:{main.RIBBON};"
         self.assertTrue(window.table.isVisible())
         self.assertTrue(window.btn_execute.isEnabled())
         self.assertEqual(window.btn_scan.text(), "重新扫描")
-        self.assertIn(highlight, window.step_preview.styleSheet())
-        self.assertNotIn(highlight, window.step_execute.styleSheet())
+        self.assertTrue(window.step_preview.property("currentStep"))
+        self.assertFalse(window.step_execute.property("currentStep"))
+        self.assertFalse(window.preview_details.isVisible())
+        window.btn_preview_details.click()
+        self.assertTrue(window.preview_details.isVisible())
+        window.btn_preview_details.click()
+        self.assertFalse(window.preview_details.isVisible())
+        self.assertFalse(window.statusBar().isVisible())
         confirmation_step = []
 
         def cancel_confirmation(dialog):
-            confirmation_step.append(window.step_execute.styleSheet())
+            confirmation_step.append(window.step_execute.property("currentStep"))
             return dialog.DialogCode.Rejected
 
         with patch.object(main.ExecuteConfirmDialog, "exec", cancel_confirmation):
             window.btn_execute.click()
 
-        self.assertEqual(len(confirmation_step), 1)
-        self.assertIn(highlight, confirmation_step[0])
-        self.assertIn(highlight, window.step_preview.styleSheet())
+        self.assertEqual(confirmation_step, [True])
+        self.assertTrue(window.step_preview.property("currentStep"))
         self.assertTrue(os.path.isfile(os.path.join(root, rel)))
         window.close()
 

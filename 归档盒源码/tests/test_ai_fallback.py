@@ -138,19 +138,25 @@ def main() -> None:
     assert hasattr(window, "ai_banner")
     assert "配置 AI" in window.btn_ai_header.text() or "管理 AI" in window.btn_ai_header.text()
     assert window.btn_agent.text() == "总管家"
-    assert window.btn_ai_assist.text() == "总管家"
+    assert window.btn_ai_assist.text() == "根目录总管家"
     assert window.btn_ai_assist.objectName() == "aiAssist"
     assert "根目录" in window.btn_ai_assist.toolTip()
-    assert window.btn_folder_ai.text() == "AI 管家"
+    assert window.btn_folder_ai.text() == "文件夹 AI"
     assert window.btn_folder_ai.parent() is window.classifying_bar
     assert window.classifying_bar.parent() is window.table.parent()
     window.path_edit.setText("/tmp/课程资料")
     window._update_button_states()
     assert window.classifying_name.text() == "课程资料"
     assert window.btn_folder_ai.isEnabled()
+    window.current_plan = OrganizePlan(
+        root=window.path_edit.text(), mode=MODE_BY_DIRECTION_SEMESTER, rules=[], items=[named])
+    window._plan_valid = True
+    window._populate_table(window.current_plan)
+    window._update_button_states()
     window.resize(1200, 800)
     window.show()
     app.processEvents()
+    assert window.table.isVisible()
     header_y = window.btn_ai_assist.mapTo(
         window, window.btn_ai_assist.rect().center()).y()
     bar_top = window.classifying_bar.mapTo(
@@ -164,6 +170,10 @@ def main() -> None:
     assert header_y < bar_top
     assert bar_top < table_top
     assert folder_x > name_x
+    window.current_plan = None
+    window._plan_valid = False
+    window.table.setRowCount(0)
+    window._update_button_states()
     from ai_consult_dialog import AiConsultDialog
     old_scan = AiConsultDialog.start_scan_and_analyze
     AiConsultDialog.start_scan_and_analyze = lambda self: None
@@ -215,7 +225,7 @@ def main() -> None:
                 break
             time.sleep(0.02)
         app.processEvents()
-        assert window.btn_folder_ai.text() == "AI 管家"
+        assert window.btn_folder_ai.text() == "文件夹 AI"
         assert not window.folder_ai_host.isVisible()
     finally:
         AiConsultDialog.start_scan_and_analyze = old_scan
