@@ -131,7 +131,7 @@ def main():
 
     v1 = (w.btn_recent.isVisible() and w.btn_intake.isVisible()
           and w.btn_scan_intake.isVisible() and w.btn_duplicates.isVisible()
-          and w.scope_label.isVisible())
+          and not w.scope_label.isVisible())
     shot(w, "01_主窗口_日常入口与范围.png")
     rec("V1", "主窗口显示最近空间/待整理清单/扫描清单范围/重复文件入口", v1,
         f"范围标签={w.scope_label.text()!r}")

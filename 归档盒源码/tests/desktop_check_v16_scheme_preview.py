@@ -121,7 +121,7 @@ def main():
     pump(app)
 
     v1 = (w.plan_search.isVisible() and w.btn_target_tree.isVisible()
-          and "计划" in w.plan_counts_label.text())
+          and w.plan_counts_label.text().startswith("已选 "))
     shot(w, "01_主窗口_预览筛选与计数.png")
     rec("V1", "主窗口显示搜索、筛选、批量勾选与计数", v1,
         f"计数={w.plan_counts_label.text()}")
@@ -132,7 +132,12 @@ def main():
     w._set_visible_checked(False)
     pump(app)
     shot(w, "02_筛选后批量取消勾选.png")
-    v2 = (visible == 2 and w.plan_counts_label.text().find("隐藏但仍勾选") >= 0)
+    hidden_still = sum(
+        1 for i, flag in enumerate(w._visible_flags)
+        if not flag and w.current_plan.items[i].selected)
+    v2 = (visible == 2
+          and w.plan_counts_label.text() == f"已选 {hidden_still} 项"
+          and hidden_still > 0)
     rec("V2", "搜索筛选后仅对可见行批量操作，隐藏行保持勾选", v2,
         f"可见={visible}；计数={w.plan_counts_label.text()}")
 

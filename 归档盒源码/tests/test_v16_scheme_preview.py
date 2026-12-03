@@ -453,9 +453,11 @@ def main():
         visible_rows = [i for i, f in enumerate(w._visible_flags) if f]
         hidden_after = [plan.items[i].selected for i, f in enumerate(w._visible_flags) if not f]
         counts_text = w.plan_counts_label.text()
+        selected_now = sum(1 for item in plan.items if item.selected)
         ok = (hidden_before == hidden_after
               and all(not plan.items[i].selected for i in visible_rows)
-              and "隐藏但仍勾选" in counts_text
+              and counts_text == f"已选 {selected_now} 项"
+              and selected_now == sum(1 for flagged in hidden_after if flagged)
               and any(hidden_after))
         rec("P02", "可见批量勾选不改变隐藏条目，计数包含隐藏已勾选项", ok,
             f"隐藏前后勾选={hidden_before}→{hidden_after}；计数={counts_text}")

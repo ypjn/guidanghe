@@ -2692,46 +2692,6 @@ class MainWindow(QMainWindow):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             return btn
 
-        title = QHBoxLayout()
-        title.setContentsMargins(16, 12, 16, 12)
-        title.setSpacing(8)
-        title_name = QLabel("归档盒")
-        title_name.setStyleSheet(
-            f"color:{INK};font-weight:700;font-size:22px;letter-spacing:0.02em;")
-        title.addWidget(title_name)
-        title.addSpacing(12)
-        self.step_pick = QLabel("1  选文件夹")
-        self.step_preview = QLabel("2  核对预览")
-        self.step_execute = QLabel("3  开始整理")
-        for step_chip in (self.step_pick, self.step_preview, self.step_execute):
-            title.addWidget(step_chip)
-        title.addStretch(1)
-        self.btn_ai_assist = QPushButton("总管家")
-        self.btn_ai_assist.setObjectName("aiAssist")
-        self.btn_ai_assist.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_ai_assist.setAccessibleName("根目录总管家")
-        self.btn_ai_assist.setToolTip(
-            "根目录总管家。看整个整理空间的目录，一起调整各文件夹怎么收。\n"
-            "只改正在分类的那一个文件夹时，用预览上方的「AI 管家」，"
-            "它会从右侧滑出来，左边仍能对照分类。\n"
-            "真正移动文件仍要回到这里确认。")
-        self.btn_ai_assist.clicked.connect(self.on_agent)
-        title.addWidget(self.btn_ai_assist)
-        self.btn_functions = QPushButton("功能")
-        self.btn_functions.setObjectName("functionMenu")
-        self.btn_functions.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_functions.setAccessibleName("功能菜单")
-        self.btn_functions.setToolTip(
-            "空间、分类、核对、恢复、资料和 AI。按分区查找，不会直接移动文件。")
-        self.btn_functions.clicked.connect(self._toggle_function_panel)
-        title.addWidget(self.btn_functions)
-        outer.addLayout(title)
-
-        rule = QFrame()
-        rule.setFrameShape(QFrame.Shape.HLine)
-        rule.setStyleSheet(f"color:{PAPER_DEEP};")
-        outer.addWidget(rule)
-
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setObjectName("mainSplit")
         splitter.setChildrenCollapsible(False)
@@ -2752,7 +2712,6 @@ class MainWindow(QMainWindow):
         dlg_outer.setContentsMargins(20, 16, 20, 18)
         dlg_outer.setSpacing(12)
         lead = QLabel(
-            "主页只保留三步：选文件夹、核对预览、开始整理。"
             "先点上面的分区，再点里面的功能。打开它们不会直接移动文件。")
         lead.setWordWrap(True)
         lead.setStyleSheet(f"color:{MUTE};font-size:13px;")
@@ -2868,10 +2827,10 @@ class MainWindow(QMainWindow):
         self.btn_invert_visible.clicked.connect(
             lambda: self._set_visible_checked(None, invert=True))
 
-        self.btn_agent = nav(QPushButton("总管家"))
+        self.btn_agent = nav(QPushButton("整理建议"))
         self.btn_agent.setToolTip(
-            "和右上角一样，打开根目录总管家。\n"
-            "只调整正在分类的文件夹，用预览上方的「AI 管家」。"
+            "和主页路径栏一样，打开整个整理空间的整理建议。\n"
+            "只调整正在分类的文件夹，用主页上的「AI 管家」。"
             "那个会从右侧滑出，方便对照左边的分类。")
         self.btn_agent.clicked.connect(self.on_agent)
         self.btn_ai_header = nav(QPushButton("配置 AI"))
@@ -3013,7 +2972,7 @@ class MainWindow(QMainWindow):
         dlg_outer.addWidget(self.function_stack, stretch=1)
         self._show_function_section(0)
         menu_foot = QLabel(
-            "移动文件只发生在主页右下角的「开始整理」，而且会再确认一次。")
+            "移动文件只发生在主页的「整理所选…」，而且会再确认一次。")
         menu_foot.setWordWrap(True)
         menu_foot.setStyleSheet(f"color:{MUTE};font-size:12px;")
         dlg_outer.addWidget(menu_foot)
@@ -3035,26 +2994,21 @@ class MainWindow(QMainWindow):
 
         center_host = QWidget()
         self.center_host = center_host
-        fill_panel(center_host, WHITE)
+        fill_panel(center_host, "#F4F6F8")
         center = QVBoxLayout(center_host)
-        center.setContentsMargins(16, 14, 16, 14)
-        center.setSpacing(10)
+        center.setContentsMargins(12, 10, 12, 8)
+        center.setSpacing(8)
 
-        command = QFrame()
-        command.setObjectName("commandStrip")
-        command.setStyleSheet(
-            f"QFrame#commandStrip {{ background:{WHITE}; "
-            f"border:1px solid {LINE}; border-radius:2px; }}")
-        command_lay = QVBoxLayout(command)
-        command_lay.setContentsMargins(16, 14, 16, 14)
-        command_lay.setSpacing(8)
-        command_kicker = QLabel("当前要整理的文件夹")
-        command_kicker.setStyleSheet(
-            f"color:{STAMP};font-size:12px;font-weight:700;letter-spacing:0.04em;")
-        command_lay.addWidget(command_kicker)
-        toolbar = QHBoxLayout()
+        self.path_tools = QWidget()
+        self.path_tools.setObjectName("pathTools")
+        self.path_tools.setFixedHeight(36)
+        self.path_tools.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        toolbar = QHBoxLayout(self.path_tools)
+        toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(8)
         self.path_edit = QLineEdit()
+        self.path_edit.setObjectName("pathField")
         self.path_edit.setPlaceholderText("单击这里，输入或粘贴文件夹路径")
         self.path_edit.setToolTip(
             "单击后可以直接修改路径。回车才切换文件夹，Esc 取消。"
@@ -3076,24 +3030,61 @@ class MainWindow(QMainWindow):
         self._path_edit_cursor = 0
         self._path_edit_anchor = -1
         self._path_edit_sel_len = 0
-        self.path_edit.setMinimumHeight(42)
+        self.path_edit.setFixedHeight(34)
         toolbar.addWidget(self.path_edit, stretch=1)
         self.btn_browse = QPushButton("选择文件夹")
         self.btn_browse.setObjectName("commandAction")
+        self.btn_browse.setFixedHeight(34)
+        self.btn_browse.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_browse.setToolTip(
             "打开系统对话框，选择这次要整理的文件夹。"
             "请选资料夹，不要选磁盘、主目录或系统目录。")
         self.btn_browse.clicked.connect(self.on_browse)
         toolbar.addWidget(self.btn_browse)
-        self.btn_scan = QPushButton("重新扫描")
+        self.btn_scan = QPushButton("生成预览")
         self.btn_scan.setObjectName("commandAction")
+        self.btn_scan.setFixedHeight(34)
+        self.btn_scan.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_scan.setToolTip(
             "扫描所选文件夹里的全部文件，只生成预览，不会移动文件")
         self.btn_scan.setEnabled(False)
         self.btn_scan.clicked.connect(self.on_scan)
         toolbar.addWidget(self.btn_scan)
-        command_lay.addLayout(toolbar)
-        center.addWidget(command)
+        self.btn_ai_assist = QPushButton("整理建议")
+        self.btn_ai_assist.setObjectName("aiAssist")
+        self.btn_ai_assist.setFixedHeight(34)
+        self.btn_ai_assist.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ai_assist.setAccessibleName("整理建议")
+        self.btn_ai_assist.setToolTip(
+            "根目录整理建议。看整个整理空间的目录，一起调整各文件夹怎么收。\n"
+            "只改正在分类的那一个文件夹时，用旁边的「AI 管家」。\n"
+            "真正移动文件仍要在预览里确认。")
+        self.btn_ai_assist.clicked.connect(self.on_agent)
+        self.btn_ai_assist.hide()
+        toolbar.addWidget(self.btn_ai_assist)
+        self.btn_folder_ai = QPushButton("AI 管家")
+        self.btn_folder_ai.setObjectName("aiAssist")
+        self.btn_folder_ai.setFixedHeight(34)
+        self.btn_folder_ai.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_folder_ai.setAccessibleName("调整正在分类的文件夹")
+        self.btn_folder_ai.setToolTip(
+            "只调整正在分类的这个文件夹。\n"
+            "对话从右侧滑出，左边的分类预览留在原地，方便对照。\n"
+            "不改其他文件夹。真正移动仍要在预览里确认。")
+        self.btn_folder_ai.setEnabled(False)
+        self.btn_folder_ai.clicked.connect(self.on_folder_agent)
+        self.btn_folder_ai.hide()
+        toolbar.addWidget(self.btn_folder_ai)
+        self.btn_functions = QPushButton("功能")
+        self.btn_functions.setObjectName("functionMenu")
+        self.btn_functions.setFixedHeight(34)
+        self.btn_functions.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_functions.setAccessibleName("功能菜单")
+        self.btn_functions.setToolTip(
+            "空间、分类、核对、恢复、资料和 AI。按分区查找，不会直接移动文件。")
+        self.btn_functions.clicked.connect(self._toggle_function_panel)
+        toolbar.addWidget(self.btn_functions)
+        center.addWidget(self.path_tools)
 
         self.operation_feedback = OperationFeedback(center_host)
         center.addWidget(self.operation_feedback)
@@ -3290,32 +3281,18 @@ class MainWindow(QMainWindow):
         self.classifying_name.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         classifying_lay.addWidget(self.classifying_name, stretch=1)
-        self.btn_folder_ai = QPushButton("AI 管家")
-        self.btn_folder_ai.setObjectName("aiAssist")
-        self.btn_folder_ai.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_folder_ai.setAccessibleName("调整正在分类的文件夹")
-        self.btn_folder_ai.setToolTip(
-            "只调整正在分类的这个文件夹。\n"
-            "对话从右侧滑出，左边的分类预览留在原地，方便对照。\n"
-            "不改其他文件夹。真正移动仍要在预览里确认。")
-        self.btn_folder_ai.setEnabled(False)
-        self.btn_folder_ai.clicked.connect(self.on_folder_agent)
-        classifying_lay.addWidget(self.btn_folder_ai)
+        self.classifying_bar.hide()
         center.addWidget(self.classifying_bar)
 
         self.home_empty = QWidget()
         empty_lay = QVBoxLayout(self.home_empty)
-        empty_lay.setContentsMargins(4, 28, 4, 8)
-        empty_lay.setSpacing(8)
-        self.home_empty_title = QLabel("先选择要整理的文件夹")
+        empty_lay.setContentsMargins(4, 0, 4, 0)
+        empty_lay.addStretch(1)
+        self.home_empty_title = QLabel("选择文件夹后，可生成整理预览。")
+        self.home_empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.home_empty_title.setStyleSheet(
-            f"color:{INK};font-size:28px;font-weight:700;")
+            f"color:{MUTE};font-size:15px;font-weight:400;")
         empty_lay.addWidget(self.home_empty_title)
-        self.home_empty_body = QLabel(
-            "选好之后点「重新扫描」。这里只出现预览，核对勾选后再点「开始整理」，文件才会移动。")
-        self.home_empty_body.setWordWrap(True)
-        self.home_empty_body.setStyleSheet(f"color:{MUTE};font-size:16px;")
-        empty_lay.addWidget(self.home_empty_body)
         empty_lay.addStretch(1)
         center.addWidget(self.home_empty)
 
@@ -3358,14 +3335,20 @@ class MainWindow(QMainWindow):
         self.table.verticalScrollBar().valueChanged.connect(self._on_plan_scrolled)
         center.addWidget(self.table, stretch=1)
 
-        footer = QHBoxLayout()
+        self.action_bar = QWidget()
+        self.action_bar.setFixedHeight(36)
+        self.action_bar.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        footer = QHBoxLayout(self.action_bar)
+        footer.setContentsMargins(0, 0, 0, 0)
         footer.setSpacing(8)
         self.plan_counts_label = QLabel("")
         self.plan_counts_label.setStyleSheet("color:#475569;")
         footer.addWidget(self.plan_counts_label, 1)
-        # 阶段 1：影响范围（会移动哪些、跳过哪些）
+        # 阶段 1：影响范围仍计算，确认框负责讲清楚；底栏只留已选数量。
         self.impact_label = QLabel("")
         self.impact_label.setStyleSheet("color:#475569;")
+        self.impact_label.hide()
         footer.addWidget(self.impact_label)
         self.btn_cancel = QPushButton("停止本次整理")
         self.btn_cancel.setProperty("role", "danger")
@@ -3374,14 +3357,21 @@ class MainWindow(QMainWindow):
         self.btn_cancel.hide()
         self.btn_cancel.clicked.connect(self.on_cancel_execute)
         footer.addWidget(self.btn_cancel)
-        self.btn_execute = QPushButton("开始整理")
+        self.btn_execute = QPushButton("整理所选…")
         self.btn_execute.setObjectName("executeAction")
-        self.btn_execute.setProperty("role", "primary")
+        self.btn_execute.setFixedHeight(34)
+        self.btn_execute.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_execute.setToolTip("按预览里勾选的项目移动文件。移动前会再确认一次")
         self.btn_execute.setEnabled(False)
         self.btn_execute.clicked.connect(self.on_execute)
         footer.addWidget(self.btn_execute)
-        center.addLayout(footer)
+        self.action_bar.hide()
+        center.addWidget(self.action_bar)
+        # 未出预览时，多余高度留在路径栏下面，避免整行被垂直居中。
+        self.home_spacer = QWidget()
+        self.home_spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        center.addWidget(self.home_spacer, stretch=1)
         center_host.setMinimumWidth(420)
         splitter.addWidget(center_host)
 
@@ -3528,7 +3518,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(splitter, stretch=1)
 
         self.setStatusBar(QStatusBar())
-        self.statusBar().showMessage("文件要等你确认后才会移动。")
+        self.statusBar().clearMessage()
         self._refresh_folder_list()
         self._update_inspector()
         self._refresh_ai_presence()
@@ -4312,14 +4302,14 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "scope_label"):
             return
         root = self.path_edit.text().strip()
-        if not root:
+        # 整个空间是默认范围，不必在主页再写一遍。只有收成清单时才占一行。
+        if not root or getattr(self, "_plan_scope", "space") != "intake":
             self.scope_label.hide()
             return
         if self._full_scan_result is None and self.scan_result is None:
-            kind = "待整理清单" if self._plan_scope == "intake" else "整个整理空间"
-            text = f"本次范围：{kind}（尚未扫描）"
+            text = "本次范围：待整理清单（尚未扫描）"
         else:
-            text = "本次范围：" + (self._plan_scope_note or "整个整理空间")
+            text = "本次范围：" + (self._plan_scope_note or "待整理清单")
         self.scope_label.setText(text)
         self.scope_label.show()
 
@@ -7056,7 +7046,8 @@ class MainWindow(QMainWindow):
         hidden_selected = sum(
             1 for i, f in enumerate(flags)
             if not f and i < plan.total and plan.items[i].selected)
-        self.plan_counts_label.setText(
+        self.plan_counts_label.setText(f"已选 {plan.selected_count} 项")
+        self.plan_counts_label.setToolTip(
             f"计划 {plan.total}｜可见 {visible}｜已勾选 {plan.selected_count}"
             f"｜隐藏但仍勾选 {hidden_selected}")
         pending_amb = sum(1 for i in plan.items if getattr(i, "ambiguity", None))
@@ -7067,6 +7058,7 @@ class MainWindow(QMainWindow):
                 f"将移动 {move_count}｜跳过 {plan.total - move_count}"
                 + (f"｜待确认歧义 {pending_amb}" if pending_amb else "")
                 + (f"｜已跳过 {skipped}" if skipped else ""))
+            self.impact_label.hide()
         self._sync_header_select_all()
 
     def _set_visible_checked(self, value, invert: bool = False):
@@ -7501,7 +7493,7 @@ class MainWindow(QMainWindow):
             "plan" if plan is not None else "scan")
 
     def _set_button_role(self, btn, role: str):
-        """同一时刻只把下一步操作标成印章红主按钮。"""
+        """同一时刻只把下一步操作标成系统强调色。警示仍用 danger。"""
         if (btn.property("role") or "") == role:
             return
         btn.setProperty("role", role)
@@ -7571,40 +7563,48 @@ class MainWindow(QMainWindow):
                     f"color:{MUTE};background:{PAPER_DEEP};border-radius:2px;"
                     "padding:5px 12px;font-weight:500;")
 
+    def _scan_button_caption(self) -> str:
+        """第一次扫描叫生成预览；已经有过预览后再叫重新扫描。"""
+        if self.current_plan is not None or self.scan_result is not None:
+            return "重新扫描"
+        return "生成预览"
+
     def _sync_home_focus(self):
-        """主页只强调当前这一步。没有预览时不铺筛选和分类条。"""
+        """空态、预览表和底部操作区互斥。没有预览时不铺筛选和分类条。"""
         if not hasattr(self, "home_empty"):
             return
         has_folder = bool(self.path_edit.text().strip())
         has_plan = self.current_plan is not None and self._plan_valid
         busy = bool(self._working or self._plan_working)
-        show_empty = not has_plan and not busy
+        show_empty = not has_folder and not has_plan and not busy
+        show_table = has_plan
         self.home_empty.setVisible(show_empty)
-        if show_empty:
-            if not has_folder:
-                self.home_empty_title.setText("先选择要整理的文件夹")
-                self.home_empty_body.setText(
-                    "选好之后点「重新扫描」。这里只出现预览，"
-                    "核对勾选后再点「开始整理」，文件才会移动。")
-            else:
-                raw = self.path_edit.text().strip().rstrip("\\/")
-                name = os.path.basename(raw) or raw
-                self.home_empty_title.setText(f"扫描「{name}」")
-                self.home_empty_body.setText(
-                    "扫描只生成预览，不会移动文件。"
-                    "预览出来后核对勾选，再点右下角「开始整理」。")
+        if hasattr(self, "btn_scan"):
+            self.btn_scan.setText(self._scan_button_caption())
+        if hasattr(self, "btn_ai_assist"):
+            self.btn_ai_assist.setVisible(has_folder)
+        if hasattr(self, "btn_folder_ai"):
+            self.btn_folder_ai.setVisible(has_folder)
         if hasattr(self, "filter_host"):
             self.filter_host.setVisible(has_plan)
         if hasattr(self, "classifying_bar"):
-            self.classifying_bar.setVisible(has_folder)
+            self.classifying_bar.hide()
         if hasattr(self, "config_label"):
-            self.config_label.setVisible(has_folder)
+            self.config_label.setVisible(bool(getattr(self, "_config_error", "")))
+        if hasattr(self, "action_bar"):
+            self.action_bar.setVisible(has_plan or busy)
+        hold_open = not show_empty and not show_table
+        spacer = getattr(self, "home_spacer", None)
+        if spacer is not None:
+            spacer.setVisible(hold_open)
         layout = self.center_host.layout() if hasattr(self, "center_host") else None
         if layout is not None and hasattr(self, "table"):
             layout.setStretchFactor(self.home_empty, 1 if show_empty else 0)
-            layout.setStretchFactor(self.table, 0 if show_empty else 1)
-            self.table.setVisible(True)
-            self.table.setMaximumHeight(120 if show_empty else 16777215)
+            layout.setStretchFactor(self.table, 1 if show_table else 0)
+            if spacer is not None:
+                layout.setStretchFactor(spacer, 1 if hold_open else 0)
+            self.table.setVisible(show_table)
+            self.table.setMaximumHeight(16777215)
 
     def _mark_next_action(self):
         has_folder = bool(self.path_edit.text().strip())
@@ -7612,10 +7612,10 @@ class MainWindow(QMainWindow):
         execute_next = self.btn_execute.isEnabled()
         scan_next = (
             self.btn_scan.isEnabled() and has_folder and not execute_next)
-        self._set_button_role(self.btn_browse, "primary" if browse_next else "")
-        self._set_button_role(self.btn_scan, "primary" if scan_next else "")
+        self._set_button_role(self.btn_browse, "accent" if browse_next else "")
+        self._set_button_role(self.btn_scan, "accent" if scan_next else "")
         self._set_button_role(
-            self.btn_execute, "primary" if execute_next else "")
+            self.btn_execute, "accent" if execute_next else "")
         if execute_next:
             current = 3
         elif has_folder:
@@ -9116,15 +9116,19 @@ def _install_app_icon(app) -> None:
             return
 
 
-def main():
-    if len(sys.argv) > 1 and sys.argv[1] == "--product-acceptance":
-        import product_acceptance
-        raise SystemExit(product_acceptance.main(sys.argv))
-    _install_crash_logging()
-    app = QApplication(sys.argv)
-    _install_app_icon(app)
-    _install_qt_chinese(app)
+def _system_accent(app) -> tuple[str, str]:
+    """日常主操作的填充色。够深时用系统强调色，否则用卷宗蓝。"""
+    accent = app.palette().color(QPalette.ColorRole.Accent)
+    if (not accent.isValid() or accent.alpha() < 255
+            or accent.lightness() > 170 or accent.lightness() < 20):
+        accent = QColor("#245B8C")
+    return accent.name(), QColor(accent).darker(115).name()
+
+
+def _install_app_theme(app) -> None:
+    """浅色底和日常操作的系统强调色。确认框仍单独使用警示红。"""
     app.setStyle("Fusion")
+    accent, accent_hover = _system_accent(app)
     # 界面是浅色。系统深色主题会把勾选框和说明变成白字或黑块，这里固定浅色调色板。
     light = app.palette()
     light.setColor(QPalette.ColorRole.Window, QColor("#F8FAFC"))
@@ -9143,7 +9147,7 @@ def main():
     ui_font.setFamilies(["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"])
     app.setFont(ui_font)
     app.setStyleSheet("""
-        QMainWindow { background: #FAFAFA; }
+        QMainWindow { background: #F4F6F8; }
         QTableWidget {
             background: white;
             color: #212121;
@@ -9178,19 +9182,23 @@ def main():
         }
         QPushButton:hover { background: #ECEFF1; }
         QPushButton:disabled { color: #5F6B76; background: #EDF1F4; }
-        QPushButton#aiAssist {
-            background: #EFF6FF;
-            color: #1E3A8A;
-            border: 1px solid #1D4ED8;
-            font-weight: 650;
-            padding: 6px 14px;
+        QPushButton#aiAssist, QPushButton#functionMenu {
+            background: transparent;
+            color: #4A5560;
+            border: none;
+            font-weight: 500;
+            min-height: 34px;
+            max-height: 34px;
+            padding: 0px 10px;
+            font-size: 13px;
         }
-        QPushButton#aiAssist:hover { background: #DBEAFE; }
-        QPushButton#aiAssist:pressed { background: #BFDBFE; }
-        QPushButton#aiAssist:disabled {
-            color: #64748B;
-            background: #F8FAFC;
-            border: 1px solid #CBD5E1;
+        QPushButton#aiAssist:hover, QPushButton#functionMenu:hover {
+            background: #E6EAEF;
+        }
+        QPushButton#aiAssist:disabled, QPushButton#functionMenu:disabled {
+            color: #94A3B8;
+            background: transparent;
+            border: none;
         }
         QPushButton[role="primary"] {
             background: #C23B22;
@@ -9199,28 +9207,40 @@ def main():
             font-weight: 700;
         }
         QPushButton[role="primary"]:hover { background: #9E2E1A; }
-        QPushButton#commandAction {
-            min-height: 42px;
-            min-width: 112px;
-            padding: 8px 18px;
-            font-size: 15px;
+        QPushButton[role="accent"] {
+            background: __ACCENT__;
+            color: #FFFFFF;
+            border: none;
+            font-weight: 650;
         }
-        QPushButton#executeAction {
-            min-height: 44px;
-            min-width: 140px;
-            padding: 8px 22px;
-            font-size: 16px;
-            font-weight: 700;
+        QPushButton[role="accent"]:hover { background: __ACCENT_HOVER__; }
+        QPushButton[role="accent"]:disabled {
+            background: #DCE3E8;
+            color: #5F6B76;
         }
-        QPushButton#functionMenu {
-            background: #FFFFFF;
-            color: #245B8C;
-            border: 1px solid #245B8C;
-            font-weight: 700;
-            padding: 6px 16px;
+        QPushButton#commandAction[role="accent"],
+        QPushButton#executeAction[role="accent"] {
+            background: __ACCENT__;
+            color: #FFFFFF;
+            border: none;
+            font-weight: 650;
+        }
+        QPushButton#commandAction[role="accent"]:hover,
+        QPushButton#executeAction[role="accent"]:hover {
+            background: __ACCENT_HOVER__;
+        }
+        QPushButton#commandAction, QPushButton#executeAction {
             min-height: 34px;
+            max-height: 34px;
+            min-width: 112px;
+            padding: 0px 14px;
+            font-size: 13px;
         }
-        QPushButton#functionMenu:hover { background: #E8F0F6; }
+        QLineEdit#pathField {
+            min-height: 34px;
+            max-height: 34px;
+            padding: 0px 10px;
+        }
         QPushButton[role="nav"] {
             text-align: left;
             padding: 6px 10px;
@@ -9328,7 +9348,7 @@ def main():
         QLineEdit:focus, QComboBox:focus { border-color: #1E88E5; }
         QSplitter#mainSplit::handle { background: #E2E8F0; }
         QSplitter#mainSplit::handle:hover { background: #93C5FD; }
-        QStatusBar { background: #F5F5F5; color: #616161; }
+        QStatusBar { background: #F4F6F8; color: #5C6770; }
         QCheckBox, QLabel, QRadioButton { color: #0F172A; }
         QCheckBox { padding: 4px; spacing: 6px; }
         QCheckBox::indicator {
@@ -9349,7 +9369,19 @@ def main():
             color: #0F172A;
         }
     """.replace("__COMBO_ARROW__", _combo_arrow_url()).replace(
-        "__CHECK_MARK__", _checkbox_checked_url()))
+        "__CHECK_MARK__", _checkbox_checked_url()).replace(
+        "__ACCENT__", accent).replace("__ACCENT_HOVER__", accent_hover))
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--product-acceptance":
+        import product_acceptance
+        raise SystemExit(product_acceptance.main(sys.argv))
+    _install_crash_logging()
+    app = QApplication(sys.argv)
+    _install_app_icon(app)
+    _install_qt_chinese(app)
+    _install_app_theme(app)
 
     win = MainWindow()
     win.show()

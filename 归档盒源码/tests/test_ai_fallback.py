@@ -137,33 +137,39 @@ def main() -> None:
     assert hasattr(window, "btn_ai_header")
     assert hasattr(window, "ai_banner")
     assert "配置 AI" in window.btn_ai_header.text() or "管理 AI" in window.btn_ai_header.text()
-    assert window.btn_agent.text() == "总管家"
-    assert window.btn_ai_assist.text() == "总管家"
+    assert window.btn_agent.text() == "整理建议"
+    assert window.btn_ai_assist.text() == "整理建议"
     assert window.btn_ai_assist.objectName() == "aiAssist"
     assert "根目录" in window.btn_ai_assist.toolTip()
     assert window.btn_folder_ai.text() == "AI 管家"
-    assert window.btn_folder_ai.parent() is window.classifying_bar
+    assert window.btn_folder_ai.parent() is window.path_tools
     assert window.classifying_bar.parent() is window.table.parent()
     window.path_edit.setText("/tmp/课程资料")
+    window.btn_scan.setEnabled(True)
     window._update_button_states()
     assert window.classifying_name.text() == "课程资料"
     assert window.btn_folder_ai.isEnabled()
     window.resize(1200, 800)
     window.show()
     app.processEvents()
-    header_y = window.btn_ai_assist.mapTo(
+    assert window.btn_ai_assist.isVisible()
+    assert window.btn_folder_ai.isVisible()
+    assert not window.classifying_bar.isVisible()
+    path_y = window.path_edit.mapTo(
+        window, window.path_edit.rect().center()).y()
+    assist_y = window.btn_ai_assist.mapTo(
         window, window.btn_ai_assist.rect().center()).y()
-    bar_top = window.classifying_bar.mapTo(
-        window, window.classifying_bar.rect().topLeft()).y()
-    table_top = window.table.mapTo(
-        window, window.table.rect().topLeft()).y()
-    folder_x = window.btn_folder_ai.mapTo(
-        window, window.btn_folder_ai.rect().center()).x()
-    name_x = window.classifying_name.mapTo(
-        window, window.classifying_name.rect().center()).x()
-    assert header_y < bar_top
-    assert bar_top < table_top
-    assert folder_x > name_x
+    folder_y = window.btn_folder_ai.mapTo(
+        window, window.btn_folder_ai.rect().center()).y()
+    scan_right = window.btn_scan.mapTo(
+        window, window.btn_scan.rect().topRight()).x()
+    assist_x = window.btn_ai_assist.mapTo(
+        window, window.btn_ai_assist.rect().center()).x()
+    assert abs(path_y - assist_y) <= 2
+    assert abs(path_y - folder_y) <= 2
+    assert assist_x > scan_right
+    assert window.btn_scan.property("role") == "accent"
+    assert window.btn_ai_assist.property("role") != "accent"
     from ai_consult_dialog import AiConsultDialog
     old_scan = AiConsultDialog.start_scan_and_analyze
     AiConsultDialog.start_scan_and_analyze = lambda self: None

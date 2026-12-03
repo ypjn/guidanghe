@@ -386,16 +386,23 @@ class FlowPolishTests(unittest.TestCase):
         self.assertEqual(window.side_scroll.verticalScrollBar().value(), 0)
         window.close()
 
-    def test_home_shows_the_three_steps_and_parks_the_rest(self):
+    def test_home_shows_one_step_at_a_time(self):
         window = main.MainWindow()
         window.resize(1280, 800)
         window.show()
         self.app.processEvents()
         self.assertFalse(window.function_panel.isVisible())
         self.assertTrue(window.home_empty.isVisible())
-        self.assertIn("选文件夹", window.step_pick.text())
+        self.assertEqual(
+            window.home_empty_title.text(), "选择文件夹后，可生成整理预览。")
+        self.assertFalse(window.table.isVisible())
+        self.assertFalse(window.action_bar.isVisible())
         self.assertFalse(window.filter_host.isVisible())
         self.assertFalse(window.classifying_bar.isVisible())
+        self.assertFalse(window.btn_ai_assist.isVisible())
+        self.assertEqual(window.btn_scan.text(), "生成预览")
+        self.assertEqual(window.btn_browse.property("role"), "accent")
+        self.assertNotEqual(window.btn_scan.property("role"), "accent")
         self.assertEqual(window.side_scroll.maximumWidth(), 0)
         self.assertIs(window.btn_browse.window(), window)
         self.assertIs(window.btn_execute.window(), window)
@@ -412,12 +419,44 @@ class FlowPolishTests(unittest.TestCase):
         ]
         for name in ("空间", "分类", "核对", "恢复", "资料", "AI"):
             self.assertIn(name, titles)
-        window.path_edit.setText("/tmp/课程资料")
+        root = tempfile.mkdtemp(prefix="archivebox_home_")
+        window.path_edit.setText(root)
+        window.btn_scan.setEnabled(True)
+        self.assertTrue(window._reset_for_new_dir(root))
+        self.app.processEvents()
+        self.assertFalse(window.home_empty.isVisible())
+        self.assertFalse(window.table.isVisible())
+        self.assertFalse(window.action_bar.isVisible())
+        self.assertFalse(window.classifying_bar.isVisible())
+        self.assertFalse(window.filter_host.isVisible())
+        self.assertTrue(window.btn_ai_assist.isVisible())
+        self.assertEqual(window.btn_scan.text(), "生成预览")
+        self.assertEqual(window.btn_scan.property("role"), "accent")
+        self.assertNotEqual(window.btn_browse.property("role"), "accent")
+        plan = OrganizePlan(
+            root=root, mode=MODE_BY_TYPE, rules=[],
+            items=[
+                _item(root, "笔记.txt", os.path.join("_已整理", "文档")),
+                _item(root, "作业.txt", os.path.join("_已整理", "文档")),
+            ],
+        )
+        window.current_plan = plan
+        window._plan_valid = True
+        window._populate_table(plan, reset_filters=True)
+        window._update_plan_counts()
         window._update_button_states()
         self.app.processEvents()
-        self.assertEqual(window.home_empty_title.text(), "扫描「课程资料」")
-        self.assertTrue(window.classifying_bar.isVisible())
-        self.assertFalse(window.filter_host.isVisible())
+        self.assertFalse(window.home_empty.isVisible())
+        self.assertTrue(window.table.isVisible())
+        self.assertTrue(window.action_bar.isVisible())
+        self.assertGreater(window.table.height(), 200)
+        self.assertEqual(window.plan_counts_label.text(), "已选 2 项")
+        self.assertEqual(window.btn_execute.text(), "整理所选…")
+        self.assertTrue(window.btn_execute.isEnabled())
+        self.assertEqual(window.btn_execute.property("role"), "accent")
+        self.assertEqual(window.btn_scan.text(), "重新扫描")
+        self.assertNotEqual(window.btn_scan.property("role"), "accent")
+        self.assertIn("隐藏但仍勾选", window.plan_counts_label.toolTip())
         window.close()
 
     def test_preview_only_builds_the_visible_rows(self):

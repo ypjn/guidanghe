@@ -360,7 +360,8 @@ def test_preview_filter_and_selection():
     after_deselect = {item.file.rel_path
                       for item in window.current_plan.items if item.selected}
     expected = selected_before - visible_rels
-    counts_ok = f"可见 {len(visible)}" in window.plan_counts_label.text()
+    counts_ok = (
+        window.plan_counts_label.text() == f"已选 {len(after_deselect)} 项")
     counts_text = window.plan_counts_label.text()
     window.close()
 
