@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -37,7 +38,7 @@ from scanner import scan_directory
 from main import MainWindow
 
 RESULTS = []
-BASE = "/tmp/_v17_daily_entry"
+BASE = os.path.join(tempfile.gettempdir(), "_v17_daily_entry")
 
 
 def rec(tid, title, ok, evidence=""):
@@ -190,8 +191,9 @@ def main():
         lst.add(os.path.join(root, "a"), root)
         lst.add(os.path.join(root, "protected"), root)
         res = lst.resolve(root, raw)
+        included = {p.replace("\\", "/") for p in res.included}
         expected = {"a/keep1.txt", "a/keep2.txt"}
-        ok = (res.included == expected and "b/other.txt" not in res.included
+        ok = (included == expected and "b/other.txt" not in included
               and res.protected >= 1)
         rec("E05", "只纳入清单范围的文件，保护目录被排除", ok,
             f"纳入={sorted(res.included)} 受保护项={res.protected}\n"
@@ -214,7 +216,7 @@ def main():
         w._scan_generation = 1
         w._plan_scope = "intake"
         eff = w._effective_scan_result(raw)
-        scope_ok = ({f.rel_path for f in eff.files}
+        scope_ok = ({f.rel_path.replace("\\", "/") for f in eff.files}
                     == {"a/x.txt", "a/sub/y.txt"})
         scope_note = w._plan_scope_note
         w.current_plan = None

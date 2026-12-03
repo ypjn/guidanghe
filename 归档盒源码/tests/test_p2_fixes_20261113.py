@@ -528,12 +528,12 @@ def t21_version_and_guide():
     import app_metadata
     title = main_mod.APP_TITLE
     payload = CT.export_scheme_payload(default_config(), "x")
+    # 版本以 app_metadata 为唯一来源，不再写死旧版本号
     ok_ = (title == app_metadata.APP_TITLE
-           and title == "归档盒 V1.8"
+           and title == f"归档盒 {app_metadata.APP_VERSION_LABEL}"
            and payload["app"]["name"] == "归档盒"
-           and payload["app"]["version"] == app_metadata.APP_VERSION
-           and payload["app"]["version"] == "1.8.0")
-    ok("P2-21", "版本号在窗口标题和方案导出中一致（V1.8）", ok_,
+           and payload["app"]["version"] == app_metadata.APP_VERSION)
+    ok("P2-21", "版本号在窗口标题和方案导出中与 app_metadata 一致", ok_,
        f"标题={title} 导出版本={payload['app']['version']}")
 
 

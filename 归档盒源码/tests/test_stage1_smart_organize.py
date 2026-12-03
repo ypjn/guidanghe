@@ -92,8 +92,9 @@ def build(root: str, config=None):
 
 
 def item_by(plan, rel):
+    # Windows 的 rel_path 用 \ 分隔；比较统一用 /
     for item in plan.items:
-        if item.file.rel_path == rel:
+        if item.file.rel_path.replace(os.sep, "/") == rel:
             return item
     raise AssertionError(f"plan 中找不到 {rel}: {[i.file.rel_path for i in plan.items]}")
 
@@ -127,10 +128,12 @@ def check_content_extraction():
 
     scan = scan_root(root)
     extraction = extract_contents(scan.files)
-    long_text_got = extraction.texts.get("下载/长.md", "")
+    texts = {k.replace(os.sep, "/"): v for k, v in extraction.texts.items()}
+    errors = {k.replace(os.sep, "/"): v for k, v in extraction.errors.items()}
+    long_text_got = texts.get("下载/长.md", "")
     assert long_text_got, "长文本没有读到"
     assert len(long_text_got) < 2000, len(long_text_got)
-    assert "4096" in extraction.errors.get("下载/长.md", ""), extraction.errors
+    assert "4096" in errors.get("下载/长.md", ""), extraction.errors
 
     pdf_error = extraction.errors.get("下载/pdf.pdf", "")
     assert "未支持" in pdf_error and "PDF" in pdf_error, pdf_error

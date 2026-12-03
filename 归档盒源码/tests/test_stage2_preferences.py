@@ -194,13 +194,18 @@ def plan_for(root: str, config=None):
                          config=config or default_config())
 
 
+def _rel_of(item) -> str:
+    # Windows 的 rel_path 用 \ 分隔；比较统一用 /
+    return item.file.rel_path.replace(os.sep, "/")
+
+
 def item_of(plan, rel: str):
-    return next(i for i in plan.items if i.file.rel_path == rel)
+    return next(i for i in plan.items if _rel_of(i) == rel)
 
 
 def row_of(win: MainWindow, rel: str) -> int:
     for idx, item in enumerate(win.current_plan.items):
-        if item.file.rel_path == rel:
+        if _rel_of(item) == rel:
             return idx
     return -1
 
@@ -740,7 +745,8 @@ def test_same_level_conflict_ambiguity():
 
     target_idx = next(i for i, c in enumerate(candidates)
                       if c.get("preference_id") == "lt-b")
-    win.apply_ambiguity_choice("下载/归档盒/冲突.md", target_idx)
+    # 界面传入的是原生相对路径（与 item.file.rel_path 一致）
+    win.apply_ambiguity_choice(item.file.rel_path, target_idx)
     process()
     item2 = item_of(win.current_plan, "下载/归档盒/冲突.md")
     rows_after = len(P.list_space_preferences(root))
@@ -777,7 +783,7 @@ def test_history_compatibility_and_execution():
     assert os.path.exists(src_b), "未勾选文件被移动"
     batch = storage.get_undoable_batch()
     action_a = next(a for a in batch.actions
-                    if a.source_rel == "下载/归档盒/历史A.md")
+                    if a.source_rel.replace(os.sep, "/") == "下载/归档盒/历史A.md")
     ok_history_before = (
         action_a.rule_key == "long_term:lt-history"
         and action_a.classification_source == "长期规则")
@@ -1782,7 +1788,7 @@ def test_single_preference_keeps_body_candidates():
                                      f"{c.get('evidence') or ''}"), None)
     select_ok = False
     if math_idx is not None:
-        win.apply_ambiguity_choice("下载/混合.md", math_idx)
+        win.apply_ambiguity_choice(item.file.rel_path, math_idx)
         process()
         chosen = item_of(win.current_plan, "下载/混合.md")
         select_ok = (chosen.selected is True

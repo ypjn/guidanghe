@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -65,11 +66,32 @@ def fresh(tag):
 
 
 def write(root, rel, text):
-    path = os.path.join(root, rel)
+    path = os.path.normpath(os.path.join(root, rel))
     os.makedirs(os.path.dirname(path) or root, exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return path
+
+
+def make_dir_link(link, target):
+    """目录链接：POSIX 用符号链接；Windows 无符号链接权限时改用联接点（mklink /J）。"""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        subprocess.run(["cmd", "/c", "mklink", "/J", link, target],
+                       check=True, capture_output=True)
+
+
+def remove_dir_link(link):
+    """删除目录链接本身，不删除链接指向的目录内容。"""
+    if os.path.islink(link) or (
+            hasattr(os.path, "isjunction") and os.path.isjunction(link)):
+        try:
+            os.unlink(link)
+        except OSError:
+            os.rmdir(link)
 
 
 def sha256(path):
@@ -307,27 +329,37 @@ def test_ooxml_parsing_and_bad_files():
     finally:
         os.chmod(denied, 0o644)
 
+    # Windows 上相对路径分隔符是 \，统一成 / 再比较
+    texts = {k.replace("\\", "/"): v for k, v in extraction.texts.items()}
+    kinds = {k.replace("\\", "/"): v for k, v in extraction.kinds.items()}
+    errors = {k.replace("\\", "/"): v for k, v in extraction.errors.items()}
     known = {
-        "下载/课程笔记.docx": extraction.texts.get("下载/课程笔记.docx", ""),
-        "下载/答辩.pptx": extraction.texts.get("下载/答辩.pptx", ""),
-        "下载/成绩.xlsx": extraction.texts.get("下载/成绩.xlsx", ""),
+        "下载/课程笔记.docx": texts.get("下载/课程笔记.docx", ""),
+        "下载/答辩.pptx": texts.get("下载/答辩.pptx", ""),
+        "下载/成绩.xlsx": texts.get("下载/成绩.xlsx", ""),
     }
+    # POSIX 用 chmod 000 模拟无权限；Windows 的 chmod 不能阻止读取，此子项不计入。
+    denied_ok = (os.name == "nt"
+                 or "无法读取正文" in errors.get("下载/无权限.txt", ""))
     ok = (
         "高等数学" in known["下载/课程笔记.docx"]
         and "答辩" in known["下载/答辩.pptx"]
         and "数据结构" in known["下载/成绩.xlsx"]
-        and extraction.kinds.get("下载/课程笔记.docx") == "正文"
-        and "损坏" in extraction.errors.get("下载/坏文件.docx", "")
-        and "PDF" in extraction.errors.get("下载/资料.pdf", "")
-        and "无法读取正文" in extraction.errors.get("下载/无权限.txt", "")
-        and extraction.texts.get("下载/普通.txt") == "普通正文内容"
+        and kinds.get("下载/课程笔记.docx") == "正文"
+        and "损坏" in errors.get("下载/坏文件.docx", "")
+        and "PDF" in errors.get("下载/资料.pdf", "")
+        and denied_ok
+        and texts.get("下载/普通.txt") == "普通正文内容"
     )
-    rec("S404", "docx/pptx/xlsx 正文可读；损坏、无权限、未支持各有原因且不挡其他文件",
+    title = "docx/pptx/xlsx 正文可读；损坏、无权限、未支持各有原因且不挡其他文件"
+    if os.name == "nt":
+        title += "（Windows 不能用 chmod 模拟无权限，该子项未测）"
+    rec("S404", title,
         ok,
         f"正文={known}\n"
-        f"kinds={extraction.kinds}\n"
-        f"errors={extraction.errors}\n"
-        f"普通文本={extraction.texts.get('下载/普通.txt')!r}")
+        f"kinds={kinds}\n"
+        f"errors={errors}\n"
+        f"普通文本={texts.get('下载/普通.txt')!r}")
 
 
 def test_preview_filter_and_selection():
@@ -395,7 +427,7 @@ def test_cache_save_boundary():
     def open_then_swap(root_arg):
         fd, org = original_open(root_arg)
         os.rename(organizer, organizer + ".original")
-        os.symlink(outside, organizer, target_is_directory=True)
+        make_dir_link(organizer, outside)
         return fd, org
 
     scan_cache._open_organizer = open_then_swap
@@ -407,8 +439,7 @@ def test_cache_save_boundary():
             failed = True
     finally:
         scan_cache._open_organizer = original_open
-        if os.path.islink(organizer):
-            os.unlink(organizer)
+        remove_dir_link(organizer)
         if os.path.isdir(organizer + ".original"):
             os.rename(organizer + ".original", organizer)
 
@@ -429,21 +460,34 @@ def test_cache_save_boundary():
     link_before = sha256(link_victim)
     cache_file = os.path.join(organizer, scan_cache.CACHE_FILENAME)
     os.unlink(cache_file)
-    os.symlink(link_victim, cache_file)
-    symlink_failed = False
+    file_link_supported = True
     try:
-        scan_cache.save(root, {})
+        os.symlink(link_victim, cache_file)
     except OSError:
-        symlink_failed = True
-    link_intact = sha256(link_victim) == link_before
-    os.unlink(cache_file)
+        if os.name != "nt":
+            raise
+        # Windows 普通用户没有文件符号链接权限：这一子项未测，不计入通过。
+        file_link_supported = False
+    symlink_failed = False
+    link_intact = True
+    if file_link_supported:
+        try:
+            scan_cache.save(root, {})
+        except OSError:
+            symlink_failed = True
+        link_intact = sha256(link_victim) == link_before
+        os.unlink(cache_file)
     scan_cache.save(root, {})
 
-    rec("S407", "缓存替换前复核实际目录；空间外文件不覆盖，正常目录仍可读写",
-        failed and outside_intact and normal_ok and symlink_failed and link_intact,
+    file_link_ok = symlink_failed if file_link_supported else True
+    file_link_note = ("" if file_link_supported
+                      else "（Windows 无文件符号链接权限，该子项未测）")
+    rec("S407", "缓存替换前复核实际目录；空间外文件不覆盖，正常目录仍可读写"
+        + file_link_note,
+        failed and outside_intact and normal_ok and file_link_ok and link_intact,
         f"save 失败={failed} 空间外 SHA 不变={outside_intact}\n"
         f"正常读写={normal_ok} 缓存文件符号链接被拒={symlink_failed} "
-        f"链接目标不变={link_intact}\n"
+        f"（子项支持={file_link_supported}） 链接目标不变={link_intact}\n"
         f"victim before={before} after={after}")
 
 
@@ -544,6 +588,8 @@ def test_open_space_history_undo_ready():
     undo_enabled = window.btn_undo.isEnabled()
 
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+    # on_undo 使用自定义 QMessageBox.exec()，测试里没有人点击，需要自动点「撤销」
+    click_modal_button("撤销")
     window.on_undo()
     ok = wait_until(lambda: (not window._working)
                     and not os.path.exists(target)
@@ -572,13 +618,32 @@ def test_reveal_stays_inside_space():
     with open(outside, "w", encoding="utf-8") as handle:
         handle.write("空间外\n")
     link = os.path.join(root, "下载", "链接.txt")
-    os.symlink(outside, link)
+    file_link_supported = True
+    try:
+        os.symlink(outside, link)
+    except OSError:
+        if os.name != "nt":
+            raise
+        file_link_supported = False
     normal = main_mod.history_reveal_target(root, "下载/正常.txt", "")
     absolute = main_mod.history_reveal_target(root, outside, "")
     parent = main_mod.history_reveal_target(root, "../reveal_outside.txt", "")
-    symlink = main_mod.history_reveal_target(root, "下载/链接.txt", "")
+    if file_link_supported:
+        symlink = main_mod.history_reveal_target(root, "下载/链接.txt", "")
+    else:
+        # Windows 无文件符号链接权限：用目录联接点覆盖同一越界场景
+        outside_dir = os.path.join(BASE, "reveal_outside_dir")
+        os.makedirs(outside_dir, exist_ok=True)
+        with open(os.path.join(outside_dir, "reveal_outside.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("空间外\n")
+        make_dir_link(os.path.join(root, "下载", "链接目录"), outside_dir)
+        symlink = main_mod.history_reveal_target(
+            root, "下载/链接目录/reveal_outside.txt", "")
     outside_bytes = open(outside, encoding="utf-8").read()
-    rec("S410", "历史定位只返回空间内解析结果；绝对路径/../符号链接越界返回空",
+    rec("S410", "历史定位只返回空间内解析结果；绝对路径/../符号链接越界返回空"
+        + ("" if file_link_supported
+           else "（Windows 无文件符号链接权限，改用目录联接点验证）"),
         normal == os.path.join(root, "下载", "正常.txt")
         and absolute == "" and parent == "" and symlink == ""
         and outside_bytes == "空间外\n",
@@ -681,6 +746,7 @@ def test_history_selection_accessibility():
     if dlg is not None:
         dlg.accept()
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+    click_modal_button("撤销")
     window.on_undo()
     undone = wait_until(lambda: (not window._working)
                         and not os.path.exists(target)
@@ -1043,6 +1109,22 @@ def wait_until(predicate, timeout=30.0):
             pass
         time.sleep(0.01)
     return False
+
+
+def click_modal_button(text, delay_ms=300):
+    """模态对话框弹出后，自动点击同名按钮（用于没有 monkeypatch 的自定义对话框）。"""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+
+    def _click():
+        widget = QApplication.activeModalWidget()
+        if widget is None:
+            return
+        for button in widget.findChildren(QPushButton):
+            if button.text() == text:
+                button.click()
+                return
+    QTimer.singleShot(delay_ms, _click)
 
 
 def process(seconds=0.05):
