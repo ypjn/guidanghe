@@ -254,7 +254,8 @@ if (Test-Path -LiteralPath $ZipPath) {
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 Compress-Archive -Path $OutDir -DestinationPath $ZipPath
 $hash = (Get-FileHash -Algorithm SHA256 $ZipPath).Hash.ToLower()
-Add-Content -Encoding ASCII -Path (Join-Path $Dist "SHA256SUMS-windows.txt") -Value "$hash  $ZipName"
+# 中文文件名必须按 UTF-8 写入；ASCII 会把文件名变成 ???（无 BOM，追加到已有清单）
+[IO.File]::AppendAllText((Join-Path $Dist "SHA256SUMS-windows.txt"), "$hash  $ZipName`r`n", (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host "OUT=$OutDir"
 Write-Host "ZIP=$ZipPath"
