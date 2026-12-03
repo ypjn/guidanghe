@@ -55,7 +55,8 @@ from PySide6.QtWidgets import (
 )
 
 from safe_root import unsafe_root_message, unsafe_root_reason
-from scanner import scan_directory, scan_paths, ScanResult
+from scanner import (scan_directory, scan_paths, ScanResult,
+                     scope_fingerprint, rescan_fingerprint)
 from planner import (
     generate_plan, OrganizePlan, CourseRule, MODE_BY_TYPE,
     MODE_BY_COURSE_THEN_TYPE, MODE_BY_DIRECTION_SEMESTER,
@@ -586,21 +587,32 @@ class PlanWorker(QThread):
             self.finished_seq.emit(self.seq)
 
 
+SCOPE_CHANGED_MESSAGE = (
+    "整理空间里的文件已经变化（新增、删除或改动了文件），旧预览已失效，"
+    "没有移动任何文件。请重新扫描并生成预览后再整理。")
+
+
 class ExecuteWorker(QThread):
     """后台执行线程（实际移动文件）。支持在当前文件操作完成后取消。
 
     注意：SQLite 连接默认只能在创建它的线程中使用。后台线程必须使用
     自己新建的 Storage 连接，不能复用主线程的 self._storage，否则会抛出
     “SQLite objects created in a thread can only be used in that same thread”。
+
+    scope_check：开始移动前调用，返回 False 表示整理范围已变化，本线程
+    不移动任何文件，而是发出 scope_changed 让界面作废旧预览。
     """
     progress = Signal(int, int, str)     # current, total, current_filename
     finished_ok = Signal(object)   # ExecuteResult
     failed = Signal(str)
+    scope_changed = Signal(str)
 
-    def __init__(self, plan: OrganizePlan, root: str, parent=None):
+    def __init__(self, plan: OrganizePlan, root: str, parent=None,
+                 scope_check=None):
         super().__init__(parent)
         self.plan = plan
         self.root = root
+        self.scope_check = scope_check
         self.cancel_event = threading.Event()
 
     def request_cancel(self):
@@ -609,6 +621,9 @@ class ExecuteWorker(QThread):
     def run(self):
         storage = None
         try:
+            if self.scope_check is not None and not self.scope_check():
+                self.scope_changed.emit(SCOPE_CHANGED_MESSAGE)
+                return
             storage = Storage(self.root)
             result = execute_plan(
                 self.plan, storage,
@@ -4115,6 +4130,8 @@ class MainWindow(QMainWindow):
         # V1.1: 默认保护归档盒源码目录 + 用户手动保护目录
         protect = [(DEFAULT_PROTECT_APP_SRC, "default", "默认保护（归档盒源码）")]
         protect.extend(manual_scan_specs(root, self.manual_protect))
+        # F1：记下本次扫描参数，扫描完成后用于执行前的范围核对
+        self._pending_scope_args = (root, only_paths, list(protect))
 
         try:
             self._scan_worker = ScanWorker(
@@ -4180,6 +4197,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("扫描已取消（结果不完整，未生成计划）。")
             return
         self._full_scan_result = result
+        # F1：记录完整扫描的范围指纹和扫描参数；执行前重扫比对
+        self._scope_fingerprint = scope_fingerprint(result)
+        self._scope_args = getattr(self, "_pending_scope_args", None)
         self._scan_generation += 1
         quiet_drop = self._quiet_drop_scan
         self._quiet_drop_scan = False
@@ -8056,10 +8076,13 @@ class MainWindow(QMainWindow):
         self._set_working(True, f"整理中（{len(selected_items)} 项）……")
 
         try:
-            self._exec_worker = ExecuteWorker(plan, plan.root, parent=self)
+            self._exec_worker = ExecuteWorker(
+                plan, plan.root, parent=self,
+                scope_check=self._build_scope_check(plan))
             self._exec_worker.progress.connect(self._on_execute_progress)
             self._exec_worker.finished_ok.connect(self._on_execute_done)
             self._exec_worker.failed.connect(self._on_execute_failed)
+            self._exec_worker.scope_changed.connect(self._on_scope_changed)
             self._exec_worker.finished.connect(lambda: self._finish_task("execute"))
             self.btn_cancel.setEnabled(True)
             self.btn_cancel.show()
@@ -8188,6 +8211,34 @@ class MainWindow(QMainWindow):
     def _undo_from_success(self, box):
         box.close()
         self.on_undo()
+
+    def _build_scope_check(self, plan):
+        """返回执行前核对函数：用扫描时的同一组参数重扫，比对范围指纹。
+
+        无法确定扫描参数或计划根目录与扫描根目录不一致时，一律拒绝执行。
+        """
+        expected = getattr(self, "_scope_fingerprint", None)
+        args = getattr(self, "_scope_args", None)
+        if not expected or not args:
+            return None
+        scan_root, only_paths, protect = args
+        if (os.path.normcase(os.path.abspath(scan_root))
+                != os.path.normcase(os.path.abspath(plan.root))):
+            return lambda: False
+
+        def check() -> bool:
+            current = rescan_fingerprint(
+                scan_root, only_paths=only_paths, protect_dirs=protect)
+            return current == expected
+        return check
+
+    def _on_scope_changed(self, message: str):
+        """执行前发现范围变化：作废旧预览，不移动任何文件。"""
+        self._discard_plan(message)
+        self.statusBar().showMessage("整理已取消：范围已变化，旧预览已作废")
+        if self._close_pending or self._closing:
+            return
+        QMessageBox.warning(self, "归档盒", message)
 
     def _on_execute_failed(self, err: str):
         self._discard_plan("整理失败，本次预览已失效；请排查后重新扫描生成预览")
