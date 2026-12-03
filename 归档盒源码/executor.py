@@ -1431,6 +1431,8 @@ class _PackageCopy:
     src_dev: int
     dest_ino: int
     dest_dev: int
+    size: int
+    digest: bytes
 
 
 def _copy_package_across_volumes(src_path: str, dst_path: str, root: str
@@ -1438,6 +1440,7 @@ def _copy_package_across_volumes(src_path: str, dst_path: str, root: str
     """同一块磁盘上无法改名时，按清单复制普通文件，再只删除这份清单。
 
     符号链接和特殊文件整包留下。复制没完成时只删本次创建的 inode，原文件夹不动。
+    删源前要重新核对源和目标的完整内容：原地改写不换 inode，只比设备号会把新修改删掉。
     原件没删干净时不记为已移动。这时不要再说文件夹仍在原处。
     """
     if os.path.lexists(dst_path):
@@ -1461,20 +1464,19 @@ def _copy_package_across_volumes(src_path: str, dst_path: str, root: str
             made_dirs.append(target_dir)
         for rel, src_file in files:
             dest_file = os.path.join(dst_path, rel)
-            src_ino, src_dev, dest_ino, dest_dev = _copy_regular_within(
+            src_ino, src_dev, dest_ino, dest_dev, size, digest = _copy_regular_within(
                 src_file, dest_file, root)
             copied.append(_PackageCopy(
-                rel, src_file, dest_file, src_ino, src_dev, dest_ino, dest_dev))
+                rel, src_file, dest_file, src_ino, src_dev, dest_ino, dest_dev,
+                size, digest))
     except OSError as exc:
         _rollback_package_copy(copied, made_dirs)
         return False, f"整包跨卷复制没有完成，原文件夹仍在原处：{exc}", False
     try:
         for item in copied:
-            current = os.lstat(win_long_path(item.src))
-            if (not stat.S_ISREG(current.st_mode)
-                    or current.st_ino != item.src_ino
-                    or current.st_dev != item.src_dev):
-                raise OSError(f"源文件在复制后变了，未删除：{item.rel}")
+            _require_copied_file_intact(item)
+        for item in copied:
+            _require_copied_file_intact(item)
             os.unlink(win_long_path(item.src))
         for rel_dir in reversed(directories):
             os.rmdir(os.path.join(src_path, rel_dir))
@@ -1526,9 +1528,62 @@ def _rollback_package_copy(copied: list[_PackageCopy], made_dirs: list[str]) -> 
             pass
 
 
+def _require_copied_file_intact(item: _PackageCopy) -> None:
+    """源和目标都还是复制当时那一份字节。任一变了就不要删源。"""
+    if not _same_regular_file(item.src, item.src_ino, item.src_dev, item.size):
+        raise OSError(f"源文件在复制后变了，未删除：{item.rel}")
+    if not _same_regular_file(item.dest, item.dest_ino, item.dest_dev, item.size):
+        raise OSError(f"目标文件在复制后不完整，未删除：{item.rel}")
+    if _sha256_matched(item.src, item.src_ino, item.src_dev, item.size) != item.digest:
+        raise OSError(f"源文件在复制后内容变了，未删除：{item.rel}")
+    if _sha256_matched(item.dest, item.dest_ino, item.dest_dev, item.size) != item.digest:
+        raise OSError(f"目标文件在复制后内容变了，未删除：{item.rel}")
+
+
+def _same_regular_file(path: str, ino: int, dev: int, size: int) -> bool:
+    try:
+        current = os.lstat(win_long_path(path))
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(current.st_mode)
+        and current.st_ino == ino
+        and current.st_dev == dev
+        and current.st_size == size
+    )
+
+
+def _sha256_matched(path: str, ino: int, dev: int, size: int) -> bytes:
+    """按打开时的 inode 和长度读完整内容。读的过程中变了就失败。"""
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    binary = getattr(os, "O_BINARY", 0)
+    fd = os.open(win_long_path(path), os.O_RDONLY | nofollow | binary)
+    try:
+        current = os.fstat(fd)
+        if (not stat.S_ISREG(current.st_mode)
+                or current.st_ino != ino
+                or current.st_dev != dev
+                or current.st_size != size):
+            raise OSError("文件身份或长度已变")
+        digest = hashlib.sha256()
+        left = size
+        while left:
+            chunk = os.read(fd, min(1024 * 1024, left))
+            if not chunk:
+                raise OSError("文件没有读完")
+            digest.update(chunk)
+            left -= len(chunk)
+        after = os.fstat(fd)
+        if after.st_ino != ino or after.st_dev != dev or after.st_size != size:
+            raise OSError("读取期间文件变了")
+        return digest.digest()
+    finally:
+        os.close(fd)
+
+
 def _copy_regular_within(src_path: str, dst_path: str, root: str
-                         ) -> tuple[int, int, int, int]:
-    """复制一个普通文件。返回源和目标的 inode、设备号。
+                         ) -> tuple[int, int, int, int, int, bytes]:
+    """复制一个普通文件。返回源和目标的 inode、设备号、字节数和摘要。
 
     内容按读到的字节核对，不只比大小。失败时只删本次创建的目标 inode。
     """
@@ -1579,7 +1634,10 @@ def _copy_regular_within(src_path: str, dst_path: str, root: str
             left -= len(chunk)
         if left or written.digest() != digest.digest():
             raise OSError("复制后内容不一致")
-        return src_st.st_ino, src_st.st_dev, dest_ino, dest_dev
+        return (
+            src_st.st_ino, src_st.st_dev, dest_ino, dest_dev,
+            src_st.st_size, digest.digest(),
+        )
     except OSError:
         if dst_fd >= 0:
             try:

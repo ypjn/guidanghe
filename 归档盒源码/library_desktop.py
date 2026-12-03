@@ -1,4 +1,7 @@
-"""主窗口里的资料库。连不上时不删除本地文件，冷归档必须先确认。"""
+"""主窗口里的资料库。连不上时不删除本地文件，冷归档必须先确认。
+
+手动保护目录保持原位。只读纳入索引也不会把里面的正文冷归档。
+"""
 
 from __future__ import annotations
 
@@ -12,7 +15,9 @@ from PySide6.QtWidgets import (
 )
 
 from index_policy import normalize_rel
-from library_agent import agent_client, open_cold, sync_remote
+from library_agent import (
+    _protect_prefixes_for_archive, agent_client, open_cold, sync_remote,
+)
 from library_heat import MIN_BYTES, archive_confirm_lines, archive_with_confirmation
 from library_state import drop_pending_conflict
 from 资料库.blocks import LibraryError
@@ -78,6 +83,9 @@ def archive_large_files(
         free = shutil.disk_usage(root).free
     except OSError:
         return []
+    prefixes = _protect_prefixes_for_archive(root)
+    if prefixes is None:
+        return []
     return archive_with_confirmation(
         paths,
         root=root,
@@ -88,6 +96,7 @@ def archive_large_files(
         ask=ask,
         organize_busy=organize_busy,
         free_bytes=free,
+        protected_prefixes=prefixes,
     )
 
 

@@ -654,6 +654,204 @@ class LibraryAgentTests(unittest.TestCase):
         self.assertIn("没有取回", restore_cold_file(
             path, root=root, space_id=spec.space_id, store=store, client=client))
 
+    def test_open_cold_does_not_follow_a_parent_symlink(self):
+        import pathlib
+
+        from index_service import _path_key
+        from library_agent import archive_file, open_cold
+
+        root, spec, store = self._indexed_space({"子目录/冷文件.txt": "冷归档摘录还在\n"})
+        path = os.path.join(root, "子目录", "冷文件.txt")
+        client = self._library()
+        self.assertTrue(archive_file(
+            path, root=root, space_id=spec.space_id, store=store, client=client))
+        parent = os.path.dirname(path)
+        os.rmdir(parent)
+        outside = os.path.join(self.tmp, "外面")
+        os.makedirs(outside)
+        secret = os.path.join(outside, "冷文件.txt")
+        secret_bytes = "外面的秘密".encode()
+        pathlib.Path(secret).write_bytes(secret_bytes)
+        try:
+            os.symlink(outside, parent)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("没有创建符号链接的权限")
+        self.assertFalse(open_cold(
+            path, root=root, space_id=spec.space_id, store=store, client=client,
+            opened_at="2026-12-03T10:00:00"))
+        self.assertEqual(pathlib.Path(secret).read_bytes(), secret_bytes)
+        self.assertEqual(
+            store.get_file(spec.space_id, _path_key("子目录/冷文件.txt"))["availability"],
+            "cold")
+
+    def test_open_cold_does_not_overwrite_a_file_created_during_place(self):
+        import pathlib
+        from unittest.mock import patch
+
+        from index_service import _path_key
+        from library_agent import archive_file, open_cold
+        from library_state import opens_for
+        from 资料库.directory import directory_node_id
+
+        root, spec, store = self._indexed_space({"冷文件.txt": "冷归档摘录还在\n"})
+        path = os.path.join(root, "冷文件.txt")
+        client = self._library()
+        self.assertTrue(archive_file(
+            path, root=root, space_id=spec.space_id, store=store, client=client))
+        self.assertFalse(os.path.exists(path))
+        real_open = os.open
+        real_replace = os.replace
+
+        def plant(file, flags, *args, **kwargs):
+            base = os.fsdecode(file) if isinstance(file, (bytes, bytearray)) else file
+            creat = os.O_CREAT | os.O_EXCL
+            if os.path.basename(base) == "冷文件.txt" and flags & creat == creat:
+                kw = {}
+                if kwargs.get("dir_fd") is not None:
+                    kw["dir_fd"] = kwargs["dir_fd"]
+                planted = real_open(base, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, **kw)
+                os.write(planted, "别人的".encode())
+                os.close(planted)
+            return real_open(file, flags, *args, **kwargs)
+
+        def refuse_replace(src, dst, *args, **kwargs):
+            if os.path.abspath(dst) == os.path.abspath(path):
+                raise AssertionError("取回不能用替换覆盖目标")
+            return real_replace(src, dst, *args, **kwargs)
+
+        with patch("library_agent.os.open", side_effect=plant), \
+                patch("library_agent.os.replace", side_effect=refuse_replace):
+            restored = open_cold(
+                path, root=root, space_id=spec.space_id, store=store, client=client,
+                opened_at="2026-12-03T10:01:00")
+        self.assertFalse(restored)
+        self.assertEqual(pathlib.Path(path).read_bytes(), "别人的".encode())
+        self.assertEqual(
+            store.get_file(spec.space_id, _path_key("冷文件.txt"))["availability"], "cold")
+        self.assertEqual(opens_for(directory_node_id("冷文件.txt")), [])
+
+    def test_open_cold_recreates_a_missing_parent_inside_the_space(self):
+        import pathlib
+
+        from library_agent import archive_file, open_cold
+
+        root, spec, store = self._indexed_space({"课程/笔记.txt": "嵌套正文\n"})
+        path = os.path.join(root, "课程", "笔记.txt")
+        original = pathlib.Path(path).read_bytes()
+        client = self._library()
+        self.assertTrue(archive_file(
+            path, root=root, space_id=spec.space_id, store=store, client=client))
+        os.rmdir(os.path.dirname(path))
+        self.assertTrue(open_cold(
+            path, root=root, space_id=spec.space_id, store=store, client=client,
+            opened_at="2026-12-03T10:02:00"))
+        self.assertEqual(pathlib.Path(path).read_bytes(), original)
+
+    def test_manual_protect_keeps_a_readonly_indexed_body(self):
+        import pathlib
+
+        from index_service import _path_key, register_space, update_space
+        from index_store import IndexStore
+        from library_agent import archive_file
+        from protect_config import save_manual_protect
+
+        root = os.path.join(self.tmp, "小保护")
+        guarded = os.path.join(root, "手册")
+        os.makedirs(guarded)
+        save_manual_protect(root, [guarded])
+        path = os.path.join(guarded, "笔记.txt")
+        free = os.path.join(root, "可以.txt")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("不要冷归档\n")
+        with open(free, "w", encoding="utf-8") as handle:
+            handle.write("可以归档\n")
+        original = pathlib.Path(path).read_bytes()
+        store = IndexStore(self.db)
+        self.addCleanup(store.close)
+        spec = register_space(
+            root, "小保护", policy={"readonly_include": ["手册"]}, store=store)
+        report = update_space(spec.space_id, store=store, read_content=True)
+        self.assertTrue(report.completed, report.errors)
+        indexed = store.get_file(spec.space_id, _path_key("手册/笔记.txt"))
+        self.assertIsNotNone(indexed)
+        client = self._library()
+        self.assertFalse(archive_file(
+            path, root=root, space_id=spec.space_id, store=store, client=client,
+            protected=False))
+        self.assertEqual(pathlib.Path(path).read_bytes(), original)
+        self.assertEqual(
+            store.get_file(spec.space_id, _path_key("手册/笔记.txt"))["availability"],
+            "online")
+        self.assertTrue(archive_file(
+            free, root=root, space_id=spec.space_id, store=store, client=client,
+            protected=False))
+        self.assertFalse(os.path.exists(free))
+        self.assertEqual(pathlib.Path(path).read_bytes(), original)
+
+    def test_unreadable_protect_config_blocks_cold_archive(self):
+        import pathlib
+        from unittest.mock import patch
+
+        from library_agent import archive_file
+
+        root, spec, store = self._indexed_space({"笔记.txt": "留下\n"})
+        path = os.path.join(root, "笔记.txt")
+        original = pathlib.Path(path).read_bytes()
+        client = self._library()
+        with patch("protect_config.load_manual_protect", side_effect=OSError("读不到")):
+            self.assertFalse(archive_file(
+                path, root=root, space_id=spec.space_id, store=store, client=client))
+        self.assertEqual(pathlib.Path(path).read_bytes(), original)
+
+    def test_desktop_archive_skips_a_protected_large_file(self):
+        import pathlib
+
+        from index_service import _path_key, register_space, update_space
+        from index_store import IndexStore
+        from library_desktop import archive_large_files
+        from library_heat import MIN_BYTES
+        from protect_config import save_manual_protect
+        from 资料库.directory import directory_node_id
+
+        root = os.path.join(self.tmp, "保护空间")
+        guarded_dir = os.path.join(root, "手册")
+        os.makedirs(guarded_dir)
+        save_manual_protect(root, [guarded_dir])
+        payload = ("冷归档摘录标记\n" + ("x" * (MIN_BYTES + 1))).encode()
+        guarded = os.path.join(guarded_dir, "大文件.txt")
+        free = os.path.join(root, "可归档.txt")
+        pathlib.Path(guarded).write_bytes(payload)
+        pathlib.Path(free).write_bytes(payload)
+        store = IndexStore(self.db)
+        self.addCleanup(store.close)
+        spec = register_space(
+            root, "保护空间", policy={"readonly_include": ["手册"]}, store=store)
+        report = update_space(spec.space_id, store=store, read_content=True)
+        self.assertTrue(report.completed, report.errors)
+        self.assertIsNotNone(store.get_file(spec.space_id, _path_key("手册/大文件.txt")))
+        client = self._library()
+        client.upload_file(
+            guarded, node_id=directory_node_id("手册/大文件.txt"), name="手册/大文件.txt")
+        client.upload_file(free, node_id=directory_node_id("可归档.txt"), name="可归档.txt")
+        asked = []
+
+        def ask(paths):
+            asked.extend(paths)
+            return True
+
+        done = archive_large_files(
+            [guarded, free], root=root, space_id=spec.space_id, store=store,
+            client=client, ask=ask)
+        self.assertEqual(done, [free])
+        self.assertNotIn(guarded, asked)
+        self.assertEqual(pathlib.Path(guarded).read_bytes(), payload)
+        self.assertFalse(os.path.exists(free))
+        self.assertEqual(
+            store.get_file(spec.space_id, _path_key("手册/大文件.txt"))["availability"],
+            "online")
+
     def _indexed_space(self, files: dict[str, str]):
         from index_service import register_space, update_space
         from index_store import IndexStore

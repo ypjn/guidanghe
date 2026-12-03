@@ -175,13 +175,17 @@ def archive_candidates(
     organize_busy: bool,
     free_bytes: int,
     protected: bool = False,
+    protected_prefixes: list[str] | None = None,
 ) -> list[str]:
     del space_id
-    from library_agent import _posix_rel
+    from library_agent import _posix_rel, _protect_prefixes_for_archive
     from library_state import is_pinned
     from 资料库.directory import directory_node_id
     from 资料库.policy import archive_allowed
 
+    prefixes = _protect_prefixes_for_archive(root, protected_prefixes)
+    if prefixes is None:
+        return []
     chosen: list[HeatFile] = []
     for path in paths:
         posix = _posix_rel(root, path)
@@ -200,7 +204,8 @@ def archive_candidates(
             pinned=is_pinned(node_id),
             organize_busy=organize_busy,
             allowed=archive_allowed(
-                path, root, protected=protected, organize_busy=organize_busy),
+                path, root, protected=protected, organize_busy=organize_busy,
+                protected_prefixes=prefixes),
             server_verified=server_content_verified(client, path, node_id),
         ):
             continue
@@ -220,6 +225,7 @@ def archive_with_confirmation(
     organize_busy: bool = False,
     free_bytes: int,
     protected: bool = False,
+    protected_prefixes: list[str] | None = None,
 ) -> list[str]:
     from library_agent import archive_file
 
@@ -227,6 +233,7 @@ def archive_with_confirmation(
     for path in archive_candidates(
         paths, root=root, space_id=space_id, now=now, client=client,
         organize_busy=organize_busy, free_bytes=free_bytes, protected=protected,
+        protected_prefixes=protected_prefixes,
     ):
         if needs_confirmation(space_heat(space_id)):
             if not ask([path]):
@@ -234,6 +241,7 @@ def archive_with_confirmation(
         if not archive_file(
             path, root=root, space_id=space_id, store=store, client=client,
             protected=protected, organize_busy=organize_busy,
+            protected_prefixes=protected_prefixes,
         ):
             continue
         record_confirmed_archive(space_id)

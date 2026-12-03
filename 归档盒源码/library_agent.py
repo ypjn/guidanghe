@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
+import stat
 import sys
 import unicodedata
 import urllib.parse
@@ -48,8 +50,13 @@ def archive_file(
     client,
     protected: bool = False,
     organize_busy: bool = False,
+    protected_prefixes: list[str] | None = None,
 ) -> bool:
-    if not archive_allowed(path, root, protected=protected, organize_busy=organize_busy):
+    prefixes = _protect_prefixes_for_archive(root, protected_prefixes)
+    if prefixes is None or not archive_allowed(
+        path, root, protected=protected, organize_busy=organize_busy,
+        protected_prefixes=prefixes,
+    ):
         return False
     posix = _posix_rel(root, path)
     spec = store.get_space(space_id)
@@ -100,6 +107,8 @@ def open_cold(
     spec = store.get_space(space_id)
     if posix is None or spec is None or os.path.realpath(spec.root) != os.path.realpath(root):
         return False
+    if not _cold_target_inside(path, root):
+        return False
     node_id = directory_node_id(posix)
     key = _path_key(posix)
     temp_dir = os.path.dirname(opens_db_path())
@@ -111,14 +120,28 @@ def open_cold(
         if not isinstance(content_id, str) or content_id == "":
             return False
         client.download_content(content_id, temp)
+        if not _cold_target_inside(path, root):
+            return False
         if os.path.lexists(path):
             if os.path.islink(path) or not os.path.isfile(path) or sha256_file(path) != content_id:
                 return False
         else:
-            parent = os.path.dirname(path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            os.replace(temp, path)
+            placed = _place_fresh_file(temp, path, root)
+            if placed is None:
+                return False
+            try:
+                current = os.lstat(path)
+            except OSError:
+                return False
+            if (not stat.S_ISREG(current.st_mode)
+                    or current.st_ino != placed[0]
+                    or current.st_dev != placed[1]
+                    or sha256_file(path) != content_id):
+                return False
+        if not _cold_target_inside(path, root) or os.path.islink(path):
+            return False
+        if sha256_file(path) != content_id:
+            return False
         client._json(
             "POST",
             "/placements",
@@ -466,6 +489,253 @@ def _load_device_id(path: str) -> str:
     if not isinstance(device_id, str) or re.fullmatch(r"[0-9a-f]{32}", device_id) is None:
         raise LibraryError("设备文件无效")
     return device_id
+
+
+def _protect_prefixes_for_archive(root: str, extra: list[str] | None = None) -> list[str] | None:
+    """合并手动保护目录。配置读不出来时返回 None，调用方不得冷归档。"""
+    try:
+        from protect_config import load_manual_protect
+        loaded = list(load_manual_protect(root))
+    except (OSError, ValueError, TypeError):
+        return None
+    merged = list(loaded)
+    for item in extra or []:
+        if isinstance(item, str) and item and item not in merged:
+            merged.append(item)
+    return merged
+
+
+def _cold_target_inside(path: str, root: str) -> bool:
+    """取回目标的父目录必须仍是整理空间里的真实目录，不能顺着链接写出去。"""
+    rel = _posix_rel(root, path)
+    if rel is None:
+        return False
+    parts = rel.split("/")
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        return False
+    current = os.path.abspath(root)
+    for part in parts[:-1]:
+        current = os.path.join(current, part)
+        try:
+            if os.path.islink(current):
+                return False
+            if os.path.lexists(current) and (
+                    not os.path.isdir(current) or not _same_tree(current, root)):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _same_tree(path: str, root: str) -> bool:
+    try:
+        real_root = os.path.normcase(os.path.realpath(root))
+        real_path = os.path.normcase(os.path.realpath(path))
+    except OSError:
+        return False
+    return real_path == real_root or real_path.startswith(real_root + os.sep)
+
+
+def _place_fresh_file(temp: str, path: str, root: str) -> tuple[int, int] | None:
+    """独占创建取回文件。父目录被换成链接、或目标刚被别人创建时，都不覆盖。"""
+    rel = _posix_rel(root, path)
+    if rel is None or not _cold_target_inside(path, root):
+        return None
+    parts = rel.split("/")
+    if _dir_fd_place_supported():
+        return _place_via_dir_fd(temp, root, parts)
+    return _place_exclusive(temp, path, root, parts)
+
+
+def _dir_fd_place_supported() -> bool:
+    return (
+        hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and os.open in os.supports_dir_fd
+        and os.mkdir in os.supports_dir_fd
+        and os.unlink in os.supports_dir_fd
+        and os.lstat in os.supports_dir_fd
+    )
+
+
+def _place_via_dir_fd(temp: str, root: str, parts: list[str]) -> tuple[int, int] | None:
+    """从整理空间根逐级打开，不跟随符号链接，再独占创建最后一段。"""
+    nofollow = os.O_NOFOLLOW
+    binary = getattr(os, "O_BINARY", 0)
+    try:
+        dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    opened = [dir_fd]
+    try:
+        try:
+            root_st = os.stat(root)
+        except OSError:
+            return None
+        got = os.fstat(dir_fd)
+        if got.st_ino != root_st.st_ino or got.st_dev != root_st.st_dev:
+            return None
+        for part in parts[:-1]:
+            next_fd = _open_or_mkdir(dir_fd, part)
+            if next_fd is None:
+                return None
+            opened.append(next_fd)
+            dir_fd = next_fd
+        return _write_exclusive(temp, parts[-1], dir_fd, nofollow | binary)
+    finally:
+        for fd in reversed(opened):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _open_or_mkdir(dir_fd: int, name: str) -> int | None:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        return os.open(name, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    try:
+        os.mkdir(name, dir_fd=dir_fd)
+    except FileExistsError:
+        pass
+    except OSError:
+        return None
+    try:
+        return os.open(name, flags, dir_fd=dir_fd)
+    except OSError:
+        return None
+
+
+def _place_exclusive(
+    temp: str, path: str, root: str, parts: list[str],
+) -> tuple[int, int] | None:
+    """没有目录句柄时，逐级建真实目录并用独占创建，避免 os.replace 覆盖。"""
+    current = os.path.abspath(root)
+    for part in parts[:-1]:
+        current = os.path.join(current, part)
+        try:
+            if os.path.islink(current):
+                return None
+            if not os.path.exists(current):
+                os.mkdir(current)
+            if (os.path.islink(current) or not os.path.isdir(current)
+                    or not _same_tree(current, root)):
+                return None
+        except OSError:
+            return None
+    if not _cold_target_inside(path, root):
+        return None
+    binary = getattr(os, "O_BINARY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    placed = _write_exclusive(temp, path, None, nofollow | binary)
+    if placed is None:
+        return None
+    try:
+        current_st = os.lstat(path)
+    except OSError:
+        return None
+    if (current_st.st_ino != placed[0] or current_st.st_dev != placed[1]
+            or not _same_tree(path, root)):
+        _unlink_path_if_ours(path, placed[0], placed[1])
+        return None
+    return placed
+
+
+def _write_exclusive(
+    temp: str, name: str, dir_fd: int | None, extra_flags: int,
+) -> tuple[int, int] | None:
+    out_fd = -1
+    ino = -1
+    dev = -1
+    try:
+        out_fd = os.open(
+            name,
+            os.O_RDWR | os.O_CREAT | os.O_EXCL | extra_flags,
+            0o600,
+            dir_fd=dir_fd,
+        )
+        current = os.fstat(out_fd)
+        ino = current.st_ino
+        dev = current.st_dev
+        if not stat.S_ISREG(current.st_mode):
+            raise OSError("不是普通文件")
+        _copy_file_to_fd(temp, out_fd)
+        os.fsync(out_fd)
+        os.lseek(out_fd, 0, os.SEEK_SET)
+        if _sha256_fd(out_fd) != sha256_file(temp):
+            raise OSError("取回内容不一致")
+        try:
+            os.fchmod(out_fd, stat.S_IMODE(os.stat(temp).st_mode) or 0o600)
+        except (AttributeError, OSError):
+            pass
+        return ino, dev
+    except OSError:
+        if dir_fd is None:
+            if ino >= 0:
+                _unlink_path_if_ours(name, ino, dev)
+        elif ino >= 0:
+            _unlink_name_if_ours(dir_fd, name, ino, dev)
+        return None
+    finally:
+        if out_fd >= 0:
+            try:
+                os.close(out_fd)
+            except OSError:
+                pass
+
+
+def _copy_file_to_fd(src: str, fd: int) -> None:
+    with open(src, "rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            view = memoryview(chunk)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("写入不完整")
+                view = view[written:]
+
+
+def _sha256_fd(fd: int) -> str:
+    digest = hashlib.sha256()
+    while True:
+        chunk = os.read(fd, 1024 * 1024)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _unlink_name_if_ours(dir_fd: int, name: str, ino: int, dev: int) -> None:
+    try:
+        current = os.lstat(name, dir_fd=dir_fd)
+    except OSError:
+        return
+    if current.st_ino != ino or current.st_dev != dev:
+        return
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except OSError:
+        pass
+
+
+def _unlink_path_if_ours(path: str, ino: int, dev: int) -> None:
+    try:
+        current = os.lstat(path)
+    except OSError:
+        return
+    if current.st_ino != ino or current.st_dev != dev:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def _posix_rel(root: str, path: str) -> str | None:

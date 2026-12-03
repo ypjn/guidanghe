@@ -111,6 +111,109 @@ class PackageCrossVolumeTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(project, "main.py")))
         self.assertFalse(os.path.exists(dest))
 
+    def test_inplace_source_edit_is_not_deleted(self) -> None:
+        root, project = self._project()
+        source = os.path.join(project, "main.py")
+        dest = os.path.join(root, "_已整理", "项目", "mathorcup")
+        os.makedirs(os.path.dirname(dest))
+        copied = os.path.join(dest, "main.py")
+
+        def across(_src, _dst):
+            return "unsupported", "跨卷"
+
+        import executor
+        real_copy = executor._copy_regular_within
+
+        def copy_then_edit(src, dst, root_path):
+            copied_ids = real_copy(src, dst, root_path)
+            if os.path.basename(src) == "main.py":
+                before = os.lstat(src)
+                with open(src, "w", encoding="utf-8") as handle:
+                    handle.write("print(2)\n")
+                after = os.lstat(src)
+                if (before.st_ino, before.st_dev) != (after.st_ino, after.st_dev):
+                    raise AssertionError("原地改写应保持同一个文件")
+                if before.st_size != after.st_size:
+                    raise AssertionError("这个回归要覆盖长度没变的原地改写")
+            return copied_ids
+
+        with patch("executor._rename_no_replace", side_effect=across), \
+                patch("executor._copy_regular_within", side_effect=copy_then_edit):
+            ok, message, _conflict = _move_package(project, dest, root)
+        self.assertFalse(ok)
+        self.assertIn("内容", message)
+        self.assertIn("请核对两边", message)
+        with open(source, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "print(2)\n")
+        with open(copied, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "print(1)\n")
+        with open(os.path.join(project, "web", "index.js"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "console.log(1)\n")
+
+    def test_changed_destination_keeps_the_source(self) -> None:
+        root, project = self._project()
+        source = os.path.join(project, "main.py")
+        dest = os.path.join(root, "_已整理", "项目", "mathorcup")
+        os.makedirs(os.path.dirname(dest))
+        copied = os.path.join(dest, "main.py")
+
+        def across(_src, _dst):
+            return "unsupported", "跨卷"
+
+        import executor
+        real_copy = executor._copy_regular_within
+
+        def copy_then_rewrite(src, dst, root_path):
+            copied_ids = real_copy(src, dst, root_path)
+            if os.path.basename(src) == "main.py":
+                before = os.lstat(dst)
+                with open(dst, "w", encoding="utf-8") as handle:
+                    handle.write("print(9)\n")
+                after = os.lstat(dst)
+                if (before.st_ino, before.st_dev) != (after.st_ino, after.st_dev):
+                    raise AssertionError("改目标应保持复制出来的那个文件")
+            return copied_ids
+
+        with patch("executor._rename_no_replace", side_effect=across), \
+                patch("executor._copy_regular_within", side_effect=copy_then_rewrite):
+            ok, message, _conflict = _move_package(project, dest, root)
+        self.assertFalse(ok)
+        self.assertIn("目标", message)
+        self.assertIn("请核对两边", message)
+        with open(source, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "print(1)\n")
+        with open(copied, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "print(9)\n")
+
+    def test_missing_destination_keeps_the_source(self) -> None:
+        root, project = self._project()
+        source = os.path.join(project, "main.py")
+        dest = os.path.join(root, "_已整理", "项目", "mathorcup")
+        os.makedirs(os.path.dirname(dest))
+        copied = os.path.join(dest, "main.py")
+
+        def across(_src, _dst):
+            return "unsupported", "跨卷"
+
+        import executor
+        real_copy = executor._copy_regular_within
+
+        def copy_then_remove(src, dst, root_path):
+            copied_ids = real_copy(src, dst, root_path)
+            if os.path.basename(src) == "main.py":
+                os.unlink(dst)
+            return copied_ids
+
+        with patch("executor._rename_no_replace", side_effect=across), \
+                patch("executor._copy_regular_within", side_effect=copy_then_remove):
+            ok, message, _conflict = _move_package(project, dest, root)
+        self.assertFalse(ok)
+        self.assertIn("不完整", message)
+        self.assertTrue(os.path.isfile(source))
+        with open(source, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "print(1)\n")
+        self.assertFalse(os.path.exists(copied))
+
 
 if __name__ == "__main__":
     unittest.main()

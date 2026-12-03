@@ -43,6 +43,32 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(archive_allowed(str(inside), str(root), protected=False, organize_busy=True))
         self.assertFalse(archive_allowed(str(root), str(root), protected=False, organize_busy=False))
 
+    def test_protected_prefix_blocks_the_file_when_the_flag_is_false(self) -> None:
+        root = self.tmp / "空间"
+        root.mkdir()
+        guarded = root / "手册"
+        nested = guarded / "子"
+        nested.mkdir(parents=True)
+        inside = guarded / "笔记.txt"
+        deep = nested / "深.txt"
+        sibling = root / "手册说明.txt"
+        other = root / "其他.txt"
+        for path in (inside, deep, sibling, other):
+            path.write_text("a", encoding="utf-8")
+        prefixes = [str(guarded)]
+        self.assertFalse(archive_allowed(
+            str(inside), str(root), protected=False, organize_busy=False,
+            protected_prefixes=prefixes))
+        self.assertFalse(archive_allowed(
+            str(deep), str(root), protected=False, organize_busy=False,
+            protected_prefixes=["手册"]))
+        self.assertTrue(archive_allowed(
+            str(sibling), str(root), protected=False, organize_busy=False,
+            protected_prefixes=prefixes))
+        self.assertTrue(archive_allowed(
+            str(other), str(root), protected=False, organize_busy=False,
+            protected_prefixes=prefixes))
+
     def test_drive_root_and_home_cannot_be_archive_roots(self) -> None:
         home = os.path.realpath(os.path.expanduser("~"))
         self.assertFalse(archive_root_allowed(home))
