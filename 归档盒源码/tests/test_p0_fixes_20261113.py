@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -80,7 +81,7 @@ def make_junction(link: str, target: str) -> tuple[bool, str]:
                            capture_output=True, text=True, timeout=30)
     except Exception as e:                                # pragma: no cover
         return False, str(e)
-    return r.returncode == 0, (r.stdout + r.stderr).strip()
+    return r.returncode == 0, ((r.stdout or "") + (r.stderr or "")).strip()
 
 
 # ==================== S1-01 junction 被当成普通目录 ====================
@@ -398,18 +399,22 @@ def _iter_source_files():
 
 def t07_ai_defaults():
     # 密钥前缀故意拆开写，避免本测试文件自己成为"源码里出现密钥前缀"的假阳性
-    key_prefix = "s" + "k-"
+    # 真实密钥形态：sk- 加至少 20 位字符；占位文字「sk-...」、脱敏正则和前缀识别逻辑不算密钥
+    key_re = re.compile(r"sk-[A-Za-z0-9_\-]{20,}")
     has_ai_module = any(
         os.path.basename(p) in ("ai_fallback.py", "ai_config.py")
         for p in _iter_source_files())
     hits = []
     for p in _iter_source_files():
+        # 测试样例里的假密钥（如 sk-deepseekdemo…）用于服务商识别测试，只扫产品源码
+        if os.path.relpath(p, SRC).split(os.sep)[0] == "tests":
+            continue
         try:
             with open(p, "r", encoding="utf-8", errors="ignore") as f:
                 text = f.read()
         except OSError:
             continue
-        if key_prefix in text:
+        if key_re.search(text):
             hits.append(os.path.relpath(p, SRC))
     if not has_ai_module:
         rec("S1-07/08", "AI 默认关闭且源码里没有内置密钥", "SKIP",
