@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from dataclasses import dataclass, field
@@ -776,3 +777,28 @@ def scan_paths(
     result.files.sort(key=lambda e: e.rel_path.lower())
     result.skipped.sort(key=lambda e: e.abs_path.lower())
     return result
+
+def scope_fingerprint(result: ScanResult) -> str:
+    """整理范围指纹：所有普通文件的相对路径、大小、修改时间的哈希。
+
+    计划生成时记录一次；执行前用同样参数重扫，指纹不同就说明范围
+    已经变化（新增、删除、改动了文件），旧预览不能再执行。
+    """
+    h = hashlib.sha256()
+    rows = sorted(
+        (f.rel_path, int(f.size or 0), int(f.mtime_ns or 0))
+        for f in result.files
+    )
+    for rel, size, mtime in rows:
+        h.update(f"{rel}\0{size}\0{mtime}\n".encode("utf-8", "surrogatepass"))
+    return h.hexdigest()
+
+
+def rescan_fingerprint(root: str, only_paths=None,
+                       protect_dirs: Optional[List[str]] = None) -> str:
+    """用与计划相同的扫描参数重扫，返回当前范围指纹。"""
+    if only_paths:
+        result = scan_paths(root, only_paths, protect_dirs=protect_dirs)
+    else:
+        result = scan_directory(root, protect_dirs=protect_dirs)
+    return scope_fingerprint(result)
