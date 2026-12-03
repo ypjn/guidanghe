@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional
@@ -42,7 +42,11 @@ def _atomic_write(path: str, text: str) -> None:
     tmp = None
     try:
         os.makedirs(d, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".recent_spaces.", suffix=".tmp", dir=d)
+        # 不用 tempfile.mkstemp：Windows 上它遇到 PermissionError 会反复重试，
+        # 目录不可写时（如低完整性进程写 %APPDATA%）界面线程会卡死。这里只尝试一次。
+        tmp = os.path.join(d, f".recent_spaces.{uuid.uuid4().hex}.tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
