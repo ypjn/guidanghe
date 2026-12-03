@@ -67,7 +67,7 @@ class FeedbackWidgetTests(unittest.TestCase):
         self.assertEqual(status.text(), "本页 2 条，从第 1 条开始。")
         host.close()
 
-    def test_external_progress_does_not_erase_message(self):
+    def test_external_progress_only_shows_message_while_running(self):
         host = QWidget()
         layout = QVBoxLayout(host)
         feedback = install(layout)
@@ -79,7 +79,23 @@ class FeedbackWidgetTests(unittest.TestCase):
         self.assertEqual(feedback.bar.maximum(), 9)
         feedback.clear_progress()
         self.assertFalse(feedback.bar.isVisible())
-        self.assertIn("扫描中", feedback.message.text())
+        self.assertFalse(feedback.isVisible())
+        self.assertEqual(feedback.message.text(), "")
+        host.close()
+
+    def test_finishing_progress_keeps_results(self):
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        feedback = install(layout)
+        host.show()
+        for result in ("预览已生成。", "预览已取消。", "扫描失败。"):
+            with self.subTest(result=result):
+                feedback.set_progress(0, 0)
+                feedback.reflect(result)
+                feedback.clear_progress()
+                self.assertTrue(feedback.isVisible())
+                self.assertEqual(feedback.message.text(), result)
+                self.assertFalse(feedback.bar.isVisible())
         host.close()
 
     def test_html_status_becomes_plain_text(self):

@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["ARCHIVEBOX_APP_DIR"] = tempfile.mkdtemp(prefix="archivebox_flow_")
@@ -396,6 +397,9 @@ class FlowPolishTests(unittest.TestCase):
         self.assertIn("选文件夹", window.step_pick.text())
         self.assertFalse(window.filter_host.isVisible())
         self.assertFalse(window.classifying_bar.isVisible())
+        self.assertFalse(window.table.isVisible())
+        self.assertFalse(window.btn_execute.isVisible())
+        self.assertFalse(window.btn_scan.isVisible())
         self.assertEqual(window.side_scroll.maximumWidth(), 0)
         self.assertIs(window.btn_browse.window(), window)
         self.assertIs(window.btn_execute.window(), window)
@@ -417,7 +421,46 @@ class FlowPolishTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(window.home_empty_title.text(), "扫描「课程资料」")
         self.assertTrue(window.classifying_bar.isVisible())
+        self.assertTrue(window.btn_scan.isVisible())
+        self.assertEqual(window.btn_scan.text(), "扫描")
         self.assertFalse(window.filter_host.isVisible())
+        window.close()
+
+    def test_preview_stays_current_until_confirmation(self):
+        root = tempfile.mkdtemp(prefix="archivebox_confirm_step_")
+        rel = "散页.txt"
+        _write(root, rel)
+        window = main.MainWindow()
+        window.show()
+        window.path_edit.setText(root)
+        self.assertTrue(window._reset_for_new_dir(root))
+        scan = scan_directory(root, detect_project_roots=False)
+        window._full_scan_result = scan
+        window.scan_result = scan
+        window._on_plan_done(
+            window._current_plan_seq, generate_plan(scan, MODE_BY_TYPE, []))
+
+        self.assertTrue(window.operation_feedback.isVisible())
+        self.assertIn("预览完成", window.operation_feedback.message.text())
+        highlight = f"background:{main.RIBBON};"
+        self.assertTrue(window.table.isVisible())
+        self.assertTrue(window.btn_execute.isEnabled())
+        self.assertEqual(window.btn_scan.text(), "重新扫描")
+        self.assertIn(highlight, window.step_preview.styleSheet())
+        self.assertNotIn(highlight, window.step_execute.styleSheet())
+        confirmation_step = []
+
+        def cancel_confirmation(dialog):
+            confirmation_step.append(window.step_execute.styleSheet())
+            return dialog.DialogCode.Rejected
+
+        with patch.object(main.ExecuteConfirmDialog, "exec", cancel_confirmation):
+            window.btn_execute.click()
+
+        self.assertEqual(len(confirmation_step), 1)
+        self.assertIn(highlight, confirmation_step[0])
+        self.assertIn(highlight, window.step_preview.styleSheet())
+        self.assertTrue(os.path.isfile(os.path.join(root, rel)))
         window.close()
 
     def test_preview_only_builds_the_visible_rows(self):

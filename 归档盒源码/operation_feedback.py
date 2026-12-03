@@ -159,14 +159,16 @@ class OperationFeedback(QWidget):
         self.show()
 
     def clear_progress(self) -> None:
-        """任务结束后收起进度条，说明文字先留着。"""
+        """任务结束后收起临时进度，保留结果和错误反馈。"""
         self._determinate = False
         self.bar.hide()
         self.bar.setRange(0, 1)
         self.bar.setValue(0)
         if self._kind == KIND_BUSY:
-            self._chrome(KIND_INFO)
             self._kind = KIND_INFO
+            self._source = None
+            self.message.clear()
+            self.hide()
 
     def dismiss(self) -> None:
         self.clear_progress()

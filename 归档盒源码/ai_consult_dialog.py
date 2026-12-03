@@ -177,6 +177,9 @@ class AiConsultDialog(QDialog):
 
         self.embedded = bool(embedded) and self.role == "folder"
         self.setModal(False)
+        self.btn_configure_ai = QPushButton("配置 AI 接口", self)
+        self.btn_configure_ai.setAutoDefault(False)
+        self.btn_configure_ai.clicked.connect(self._configure_ai)
         if self.embedded:
             self.setWindowFlags(Qt.WindowType.Widget)
             self.setSizePolicy(
@@ -228,6 +231,7 @@ class AiConsultDialog(QDialog):
         self.goal_edit = QLineEdit()
         self.goal_edit.setPlaceholderText(goal_hint)
         goal_row.addWidget(self.goal_edit, stretch=1)
+        goal_row.addWidget(self.btn_configure_ai)
         self.btn_restart = QPushButton("重新扫描并分析")
         self.btn_restart.clicked.connect(self.start_scan_and_analyze)
         goal_row.addWidget(self.btn_restart)
@@ -513,6 +517,7 @@ class AiConsultDialog(QDialog):
         self.status.setWordWrap(True)
         self.status.setStyleSheet(f"color:{MUTE}; font-size:12px;")
         outer.addWidget(self.status)
+        outer.addWidget(self.btn_configure_ai, alignment=Qt.AlignmentFlag.AlignRight)
 
         composer = QFrame()
         composer.setObjectName("folderAiComposer")
@@ -594,8 +599,7 @@ class AiConsultDialog(QDialog):
             if not settings.ready():
                 if self.embedded and not self._messages:
                     self._append_assistant(self._sidebar_greeting())
-                self._append_system("还没有配置 AI 接口。请先点「配置 AI 接口」。")
-                self.status.setText("未配置 AI，仅可查看本地扫描摘要。")
+                self._append_system("可先查看本地扫描摘要，配置 AI 接口后可以继续分析。")
                 self._start_scan_only()
                 return
         self.session = None
@@ -784,8 +788,21 @@ class AiConsultDialog(QDialog):
             return self.main_window._ai_settings
         return load_settings()
 
+    def _configure_ai(self):
+        open_settings = getattr(self.main_window, "on_ai_settings", None)
+        if self._busy or self._closing or not callable(open_settings):
+            return
+        open_settings()
+        self._set_busy(False)
+        if self._settings().ready():
+            self.status.setText(f"AI 接口已配置。点击「{self.btn_restart.text()}」继续。")
+
     def _set_busy(self, busy: bool, message: str = ""):
         self._busy = busy
+        self.btn_configure_ai.setVisible(
+            not self._settings().ready()
+            and callable(getattr(self.main_window, "on_ai_settings", None)))
+        self.btn_configure_ai.setEnabled(not busy)
         self.btn_restart.setEnabled(not busy)
         self.btn_send.setEnabled(not busy)
         self.input_edit.setEnabled(not busy)

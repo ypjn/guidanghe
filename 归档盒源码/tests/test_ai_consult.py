@@ -129,6 +129,60 @@ class AiConsultTests(unittest.TestCase):
         self.assertIn("只收拾下载区", messages[1]["content"])
 
 
+class ConsultSettingsEntryTests(unittest.TestCase):
+    def test_retry_ai_setup_from_root_and_sidebar(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QApplication, QWidget
+        from ai_consult_dialog import AiConsultDialog
+
+        app = QApplication.instance() or QApplication([])
+        root = tempfile.mkdtemp(prefix="consult_settings_space_")
+        snapshot = summarize_space(root)
+
+        for role, embedded in (("root", False), ("folder", True)):
+            with self.subTest(role=role):
+                main_window = QWidget()
+                main_window._ai_settings = AiSettings()
+                setup_results = iter((False, False, True))
+
+                def configure_ai():
+                    if next(setup_results):
+                        main_window._ai_settings = SimpleNamespace(
+                            ready=lambda: True, provider_label=lambda: "测试接口")
+
+                main_window.on_ai_settings = configure_ai
+                with patch.object(AiConsultDialog, "_start_scan", autospec=True) as scan:
+                    dialog = AiConsultDialog(
+                        main_window, root, role=role, embedded=embedded)
+                    try:
+                        scan.assert_called_once_with(dialog, then_analyze=False)
+                        dialog._on_scan_done(snapshot, False)
+                        entry = dialog.btn_configure_ai
+                        self.assertTrue(entry.isVisibleTo(dialog))
+                        self.assertTrue(entry.isEnabled())
+                        self.assertEqual(entry.text(), "配置 AI 接口")
+
+                        entry.click()
+                        self.assertTrue(entry.isVisibleTo(dialog))
+                        self.assertIs(dialog.snapshot, snapshot)
+                        scan.assert_called_once_with(dialog, then_analyze=False)
+
+                        entry.click()
+                        self.assertFalse(entry.isVisibleTo(dialog))
+                        self.assertIs(dialog.snapshot, snapshot)
+                        scan.assert_called_once_with(dialog, then_analyze=False)
+                        self.assertIn(dialog.btn_restart.text(), dialog.status.text())
+
+                        dialog.btn_restart.click()
+                        scan.assert_called_with(dialog, then_analyze=True)
+                    finally:
+                        dialog.close()
+                        main_window.close()
+                        app.processEvents()
+
+
 class ConsultChatFormatTests(unittest.TestCase):
     def test_user_bubble_is_right_aligned_and_escaped(self):
         rendered = render_transcript([("user", "<script>alert(1)</script>")])

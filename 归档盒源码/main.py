@@ -2412,6 +2412,7 @@ class MainWindow(QMainWindow):
         # 阶段 1：歧义改选后旧确认作废，必须重新确认最终批次。
         self._plan_revision = 0
         self._confirmed_revision: int | None = None
+        self._execute_confirming = False
         self._ai_consent_given = False
         self._ambiguity_item = None
         self._tree_dialog = None
@@ -2526,7 +2527,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self, "使用说明",
             f"{APP_TITLE}\n\n"
-            "1. 选择要整理的文件夹，点「重新扫描」。\n"
+            "1. 选择要整理的文件夹，点击「扫描」。\n"
             "2. 在预览里核对目标位置，取消不想移动的勾选。\n"
             "3. 点「开始整理」，在确认框里再确认一次。\n"
             "4. 需要还原时点「按批次撤销」；只放回其中几个文件时用「按文件撤销」。"
@@ -3085,7 +3086,7 @@ class MainWindow(QMainWindow):
             "请选资料夹，不要选磁盘、主目录或系统目录。")
         self.btn_browse.clicked.connect(self.on_browse)
         toolbar.addWidget(self.btn_browse)
-        self.btn_scan = QPushButton("重新扫描")
+        self.btn_scan = QPushButton("扫描")
         self.btn_scan.setObjectName("commandAction")
         self.btn_scan.setToolTip(
             "扫描所选文件夹里的全部文件，只生成预览，不会移动文件")
@@ -3097,7 +3098,6 @@ class MainWindow(QMainWindow):
 
         self.operation_feedback = OperationFeedback(center_host)
         center.addWidget(self.operation_feedback)
-        self.statusBar().messageChanged.connect(self._mirror_status_message)
 
         self.ai_banner = QFrame()
         self.ai_banner.setObjectName("aiBanner")
@@ -3280,7 +3280,7 @@ class MainWindow(QMainWindow):
         classifying_lay = QHBoxLayout(self.classifying_bar)
         classifying_lay.setContentsMargins(12, 6, 8, 6)
         classifying_lay.setSpacing(10)
-        classifying_kicker = QLabel("正在分类")
+        classifying_kicker = QLabel("分类范围")
         classifying_kicker.setStyleSheet(
             f"color:{STAMP};font-size:12px;font-weight:650;")
         classifying_lay.addWidget(classifying_kicker)
@@ -3307,17 +3307,12 @@ class MainWindow(QMainWindow):
         empty_lay = QVBoxLayout(self.home_empty)
         empty_lay.setContentsMargins(4, 28, 4, 8)
         empty_lay.setSpacing(8)
-        self.home_empty_title = QLabel("先选择要整理的文件夹")
-        self.home_empty_title.setStyleSheet(
-            f"color:{INK};font-size:28px;font-weight:700;")
+        self.home_empty_title = QLabel("先预览文件去向，确认后再移动。")
+        self.home_empty_title.setWordWrap(True)
+        self.home_empty_title.setStyleSheet(f"color:{MUTE};font-size:16px;")
         empty_lay.addWidget(self.home_empty_title)
-        self.home_empty_body = QLabel(
-            "选好之后点「重新扫描」。这里只出现预览，核对勾选后再点「开始整理」，文件才会移动。")
-        self.home_empty_body.setWordWrap(True)
-        self.home_empty_body.setStyleSheet(f"color:{MUTE};font-size:16px;")
-        empty_lay.addWidget(self.home_empty_body)
         empty_lay.addStretch(1)
-        center.addWidget(self.home_empty)
+        center.addWidget(self.home_empty, stretch=1)
 
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
@@ -3529,6 +3524,7 @@ class MainWindow(QMainWindow):
 
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("文件要等你确认后才会移动。")
+        self.statusBar().messageChanged.connect(self._mirror_status_message)
         self._refresh_folder_list()
         self._update_inspector()
         self._refresh_ai_presence()
@@ -6424,7 +6420,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(self._empty_plan_text())
         else:
             self.statusBar().showMessage(
-                f"✓ {plan.summary()}{ocr_msg}（仍可更改，点击「开始整理」才会移动文件）"
+                f"预览完成：{plan.summary()}{ocr_msg}。请核对勾选项。"
             )
         self._apply_pending_drop_select()
 
@@ -7572,39 +7568,29 @@ class MainWindow(QMainWindow):
                     "padding:5px 12px;font-weight:500;")
 
     def _sync_home_focus(self):
-        """主页只强调当前这一步。没有预览时不铺筛选和分类条。"""
+        """没有有效预览时，给选目录、扫描和进度留出空间。"""
         if not hasattr(self, "home_empty"):
             return
-        has_folder = bool(self.path_edit.text().strip())
+        path = self.path_edit.text().strip()
+        has_folder = bool(path)
         has_plan = self.current_plan is not None and self._plan_valid
-        busy = bool(self._working or self._plan_working)
-        show_empty = not has_plan and not busy
-        self.home_empty.setVisible(show_empty)
-        if show_empty:
-            if not has_folder:
-                self.home_empty_title.setText("先选择要整理的文件夹")
-                self.home_empty_body.setText(
-                    "选好之后点「重新扫描」。这里只出现预览，"
-                    "核对勾选后再点「开始整理」，文件才会移动。")
+        has_rows = has_plan and self.current_plan.total > 0
+        busy = self._working or self._plan_working
+        self.btn_scan.setVisible(has_folder)
+        self.btn_scan.setText("重新扫描" if self._full_scan_result is not None else "扫描")
+        self.home_empty.setVisible(not has_rows)
+        self.home_empty_title.setVisible(not has_plan and not busy)
+        if not has_plan and not busy:
+            if has_folder:
+                raw = path.rstrip("\\/")
+                self.home_empty_title.setText(f"扫描「{os.path.basename(raw) or raw}」")
             else:
-                raw = self.path_edit.text().strip().rstrip("\\/")
-                name = os.path.basename(raw) or raw
-                self.home_empty_title.setText(f"扫描「{name}」")
-                self.home_empty_body.setText(
-                    "扫描只生成预览，不会移动文件。"
-                    "预览出来后核对勾选，再点右下角「开始整理」。")
-        if hasattr(self, "filter_host"):
-            self.filter_host.setVisible(has_plan)
-        if hasattr(self, "classifying_bar"):
-            self.classifying_bar.setVisible(has_folder)
-        if hasattr(self, "config_label"):
-            self.config_label.setVisible(has_folder)
-        layout = self.center_host.layout() if hasattr(self, "center_host") else None
-        if layout is not None and hasattr(self, "table"):
-            layout.setStretchFactor(self.home_empty, 1 if show_empty else 0)
-            layout.setStretchFactor(self.table, 0 if show_empty else 1)
-            self.table.setVisible(True)
-            self.table.setMaximumHeight(120 if show_empty else 16777215)
+                self.home_empty_title.setText("先预览文件去向，确认后再移动。")
+        self.classifying_bar.setVisible(has_folder)
+        self.config_label.setVisible(has_folder)
+        for control in (self.filter_host, self.table, self.plan_counts_label,
+                        self.impact_label, self.btn_execute):
+            control.setVisible(has_rows)
 
     def _mark_next_action(self):
         has_folder = bool(self.path_edit.text().strip())
@@ -7616,7 +7602,7 @@ class MainWindow(QMainWindow):
         self._set_button_role(self.btn_scan, "primary" if scan_next else "")
         self._set_button_role(
             self.btn_execute, "primary" if execute_next else "")
-        if execute_next:
+        if self._execute_confirming or self.task.kind == "execute":
             current = 3
         elif has_folder:
             current = 2
@@ -8046,7 +8032,14 @@ class MainWindow(QMainWindow):
         dlg = ExecuteConfirmDialog(plan.root, plan, self,
                                    hidden_selected=hidden_selected,
                                    scope_note=self._plan_scope_note)
-        if dlg.exec() != QDialog.Accepted:
+        self._execute_confirming = True
+        self._mark_next_action()
+        try:
+            confirmed = dlg.exec() == QDialog.Accepted
+        finally:
+            self._execute_confirming = False
+            self._mark_next_action()
+        if not confirmed:
             return
         # 用户确认的就是当前这一版最终批次；改选/跳过后 revision 已变化。
         self._confirmed_revision = self._plan_revision
@@ -8054,13 +8047,13 @@ class MainWindow(QMainWindow):
         if self._storage is None:
             self._storage = Storage(plan.root)
 
-        self._set_working(True, f"整理中（{len(selected_items)} 项）……")
         self.task.begin(
             "execute", plan.root,
             phase=f"整理中（{len(selected_items)} 项）",
             cancelable=True,
             total=len(selected_items),
         )
+        self._set_working(True, f"整理中（{len(selected_items)} 项）……")
 
         try:
             self._exec_worker = ExecuteWorker(plan, plan.root, parent=self)
