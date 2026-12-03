@@ -1,0 +1,38 @@
+{
+  "command": "upgrade-check",
+  "ok": true,
+  "executable": "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\replaced-app-a23a3592\\runtime\\pythonw.exe",
+  "frozen": false,
+  "checks": [
+    {
+      "name": "启动日志不在应用包内",
+      "ok": true,
+      "detail": "日志=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\docs\\product-development\\evidence\\win-native-57b0c1085f47\\accept-workdir\\upgrade-logs\\启动日志.txt\n应用包=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\replaced-app-a23a3592"
+    },
+    {
+      "name": "旧方案还在且文件未被重写",
+      "ok": true,
+      "detail": "方案=['旧方案']"
+    },
+    {
+      "name": "旧全局偏好还在",
+      "ok": true,
+      "detail": "偏好=['旧全局偏好']"
+    },
+    {
+      "name": "最近空间还在且文件未被重写",
+      "ok": true,
+      "detail": "最近=['%USERPROFILE%\\\\Desktop\\\\归档盒-Windows-免安装\\\\win-accept-632f439\\\\docs\\\\product-development\\\\evidence\\\\win-native-57b0c1085f47\\\\accept-workdir\\\\upgrade\\\\old-space']"
+    },
+    {
+      "name": "旧历史可打开并撤销",
+      "ok": true,
+      "detail": "found=True restored=1 errors=[]"
+    },
+    {
+      "name": "范围外哨兵未变",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

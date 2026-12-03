@@ -1,0 +1,102 @@
+{
+    "zip":  "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\打包\\dist\\归档盒-1.8.3-57b0c1085f47-windows-x64.zip",
+    "extract_root":  "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47",
+    "app_root":  "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows",
+    "checks":  [
+                   {
+                       "name":  "exe",
+                       "ok":  true,
+                       "detail":  "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "runtime_pythonw",
+                       "ok":  true,
+                       "detail":  "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\runtime\\pythonw.exe"
+                   },
+                   {
+                       "name":  "identity",
+                       "ok":  true,
+                       "detail":  "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\app\\build_identity.json"
+                   },
+                   {
+                       "name":  "commit_not_unknown",
+                       "ok":  true,
+                       "detail":  "57b0c1085f4770b661e9ed935c2fb2efda54dd7e"
+                   },
+                   {
+                       "name":  "library_present",
+                       "ok":  true,
+                       "detail":  "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\资料库\\__init__.py"
+                   },
+                   {
+                       "name":  "smoke_imports",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "library_directory_help",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "imports_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "organize_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "reopen-undo_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "learning-agent_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "backup-roundtrip_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "upgrade-seed_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "upgrade-check_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\replaced-app-a23a3592\\归档盒.exe"
+                   },
+                   {
+                       "name":  "smoke-gui_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "package_unchanged",
+                       "ok":  true,
+                       "detail":  "before=4e4b6d265ebcc197aada41aad8df02f92acb1856d2999fb621c1eafaa34b7953 after=4e4b6d265ebcc197aada41aad8df02f92acb1856d2999fb621c1eafaa34b7953"
+                   },
+                   {
+                       "name":  "no_private_or_tests",
+                       "ok":  true,
+                       "detail":  "count=0"
+                   },
+                   {
+                       "name":  "no_log_in_package",
+                       "ok":  true,
+                       "detail":  "startup_log_in_package=False"
+                   }
+               ],
+    "version":  "1.8.3",
+    "commit":  "57b0c1085f4770b661e9ed935c2fb2efda54dd7e",
+    "fingerprint_before":  "4e4b6d265ebcc197aada41aad8df02f92acb1856d2999fb621c1eafaa34b7953",
+    "file_count_before":  4286,
+    "fingerprint_after":  "4e4b6d265ebcc197aada41aad8df02f92acb1856d2999fb621c1eafaa34b7953"
+}

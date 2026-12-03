@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "state": "complete",
+  "version_id": "000001",
+  "source_root": "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\docs\\product-development\\evidence\\win-native-57b0c1085f47\\accept-workdir\\backup\\source",
+  "source_identity": {
+    "dev": 5938211923962375315,
+    "ino": 1125899908392695
+  },
+  "created_at": "2026-12-03T14:01:20+00:00",
+  "note": "v1",
+  "metadata_support": {
+    "content": true,
+    "rel_path": true,
+    "size": true,
+    "sha256": true,
+    "mtime_ns": true,
+    "unix_mode": false,
+    "symlink_target": true,
+    "xattrs": false,
+    "acl": false,
+    "owner": false,
+    "creation_time": false,
+    "windows_attrs": false,
+    "note": "备份文件内容与可记录的路径、修改时间；不保证扩展属性、ACL、所有者或 Windows 创建时间。"
+  },
+  "file_count": 1,
+  "total_bytes": 17,
+  "new_bytes": 17,
+  "files": [
+    {
+      "rel_path": "docs/甲.txt",
+      "size": 17,
+      "sha256": "eceb683f3cdc032f92d15080bccb7f84fbb8bd8d30ae201486f87300e341faa7",
+      "mtime_ns": 1796306480132843800,
+      "mode": 438,
+      "object_ref": "ec/eceb683f3cdc032f92d15080bccb7f84fbb8bd8d30ae201486f87300e341faa7",
+      "is_symlink": false,
+      "link_target": ""
+    }
+  ],
+  "excluded": [],
+  "errors": []
+}

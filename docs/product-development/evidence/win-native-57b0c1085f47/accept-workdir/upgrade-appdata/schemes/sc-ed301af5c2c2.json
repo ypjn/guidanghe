@@ -1,0 +1,5883 @@
+{
+  "format": "archive-box-scheme",
+  "format_version": 1,
+  "scheme_id": "sc-ed301af5c2c2",
+  "name": "旧方案",
+  "description": "升级前就存在",
+  "exported_at": "2026-12-03T22:01:21",
+  "app": {
+    "name": "归档盒",
+    "version": "1.8.3"
+  },
+  "config_version": 2,
+  "counts": {
+    "semester_map": 8,
+    "top_direction": 7,
+    "semester_dirs": 25,
+    "generic_dirs": 1,
+    "keyword_rules": 550,
+    "long_term_rules": 0,
+    "long_term_enabled": 0
+  },
+  "config": {
+    "version": 2,
+    "semester_map": [
+      {
+        "source": "大一上",
+        "semester": "大一上",
+        "enabled": true
+      },
+      {
+        "source": "大一下",
+        "semester": "大一下",
+        "enabled": true
+      },
+      {
+        "source": "大二上",
+        "semester": "大二上",
+        "enabled": true
+      },
+      {
+        "source": "大二下",
+        "semester": "大二下",
+        "enabled": true
+      },
+      {
+        "source": "大三上",
+        "semester": "大三上",
+        "enabled": true
+      },
+      {
+        "source": "大三下",
+        "semester": "大三下",
+        "enabled": true
+      },
+      {
+        "source": "大四上",
+        "semester": "大四上",
+        "enabled": true
+      },
+      {
+        "source": "大四下",
+        "semester": "大四下",
+        "enabled": true
+      }
+    ],
+    "top_direction": [
+      {
+        "source": "校园事务",
+        "direction": "校园事务",
+        "enabled": true
+      },
+      {
+        "source": "Code",
+        "direction": "项目",
+        "enabled": true
+      },
+      {
+        "source": "代码",
+        "direction": "项目",
+        "enabled": true
+      },
+      {
+        "source": "项目",
+        "direction": "项目",
+        "enabled": true
+      },
+      {
+        "source": "个人项目灵感",
+        "direction": "项目",
+        "enabled": true
+      },
+      {
+        "source": "大创答辩",
+        "direction": "项目",
+        "enabled": true
+      },
+      {
+        "source": "实习",
+        "direction": "校园事务",
+        "enabled": true
+      }
+    ],
+    "semester_dirs": [
+      {
+        "semester": "大二上",
+        "source": "数据结构",
+        "direction": "课程",
+        "category": "数据结构",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "数据结构实验",
+        "direction": "课程",
+        "category": "数据结构",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "C++程序设计",
+        "direction": "课程",
+        "category": "C++程序设计",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "python",
+        "direction": "课程",
+        "category": "Python程序设计",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "概率论与数理统计",
+        "direction": "课程",
+        "category": "概率论与数理统计",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "计组",
+        "direction": "课程",
+        "category": "计算机组成原理",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "软件工程专业概论",
+        "direction": "课程",
+        "category": "软件工程专业概论",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "软概",
+        "direction": "课程",
+        "category": "软件工程专业概论",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "软件需求分析与设计",
+        "direction": "课程",
+        "category": "软件需求分析与设计",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "马克思主义基本原理",
+        "direction": "课程",
+        "category": "马克思主义基本原理",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "体育（轮滑）",
+        "direction": "课程",
+        "category": "体育（轮滑）",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "aigc2",
+        "direction": "课程",
+        "category": "AIGC（生成式人工智能）",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "线上课",
+        "direction": "课程",
+        "category": "线上课",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "周报",
+        "direction": "校园事务",
+        "category": "周报",
+        "enabled": true
+      },
+      {
+        "semester": "大二上",
+        "source": "siri",
+        "direction": "项目",
+        "category": "siri",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "AIGC",
+        "direction": "课程",
+        "category": "AIGC（生成式人工智能）",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "编程作业",
+        "direction": "课程",
+        "category": "程序设计基础",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "大英论文",
+        "direction": "课程",
+        "category": "大学英语",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "纲要",
+        "direction": "课程",
+        "category": "中国近现代史纲要",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "高数期末",
+        "direction": "课程",
+        "category": "高等数学",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "离散实验",
+        "direction": "课程",
+        "category": "离散数学",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "思政实践",
+        "direction": "课程",
+        "category": "思政实践",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "已完成期末",
+        "direction": "课程",
+        "category": "",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "国创赛",
+        "direction": "竞赛",
+        "category": "国创赛",
+        "enabled": true
+      },
+      {
+        "semester": "大一下",
+        "source": "2026年第十六届APMCM 亚太地区大学生数学建模竞赛（中文赛项）赛题发布",
+        "direction": "竞赛",
+        "category": "APMCM 数学建模",
+        "enabled": true
+      }
+    ],
+    "generic_dirs": [
+      {
+        "prefix": "附件-",
+        "direction": "校园事务",
+        "category": "通知",
+        "enabled": true
+      }
+    ],
+    "keyword_rules": [
+      {
+        "keywords": [
+          "java"
+        ],
+        "target": "程序设计(Java)",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "离散"
+        ],
+        "target": "离散数学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高数"
+        ],
+        "target": "高等数学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "概率"
+        ],
+        "target": "概率论与数理统计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "线代"
+        ],
+        "target": "线性代数",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大英"
+        ],
+        "target": "大学英语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "物理"
+        ],
+        "target": "大学物理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数据结构"
+        ],
+        "target": "数据结构",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "python"
+        ],
+        "target": "Python程序设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "c++"
+        ],
+        "target": "C++程序设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "aigc"
+        ],
+        "target": "AIGC（生成式人工智能）",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "思政"
+        ],
+        "target": "思政",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "subdir",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生机器人大赛ROBOMASTER系列赛",
+          "ROBOMASTER"
+        ],
+        "target": "全国大学生机器人大赛ROBOMASTER",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生机器人大赛ROBOCON系列赛",
+          "ROBOCON"
+        ],
+        "target": "全国大学生机器人大赛ROBOCON",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "挑战杯全国大学生课外学术科技作品竞赛",
+          "挑战杯课外学术科技作品"
+        ],
+        "target": "挑战杯全国大学生课外学术科技作品竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生节能减排社会实践与科技竞赛"
+        ],
+        "target": "全国大学生节能减排社会实践与科技竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生数字媒体科技作品及创意竞赛"
+        ],
+        "target": "全国大学生数字媒体科技作品及创意竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生生物医学工程创新设计竞赛"
+        ],
+        "target": "全国大学生生物医学工程创新设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生测绘学科创新创业智能大赛"
+        ],
+        "target": "全国大学生测绘学科创新创业智能大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国大学生工程实践与创新能力大赛"
+        ],
+        "target": "中国大学生工程实践与创新能力大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生信息安全与对抗技术竞赛"
+        ],
+        "target": "全国大学生信息安全与对抗技术竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国TRIZ杯大学生创新方法大赛",
+          "TRIZ杯",
+          "TRIZ"
+        ],
+        "target": "中国TRIZ杯大学生创新方法大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "ICPC国际大学生程序设计竞赛",
+          "ICPC"
+        ],
+        "target": "ICPC国际大学生程序设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "CCPC中国大学生程序设计竞赛",
+          "CCPC"
+        ],
+        "target": "CCPC中国大学生程序设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生集成电路创新创业大赛"
+        ],
+        "target": "全国大学生集成电路创新创业大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机械工程创新创意大赛-智能制造",
+          "智能制造大赛"
+        ],
+        "target": "中国大学生机械工程创新创意大赛-智能制造大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生化学实验创新设计竞赛"
+        ],
+        "target": "全国大学生化学实验创新设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国青年科普创新实验暨作品竞赛"
+        ],
+        "target": "全国青年科普创新实验暨作品竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生能源经济学术创意大赛"
+        ],
+        "target": "全国大学生能源经济学术创意大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生网络商务创新应用大赛"
+        ],
+        "target": "全国大学生网络商务创新应用大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生国土空间规划技能大赛"
+        ],
+        "target": "全国大学生国土空间规划技能大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "挑战杯中国大学生创业计划竞赛",
+          "挑战杯创业计划"
+        ],
+        "target": "挑战杯中国大学生创业计划竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生市场调查与分析大赛"
+        ],
+        "target": "全国大学生市场调查与分析大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生计算机系统能力大赛"
+        ],
+        "target": "全国大学生计算机系统能力大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全球校园人工智能算法精英大赛"
+        ],
+        "target": "全球校园人工智能算法精英大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "WUPENiCITY城市设计",
+          "城市设计学生作业国际竞赛"
+        ],
+        "target": "WUPENiCITY城市设计学生作业国际竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生不动产估价技能大赛"
+        ],
+        "target": "全国大学生不动产估价技能大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生机械创新设计大赛"
+        ],
+        "target": "全国大学生机械创新设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "RoboCup机器人世界杯",
+          "RoboCup"
+        ],
+        "target": "RoboCup机器人世界杯",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "先进成图技术与产品信息建模",
+          "先进成图"
+        ],
+        "target": "全国大学生先进成图技术与产品信息建模创新大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国三维数字化创新设计大赛"
+        ],
+        "target": "全国三维数字化创新设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国高校智能机器人创意大赛"
+        ],
+        "target": "中国高校智能机器人创意大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "iCAN大学生创新创业大赛",
+          "iCAN"
+        ],
+        "target": "iCAN大学生创新创业大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生土地国情调查大赛"
+        ],
+        "target": "全国大学生土地国情调查大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "城市可持续调研报告国际竞赛"
+        ],
+        "target": "WUPENiCity城市可持续调研报告国际竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "工业工程类专业优秀课程设计"
+        ],
+        "target": "全国工业工程类专业优秀课程设计",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生地球物理知识竞赛"
+        ],
+        "target": "全国大学生地球物理知识竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国周培源大学生力学竞赛",
+          "周培源"
+        ],
+        "target": "全国周培源大学生力学竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国大学生计算机设计大赛"
+        ],
+        "target": "中国大学生计算机设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国大学生计算机博弈大赛"
+        ],
+        "target": "中国大学生计算机博弈大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "未来设计师",
+          "全国高校数字艺术设计大赛"
+        ],
+        "target": "未来设计师·全国高校数字艺术设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国机器人及人工智能大赛"
+        ],
+        "target": "中国机器人及人工智能大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "嵌入式芯片与系统设计竞赛"
+        ],
+        "target": "全国大学生嵌入式芯片与系统设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "先进机器人及仿真技术大赛"
+        ],
+        "target": "先进机器人及仿真技术大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生物联网设计竞赛"
+        ],
+        "target": "全国大学生物联网设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高等院校绿色建筑技能大赛"
+        ],
+        "target": "高等院校绿色建筑技能大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国数字建筑创新应用大赛"
+        ],
+        "target": "全国数字建筑创新应用大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "勘探地球物理软件开发大赛"
+        ],
+        "target": "全国大学生勘探地球物理软件开发大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "世界大学生超级计算机竞赛",
+          "ASC"
+        ],
+        "target": "ASC世界大学生超级计算机竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国国际大学生创新大赛"
+        ],
+        "target": "中国国际大学生创新大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生电子设计竞赛"
+        ],
+        "target": "全国大学生电子设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生结构设计竞赛"
+        ],
+        "target": "全国大学生结构设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生智能汽车竞赛"
+        ],
+        "target": "全国大学生智能汽车竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生广告艺术大赛"
+        ],
+        "target": "全国大学生广告艺术大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生信息安全竞赛"
+        ],
+        "target": "全国大学生信息安全竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生数学建模竞赛"
+        ],
+        "target": "全国大学生数学建模竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际大学生数学建模竞赛",
+          "美国大学生数学建模竞赛"
+        ],
+        "target": "国际大学生数学建模竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生物流设计大赛"
+        ],
+        "target": "全国大学生物流设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生金相技能大赛",
+          "金相技能"
+        ],
+        "target": "全国大学生金相技能大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生光电设计竞赛"
+        ],
+        "target": "全国大学生光电设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生地质技能竞赛"
+        ],
+        "target": "全国大学生地质技能竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生生命科学竞赛",
+          "CULSC"
+        ],
+        "target": "全国大学生生命科学竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生物理实验竞赛"
+        ],
+        "target": "全国大学生物理实验竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国高校商业精英挑战赛"
+        ],
+        "target": "全国高校商业精英挑战赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生软件创新大赛",
+          "软件创新大赛"
+        ],
+        "target": "全国大学生软件创新大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生创新工程大赛"
+        ],
+        "target": "全国大学生创新工程大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生创新体验竞赛"
+        ],
+        "target": "全国大学生创新体验竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生冶金科技竞赛"
+        ],
+        "target": "全国大学生冶金科技竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生工业设计大赛"
+        ],
+        "target": "全国大学生工业设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生统计建模大赛"
+        ],
+        "target": "全国大学生统计建模大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数智化企业经营沙盘大赛"
+        ],
+        "target": "全国高等院校数智化企业经营沙盘大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国人居环境设计学年奖"
+        ],
+        "target": "中国人居环境设计学年奖",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生城市管理竞赛"
+        ],
+        "target": "全国大学生城市管理竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生模拟法庭竞赛"
+        ],
+        "target": "全国大学生模拟法庭竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国大学生物理学术竞赛"
+        ],
+        "target": "中国大学生物理学术竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "创新创业训练计划年会"
+        ],
+        "target": "全国大学生创新创业训练计划年会展示",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "服务外包创新创业大赛"
+        ],
+        "target": "中国大学生服务外包创新创业大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "过程装备实践与创新赛"
+        ],
+        "target": "中国大学生机械工程创新创意大赛-过程装备实践与创新赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料热处理创新创业赛"
+        ],
+        "target": "中国大学生机械工程创新创意大赛-材料热处理创新创业赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国好创意",
+          "全国数字艺术设计大赛"
+        ],
+        "target": "中国好创意暨全国数字艺术设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "睿抗机器人开发者大赛",
+          "RAICOM"
+        ],
+        "target": "睿抗机器人开发者大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际遗传工程机器大赛",
+          "iGEM"
+        ],
+        "target": "国际遗传工程机器大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "税收风险管控案例大赛"
+        ],
+        "target": "全国本科院校税收风险管控案例大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国企业模拟竞赛大赛"
+        ],
+        "target": "全国企业模拟竞赛大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "智能农业装备创新大赛"
+        ],
+        "target": "国际大学生智能农业装备创新大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "企业价值创造实战竞赛"
+        ],
+        "target": "全国高校企业价值创造实战竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机器人世界杯中国赛",
+          "中国机器人大赛"
+        ],
+        "target": "中国机器人大赛暨RoboCup中国赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "团体程序设计天梯赛"
+        ],
+        "target": "中国高校计算机大赛-团体程序设计天梯赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国软件杯",
+          "大学生软件设计大赛"
+        ],
+        "target": "中国软件杯大学生软件设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国水下机器人大赛",
+          "URPC"
+        ],
+        "target": "全国水下机器人大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生数学竞赛"
+        ],
+        "target": "全国大学生数学竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "讲思政课公开课展示"
+        ],
+        "target": "全国高校大学生讲思政课公开课展示活动",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "模拟炼钢-轧钢大赛",
+          "模拟炼钢"
+        ],
+        "target": "全国模拟炼钢-轧钢大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "世界模拟炼钢挑战赛"
+        ],
+        "target": "世界模拟炼钢挑战赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中华经典诵写讲大赛"
+        ],
+        "target": "中华经典诵写讲大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国工业智能挑战赛"
+        ],
+        "target": "中国工业智能挑战赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "全国大学生英语竞赛"
+        ],
+        "target": "全国大学生英语竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "两岸新锐设计竞赛",
+          "华灿奖"
+        ],
+        "target": "两岸新锐设计竞赛·华灿奖",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "创新、创意及创业",
+          "三创赛"
+        ],
+        "target": "全国大学生电子商务三创挑战赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中美青年创客大赛"
+        ],
+        "target": "中美青年创客大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "学生实践作品大赛"
+        ],
+        "target": "全国高等学校学生实践作品大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "铸造工艺设计赛"
+        ],
+        "target": "中国大学生机械工程创新创意大赛-铸造工艺设计赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "外研社·国才杯",
+          "外研社国才杯",
+          "国才杯"
+        ],
+        "target": "外研社·国才杯全国大学生外语能力大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "移动应用创新赛"
+        ],
+        "target": "中国高校计算机大赛-移动应用创新赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "网络技术挑战赛"
+        ],
+        "target": "中国高校计算机大赛-网络技术挑战赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "人工智能创意赛"
+        ],
+        "target": "中国高校计算机大赛-人工智能创意赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "华为ICT大赛",
+          "ICT大赛"
+        ],
+        "target": "华为ICT大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际商务谈判赛",
+          "MIB国际商务"
+        ],
+        "target": "全国MIB国际商务谈判赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大数据挑战赛"
+        ],
+        "target": "中国高校计算机大赛-大数据挑战赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "起重机创意赛"
+        ],
+        "target": "中国大学生机械工程创新创意大赛-起重机创意赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "戴森设计大奖",
+          "戴森"
+        ],
+        "target": "戴森设计大奖",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "米兰设计周"
+        ],
+        "target": "米兰设计周中国高校设计学科师生优秀作品展",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "21世纪杯"
+        ],
+        "target": "21世纪杯全国英语演讲比赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "失效分析赛"
+        ],
+        "target": "中国大学生机械工程创新创意大赛-失效分析赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "西门子杯"
+        ],
+        "target": "西门子杯中国智能制造挑战赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "百度之星"
+        ],
+        "target": "百度之星·程序设计大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "外教社杯"
+        ],
+        "target": "外教社杯全国高校学生跨文化能力大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数学建模"
+        ],
+        "target": "数学建模",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "省级竞赛"
+        ],
+        "target": "省级竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "校级竞赛"
+        ],
+        "target": "校级竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "蓝桥杯"
+        ],
+        "target": "蓝桥杯全国软件和信息技术专业人才大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "学创杯"
+        ],
+        "target": "学创杯全国大学生创业综合模拟大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大唐杯"
+        ],
+        "target": "大唐杯全国大学生新一代信息通信技术大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "霍普杯"
+        ],
+        "target": "霍普杯国际大学生建筑设计竞赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "寻是杯"
+        ],
+        "target": "寻是杯全国大学生公共管理决策模拟大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "工行杯"
+        ],
+        "target": "工行杯全国大学生金融科技创新大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "科云杯"
+        ],
+        "target": "科云杯全国大学生财会职业能力大赛",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "挑战杯"
+        ],
+        "target": "挑战杯",
+        "direction": "竞赛",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "毛泽东思想和中国特色社会主义理论体系概论",
+          "毛概"
+        ],
+        "target": "毛泽东思想和中国特色社会主义理论体系概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "习近平新时代中国特色社会主义思想概论",
+          "习思想"
+        ],
+        "target": "习近平新时代中国特色社会主义思想概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "Python程序设计",
+          "python"
+        ],
+        "target": "Python程序设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "马克思主义基本原理",
+          "马原"
+        ],
+        "target": "马克思主义基本原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "职业生涯与发展规划",
+          "就业指导"
+        ],
+        "target": "职业生涯与发展规划",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高分子材料成型加工"
+        ],
+        "target": "高分子材料成型加工",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "矿山压力与岩层控制"
+        ],
+        "target": "矿山压力与岩层控制",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "微机原理与接口技术"
+        ],
+        "target": "微机原理与接口技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "神经网络与深度学习"
+        ],
+        "target": "神经网络与深度学习",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "固体废物处理与处置"
+        ],
+        "target": "固体废物处理与处置",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "概率论与数理统计",
+          "概率论",
+          "数理统计",
+          "概率"
+        ],
+        "target": "概率论与数理统计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "Java程序设计",
+          "java"
+        ],
+        "target": "Java程序设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国近现代史纲要",
+          "近现代史纲要",
+          "史纲"
+        ],
+        "target": "中国近现代史纲要",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料现代分析方法"
+        ],
+        "target": "材料现代分析方法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "地理信息系统原理"
+        ],
+        "target": "地理信息系统原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机械制造技术基础"
+        ],
+        "target": "机械制造技术基础",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "互换性与技术测量"
+        ],
+        "target": "互换性与技术测量",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机械制造装备设计"
+        ],
+        "target": "机械制造装备设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电力系统继电保护"
+        ],
+        "target": "电力系统继电保护",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "传感器与检测技术"
+        ],
+        "target": "传感器与检测技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "单片机原理及应用"
+        ],
+        "target": "单片机原理及应用",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "形式语言与自动机"
+        ],
+        "target": "形式语言与自动机",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "土力学与基础工程"
+        ],
+        "target": "土力学与基础工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "环境工程微生物学"
+        ],
+        "target": "环境工程微生物学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大气污染控制工程"
+        ],
+        "target": "大气污染控制工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "物流与供应链管理"
+        ],
+        "target": "物流与供应链管理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "劳动与社会保障法"
+        ],
+        "target": "劳动与社会保障法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "热力学与统计物理"
+        ],
+        "target": "热力学与统计物理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "营养与食品卫生学"
+        ],
+        "target": "营养与食品卫生学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "计算机组成原理",
+          "计组"
+        ],
+        "target": "计算机组成原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数据结构与算法",
+          "数据结构"
+        ],
+        "target": "数据结构",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "C++程序设计",
+          "c++"
+        ],
+        "target": "C++程序设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "C语言程序设计",
+          "c语言"
+        ],
+        "target": "C语言程序设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "思想道德与法治",
+          "思修"
+        ],
+        "target": "思想道德与法治",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大学生心理健康"
+        ],
+        "target": "大学生心理健康",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "金属腐蚀与防护"
+        ],
+        "target": "金属腐蚀与防护",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "无机非金属材料"
+        ],
+        "target": "无机非金属材料",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "薄膜材料与技术"
+        ],
+        "target": "薄膜材料与技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "有色金属冶金学"
+        ],
+        "target": "有色金属冶金学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "矿井通风与安全"
+        ],
+        "target": "矿井通风与安全",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "遥感原理与应用"
+        ],
+        "target": "遥感原理与应用",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "液压与气压传动"
+        ],
+        "target": "液压与气压传动",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "制冷原理与设备"
+        ],
+        "target": "制冷原理与设备",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电磁场与电磁波"
+        ],
+        "target": "电磁场与电磁波",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "发电厂电气部分"
+        ],
+        "target": "发电厂电气部分",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "嵌入式系统设计"
+        ],
+        "target": "嵌入式系统设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "计算机控制技术"
+        ],
+        "target": "计算机控制技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "微波技术与天线"
+        ],
+        "target": "微波技术与天线",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "计算机体系结构"
+        ],
+        "target": "计算机体系结构",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "混凝土结构设计"
+        ],
+        "target": "混凝土结构设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "给排水管道系统"
+        ],
+        "target": "给排水管道系统",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "水污染控制工程"
+        ],
+        "target": "水污染控制工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "口腔解剖生理学"
+        ],
+        "target": "口腔解剖生理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "商业银行经营学"
+        ],
+        "target": "商业银行经营学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国民经济统计学"
+        ],
+        "target": "国民经济统计学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国现当代文学"
+        ],
+        "target": "中国现当代文学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "新闻采访与写作"
+        ],
+        "target": "新闻采访与写作",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "马克思主义哲学"
+        ],
+        "target": "马克思主义哲学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "翻译理论与实践"
+        ],
+        "target": "翻译理论与实践",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大学物理",
+          "普通物理",
+          "大物",
+          "物理作业",
+          "物理实验报告"
+        ],
+        "target": "大学物理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "程序设计基础"
+        ],
+        "target": "程序设计基础",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "人工智能导论"
+        ],
+        "target": "人工智能",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料科学基础"
+        ],
+        "target": "材料科学基础",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料物理性能"
+        ],
+        "target": "材料物理性能",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料力学性能"
+        ],
+        "target": "材料力学性能",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "塑性成形原理"
+        ],
+        "target": "塑性成形原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "粉末冶金原理"
+        ],
+        "target": "粉末冶金原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "纳米材料概论"
+        ],
+        "target": "纳米材料概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料表面工程"
+        ],
+        "target": "材料表面工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "冶金传输原理"
+        ],
+        "target": "冶金传输原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "冶金物理化学"
+        ],
+        "target": "冶金物理化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "金属压力加工"
+        ],
+        "target": "金属压力加工",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "勘查地球物理"
+        ],
+        "target": "勘查地球物理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "工程流体力学"
+        ],
+        "target": "工程流体力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机电传动控制"
+        ],
+        "target": "机电传动控制",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机械精度设计"
+        ],
+        "target": "机械精度设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "模拟电子技术"
+        ],
+        "target": "模拟电子技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数字电子技术"
+        ],
+        "target": "数字电子技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数字信号处理"
+        ],
+        "target": "数字信号处理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电力系统分析"
+        ],
+        "target": "电力系统分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电力电子技术"
+        ],
+        "target": "电力电子技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "自动控制原理"
+        ],
+        "target": "自动控制原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "现代控制理论"
+        ],
+        "target": "现代控制理论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "运动控制系统"
+        ],
+        "target": "运动控制系统",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "过程控制工程"
+        ],
+        "target": "过程控制工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数字通信原理"
+        ],
+        "target": "数字通信原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高频电子线路"
+        ],
+        "target": "高频电子线路",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "计算机图形学"
+        ],
+        "target": "计算机图形学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "自然语言处理"
+        ],
+        "target": "自然语言处理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "软件体系结构"
+        ],
+        "target": "软件体系结构",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "软件项目管理"
+        ],
+        "target": "软件项目管理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "土木工程施工"
+        ],
+        "target": "土木工程施工",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "路基路面工程"
+        ],
+        "target": "路基路面工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "道路勘测设计"
+        ],
+        "target": "道路勘测设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "建筑设计基础"
+        ],
+        "target": "建筑设计基础",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "城市规划原理"
+        ],
+        "target": "城市规划原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "环境影响评价"
+        ],
+        "target": "环境影响评价",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "化学反应工程"
+        ],
+        "target": "化学反应工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "化工分离工程"
+        ],
+        "target": "化工分离工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "天然药物化学"
+        ],
+        "target": "天然药物化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "妇产科护理学"
+        ],
+        "target": "妇产科护理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中医基础理论"
+        ],
+        "target": "中医基础理论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中级财务会计"
+        ],
+        "target": "中级财务会计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高级财务会计"
+        ],
+        "target": "高级财务会计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "消费者行为学"
+        ],
+        "target": "消费者行为学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际贸易实务"
+        ],
+        "target": "国际贸易实务",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际贸易理论"
+        ],
+        "target": "国际贸易理论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电子商务概论"
+        ],
+        "target": "电子商务概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "人力资源管理"
+        ],
+        "target": "人力资源管理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "项目管理概论"
+        ],
+        "target": "项目管理概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "管理信息系统"
+        ],
+        "target": "管理信息系统",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "民事诉讼法学"
+        ],
+        "target": "民事诉讼法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "刑事诉讼法学"
+        ],
+        "target": "刑事诉讼法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国古代文学"
+        ],
+        "target": "中国古代文学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国近现代史"
+        ],
+        "target": "中国近现代史",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "世界近现代史"
+        ],
+        "target": "世界近现代史",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "时间序列分析"
+        ],
+        "target": "时间序列分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数学物理方法"
+        ],
+        "target": "数学物理方法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "课程与教学论"
+        ],
+        "target": "课程与教学论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "教育研究方法"
+        ],
+        "target": "教育研究方法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "兽医微生物学"
+        ],
+        "target": "兽医微生物学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "食品微生物学"
+        ],
+        "target": "食品微生物学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "视觉传达设计"
+        ],
+        "target": "视觉传达设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "产品设计程序"
+        ],
+        "target": "产品设计程序",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "服装结构设计"
+        ],
+        "target": "服装结构设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "动画运动规律"
+        ],
+        "target": "动画运动规律",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "计算机网络",
+          "计网"
+        ],
+        "target": "计算机网络",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数据库系统",
+          "数据库"
+        ],
+        "target": "数据库系统",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大学英语",
+          "大英",
+          "英语听力",
+          "英语作文",
+          "英语作业",
+          "四级",
+          "六级",
+          "cet-4",
+          "cet-6",
+          "cet4",
+          "cet6"
+        ],
+        "target": "大学英语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "形势与政策",
+          "形策"
+        ],
+        "target": "形势与政策",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料热力学"
+        ],
+        "target": "材料热力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "金属材料学"
+        ],
+        "target": "金属材料学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "热处理原理"
+        ],
+        "target": "热处理原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "焊接冶金学"
+        ],
+        "target": "焊接冶金学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高分子化学"
+        ],
+        "target": "高分子化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高分子物理"
+        ],
+        "target": "高分子物理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "复合材料学"
+        ],
+        "target": "复合材料学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "钢铁冶金学"
+        ],
+        "target": "钢铁冶金学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "矿物加工学"
+        ],
+        "target": "矿物加工学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "构造地质学"
+        ],
+        "target": "构造地质学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "普通地质学"
+        ],
+        "target": "普通地质学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "摄影测量学"
+        ],
+        "target": "摄影测量学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大地测量学"
+        ],
+        "target": "大地测量学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "工程热力学"
+        ],
+        "target": "工程热力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "有限元分析"
+        ],
+        "target": "有限元分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "内燃机原理"
+        ],
+        "target": "内燃机原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "汽轮机原理"
+        ],
+        "target": "汽轮机原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "信号与系统"
+        ],
+        "target": "信号与系统",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电机与拖动"
+        ],
+        "target": "电机与拖动",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高电压技术"
+        ],
+        "target": "高电压技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "计算机视觉"
+        ],
+        "target": "计算机视觉",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "云计算技术"
+        ],
+        "target": "云计算技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "钢结构设计"
+        ],
+        "target": "钢结构设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "房屋建筑学"
+        ],
+        "target": "房屋建筑学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中外建筑史"
+        ],
+        "target": "中外建筑史",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "水质工程学"
+        ],
+        "target": "水质工程学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "工程水文学"
+        ],
+        "target": "工程水文学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "水工建筑物"
+        ],
+        "target": "水工建筑物",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "化工热力学"
+        ],
+        "target": "化工热力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "分子生物学"
+        ],
+        "target": "分子生物学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "细胞生物学"
+        ],
+        "target": "细胞生物学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "植物生理学"
+        ],
+        "target": "植物生理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "生物信息学"
+        ],
+        "target": "生物信息学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "生物统计学"
+        ],
+        "target": "生物统计学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "系统解剖学"
+        ],
+        "target": "系统解剖学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "局部解剖学"
+        ],
+        "target": "局部解剖学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "组织胚胎学"
+        ],
+        "target": "组织胚胎学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "病理生理学"
+        ],
+        "target": "病理生理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "卫生统计学"
+        ],
+        "target": "卫生统计学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "护理学基础"
+        ],
+        "target": "护理学基础",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "内科护理学"
+        ],
+        "target": "内科护理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "外科护理学"
+        ],
+        "target": "外科护理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "儿科护理学"
+        ],
+        "target": "儿科护理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "口腔内科学"
+        ],
+        "target": "口腔内科学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "口腔修复学"
+        ],
+        "target": "口腔修复学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中医诊断学"
+        ],
+        "target": "中医诊断学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "康复评定学"
+        ],
+        "target": "康复评定学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "医学影像学"
+        ],
+        "target": "医学影像学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "微观经济学"
+        ],
+        "target": "微观经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "宏观经济学"
+        ],
+        "target": "宏观经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "政治经济学"
+        ],
+        "target": "政治经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "计量经济学"
+        ],
+        "target": "计量经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "产业经济学"
+        ],
+        "target": "产业经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "发展经济学"
+        ],
+        "target": "发展经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际经济学"
+        ],
+        "target": "国际经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "区域经济学"
+        ],
+        "target": "区域经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "劳动经济学"
+        ],
+        "target": "劳动经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "货币银行学"
+        ],
+        "target": "货币银行学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "证券投资学"
+        ],
+        "target": "证券投资学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "金融市场学"
+        ],
+        "target": "金融市场学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "能源经济学"
+        ],
+        "target": "能源经济学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "会计学基础"
+        ],
+        "target": "会计学基础",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "市场营销学"
+        ],
+        "target": "市场营销学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "供应链管理"
+        ],
+        "target": "供应链管理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "管理学原理"
+        ],
+        "target": "管理学原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "组织行为学"
+        ],
+        "target": "组织行为学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "公共管理学"
+        ],
+        "target": "公共管理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "公共政策学"
+        ],
+        "target": "公共政策学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "行政管理学"
+        ],
+        "target": "行政管理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际经济法"
+        ],
+        "target": "国际经济法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "知识产权法"
+        ],
+        "target": "知识产权法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国法制史"
+        ],
+        "target": "中国法制史",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "语言学概论"
+        ],
+        "target": "语言学概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "新闻学概论"
+        ],
+        "target": "新闻学概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "传播学概论"
+        ],
+        "target": "传播学概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "广告学概论"
+        ],
+        "target": "广告学概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中国古代史"
+        ],
+        "target": "中国古代史",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "世界古代史"
+        ],
+        "target": "世界古代史",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "常微分方程"
+        ],
+        "target": "常微分方程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "偏微分方程"
+        ],
+        "target": "偏微分方程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "固体物理学"
+        ],
+        "target": "固体物理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "原子物理学"
+        ],
+        "target": "原子物理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "教育学原理"
+        ],
+        "target": "教育学原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "普通心理学"
+        ],
+        "target": "普通心理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "发展心理学"
+        ],
+        "target": "发展心理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "教育心理学"
+        ],
+        "target": "教育心理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "特殊教育学"
+        ],
+        "target": "特殊教育学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "作物栽培学"
+        ],
+        "target": "作物栽培学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "植物育种学"
+        ],
+        "target": "植物育种学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "动物营养学"
+        ],
+        "target": "动物营养学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "食品工艺学"
+        ],
+        "target": "食品工艺学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中外设计史"
+        ],
+        "target": "中外设计史",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "运动生理学"
+        ],
+        "target": "运动生理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "运动解剖学"
+        ],
+        "target": "运动解剖学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "运动训练学"
+        ],
+        "target": "运动训练学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "学校体育学"
+        ],
+        "target": "学校体育学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "操作系统"
+        ],
+        "target": "操作系统",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "离散数学",
+          "离散"
+        ],
+        "target": "离散数学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "线性代数",
+          "线代"
+        ],
+        "target": "线性代数",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高等数学",
+          "高数",
+          "微积分"
+        ],
+        "target": "高等数学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "软件工程"
+        ],
+        "target": "软件工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "软件需求"
+        ],
+        "target": "软件需求分析与设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "编译原理"
+        ],
+        "target": "编译原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "算法设计",
+          "算法分析"
+        ],
+        "target": "算法设计与分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数字逻辑",
+          "数字电路"
+        ],
+        "target": "数字逻辑",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "软件测试"
+        ],
+        "target": "软件测试",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "信息安全"
+        ],
+        "target": "信息安全",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "大学体育",
+          "体育课"
+        ],
+        "target": "大学体育",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "军事理论",
+          "军训"
+        ],
+        "target": "军事理论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "毕业设计",
+          "毕业论文",
+          "学位论文",
+          "毕设",
+          "开题报告"
+        ],
+        "target": "毕业设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料物理"
+        ],
+        "target": "材料物理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料化学"
+        ],
+        "target": "材料化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "固态相变"
+        ],
+        "target": "固态相变",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "铸造原理"
+        ],
+        "target": "铸造原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "功能材料"
+        ],
+        "target": "功能材料",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "金相分析"
+        ],
+        "target": "金相分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电冶金学"
+        ],
+        "target": "电冶金学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "凝固理论"
+        ],
+        "target": "凝固理论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "井巷工程"
+        ],
+        "target": "井巷工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "凿岩爆破"
+        ],
+        "target": "凿岩爆破",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "地球化学"
+        ],
+        "target": "地球化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "工程测量"
+        ],
+        "target": "工程测量",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "理论力学"
+        ],
+        "target": "理论力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "材料力学"
+        ],
+        "target": "材料力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "工程力学"
+        ],
+        "target": "工程力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "流体力学"
+        ],
+        "target": "流体力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机械原理"
+        ],
+        "target": "机械原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机械设计"
+        ],
+        "target": "机械设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数控技术"
+        ],
+        "target": "数控技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "振动力学"
+        ],
+        "target": "振动力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "汽车理论"
+        ],
+        "target": "汽车理论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "汽车构造"
+        ],
+        "target": "汽车构造",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "汽车设计"
+        ],
+        "target": "汽车设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "锅炉原理"
+        ],
+        "target": "锅炉原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电路原理"
+        ],
+        "target": "电路原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "通信原理"
+        ],
+        "target": "通信原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "移动通信"
+        ],
+        "target": "移动通信",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "光纤通信"
+        ],
+        "target": "光纤通信",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "模式识别"
+        ],
+        "target": "模式识别",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "人机交互"
+        ],
+        "target": "人机交互",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "汇编语言"
+        ],
+        "target": "汇编语言",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数据挖掘"
+        ],
+        "target": "数据挖掘",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "机器学习"
+        ],
+        "target": "机器学习",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "深度学习"
+        ],
+        "target": "深度学习",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "结构力学"
+        ],
+        "target": "结构力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "弹性力学"
+        ],
+        "target": "弹性力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "工程地质"
+        ],
+        "target": "工程地质",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "桥梁工程"
+        ],
+        "target": "桥梁工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "城市设计"
+        ],
+        "target": "城市设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "建筑物理"
+        ],
+        "target": "建筑物理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "环境监测"
+        ],
+        "target": "环境监测",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "无机化学"
+        ],
+        "target": "无机化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "有机化学"
+        ],
+        "target": "有机化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "分析化学"
+        ],
+        "target": "分析化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "物理化学"
+        ],
+        "target": "物理化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "结构化学"
+        ],
+        "target": "结构化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "化工原理"
+        ],
+        "target": "化工原理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "化工设计"
+        ],
+        "target": "化工设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "仪器分析"
+        ],
+        "target": "仪器分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "生物化学"
+        ],
+        "target": "生物化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "微生物学"
+        ],
+        "target": "微生物学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "药物化学"
+        ],
+        "target": "药物化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "药物分析"
+        ],
+        "target": "药物分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "妇产科学"
+        ],
+        "target": "妇产科学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "神经病学"
+        ],
+        "target": "神经病学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "精神病学"
+        ],
+        "target": "精神病学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "传染病学"
+        ],
+        "target": "传染病学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "预防医学"
+        ],
+        "target": "预防医学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "流行病学"
+        ],
+        "target": "流行病学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际金融"
+        ],
+        "target": "国际金融",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "公司金融"
+        ],
+        "target": "公司金融",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "金融工程"
+        ],
+        "target": "金融工程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "成本会计"
+        ],
+        "target": "成本会计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "管理会计"
+        ],
+        "target": "管理会计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "财务管理"
+        ],
+        "target": "财务管理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "经济法学"
+        ],
+        "target": "经济法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际结算"
+        ],
+        "target": "国际结算",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "战略管理"
+        ],
+        "target": "战略管理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "运营管理"
+        ],
+        "target": "运营管理",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "行政法学"
+        ],
+        "target": "行政法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "国际法学"
+        ],
+        "target": "国际法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "古代汉语"
+        ],
+        "target": "古代汉语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "现代汉语"
+        ],
+        "target": "现代汉语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "外国文学"
+        ],
+        "target": "外国文学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "文学概论"
+        ],
+        "target": "文学概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "基础写作"
+        ],
+        "target": "基础写作",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "史学概论"
+        ],
+        "target": "史学概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "哲学概论"
+        ],
+        "target": "哲学概论",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "综合英语"
+        ],
+        "target": "综合英语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "英语语法"
+        ],
+        "target": "英语语法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "英语写作"
+        ],
+        "target": "英语写作",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "英汉笔译"
+        ],
+        "target": "英汉笔译",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "交替传译"
+        ],
+        "target": "交替传译",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "英美文学"
+        ],
+        "target": "英美文学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "基础日语"
+        ],
+        "target": "基础日语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "基础法语"
+        ],
+        "target": "基础法语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "基础德语"
+        ],
+        "target": "基础德语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "基础俄语"
+        ],
+        "target": "基础俄语",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数学分析"
+        ],
+        "target": "数学分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "高等代数"
+        ],
+        "target": "高等代数",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "解析几何"
+        ],
+        "target": "解析几何",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "复变函数"
+        ],
+        "target": "复变函数",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "实变函数"
+        ],
+        "target": "实变函数",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "泛函分析"
+        ],
+        "target": "泛函分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "近世代数"
+        ],
+        "target": "近世代数",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "微分几何"
+        ],
+        "target": "微分几何",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "数值分析"
+        ],
+        "target": "数值分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "随机过程"
+        ],
+        "target": "随机过程",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "回归分析"
+        ],
+        "target": "回归分析",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "抽样技术"
+        ],
+        "target": "抽样技术",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "量子力学"
+        ],
+        "target": "量子力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电动力学"
+        ],
+        "target": "电动力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "食品化学"
+        ],
+        "target": "食品化学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "设计素描"
+        ],
+        "target": "设计素描",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "设计色彩"
+        ],
+        "target": "设计色彩",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "平面构成"
+        ],
+        "target": "平面构成",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "立体构成"
+        ],
+        "target": "立体构成",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "色彩构成"
+        ],
+        "target": "色彩构成",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "字体设计"
+        ],
+        "target": "字体设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "标志设计"
+        ],
+        "target": "标志设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "环境设计"
+        ],
+        "target": "环境设计",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "采矿学"
+        ],
+        "target": "采矿学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "选矿学"
+        ],
+        "target": "选矿学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "矿物学"
+        ],
+        "target": "矿物学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "岩石学"
+        ],
+        "target": "岩石学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "矿床学"
+        ],
+        "target": "矿床学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "地史学"
+        ],
+        "target": "地史学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "测量学"
+        ],
+        "target": "测量学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "传热学"
+        ],
+        "target": "传热学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "电机学"
+        ],
+        "target": "电机学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "密码学"
+        ],
+        "target": "密码学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "土力学"
+        ],
+        "target": "土力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "水力学"
+        ],
+        "target": "水力学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "遗传学"
+        ],
+        "target": "遗传学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "免疫学"
+        ],
+        "target": "免疫学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "生态学"
+        ],
+        "target": "生态学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "动物学"
+        ],
+        "target": "动物学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "药剂学"
+        ],
+        "target": "药剂学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "药理学"
+        ],
+        "target": "药理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "生药学"
+        ],
+        "target": "生药学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "生理学"
+        ],
+        "target": "生理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "病理学"
+        ],
+        "target": "病理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "诊断学"
+        ],
+        "target": "诊断学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "内科学"
+        ],
+        "target": "内科学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "外科学"
+        ],
+        "target": "外科学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "儿科学"
+        ],
+        "target": "儿科学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "中药学"
+        ],
+        "target": "中药学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "方剂学"
+        ],
+        "target": "方剂学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "针灸学"
+        ],
+        "target": "针灸学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "财政学"
+        ],
+        "target": "财政学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "投资学"
+        ],
+        "target": "投资学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "保险学"
+        ],
+        "target": "保险学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "审计学"
+        ],
+        "target": "审计学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "经济法"
+        ],
+        "target": "经济法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "统计学"
+        ],
+        "target": "统计学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "法理学"
+        ],
+        "target": "法理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "宪法学"
+        ],
+        "target": "宪法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "民法学"
+        ],
+        "target": "民法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "刑法学"
+        ],
+        "target": "刑法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "商法学"
+        ],
+        "target": "商法学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "伦理学"
+        ],
+        "target": "伦理学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "逻辑学"
+        ],
+        "target": "逻辑学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "运筹学"
+        ],
+        "target": "运筹学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "土壤学"
+        ],
+        "target": "土壤学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "税法"
+        ],
+        "target": "税法",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "光学"
+        ],
+        "target": "光学",
+        "direction": "课程",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "入党申请",
+          "入党积极分子",
+          "入党"
+        ],
+        "target": "入党",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "入团",
+          "团支部",
+          "优秀团员",
+          "团优"
+        ],
+        "target": "团务",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "综合测评",
+          "综测"
+        ],
+        "target": "综测",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "社会实践"
+        ],
+        "target": "社会实践",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "志愿服务",
+          "志愿时长",
+          "志愿者"
+        ],
+        "target": "志愿服务",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "在读证明",
+          "学籍证明"
+        ],
+        "target": "证明",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "第二课堂"
+        ],
+        "target": "第二课堂",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "学生会",
+          "社团活动",
+          "社团"
+        ],
+        "target": "社团与学生会",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "班会",
+          "班级文档"
+        ],
+        "target": "班级",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "实习报告"
+        ],
+        "target": "实习",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "奖学金"
+        ],
+        "target": "奖学金",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "助学金"
+        ],
+        "target": "助学金",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "成绩单"
+        ],
+        "target": "成绩单",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "请假"
+        ],
+        "target": "请假",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "周报"
+        ],
+        "target": "周报",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      },
+      {
+        "keywords": [
+          "通知"
+        ],
+        "target": "通知",
+        "direction": "校园事务",
+        "scope": "path",
+        "trigger": "unmatched",
+        "enabled": true
+      }
+    ],
+    "long_term_rules": []
+  }
+}

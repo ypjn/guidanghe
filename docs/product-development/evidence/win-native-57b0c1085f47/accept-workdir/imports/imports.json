@@ -1,0 +1,113 @@
+{
+  "command": "imports",
+  "ok": true,
+  "executable": "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\runtime\\pythonw.exe",
+  "frozen": false,
+  "checks": [
+    {
+      "name": "启动日志不在应用包内",
+      "ok": true,
+      "detail": "日志=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\docs\\product-development\\evidence\\win-native-57b0c1085f47\\accept-workdir\\imports\\logs\\启动日志.txt\n应用包=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows"
+    },
+    {
+      "name": "加载 learning",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 learning_dialog",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 agent",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 agent_dialog",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 ocr_engine",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 app_metadata",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 preferences",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 content_extract",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 backup_dialog",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 backup_worker",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 backup_service",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 volume_identity",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 ai_consult",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 ai_consult_dialog",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 consult_chat_format",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 relation_graph",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 index_service",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 content_search",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 ui_theme",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "加载 media_hints",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

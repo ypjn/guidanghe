@@ -1,0 +1,7 @@
+test_normal_write_still_works (__main__.RecentSpacesWriteFailTest.test_normal_write_still_works) ... ok
+test_write_failure_raises_quickly_and_keeps_old_file (__main__.RecentSpacesWriteFailTest.test_write_failure_raises_quickly_and_keeps_old_file) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.025s
+
+OK

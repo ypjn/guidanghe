@@ -1,0 +1,2 @@
+message: 无法写入最近空间记录：%USERPROFILE%\AppData\Local\Temp\recent_repro_zyg40yul\blocked\recent_spaces.json
+{"result": "RecentSpacesError", "elapsed_s": 0.001, "open_denied_calls": 20}

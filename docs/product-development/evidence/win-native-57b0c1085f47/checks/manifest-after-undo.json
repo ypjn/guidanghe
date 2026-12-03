@@ -1,0 +1,46 @@
+[
+    {
+        "rel":  "2026秋 大学英语 讲义 复习.md",
+        "sha256":  "ce94f06458ed66658166b5502b6a23454947cb21cf82a919d87c91bbe040b6cd"
+    },
+    {
+        "rel":  "2026秋 大学英语 讲义.txt",
+        "sha256":  "c291f476d280b68dfbc762c7f0431da86a45d2f8c8d3edb0f79ab5109afe2f14"
+    },
+    {
+        "rel":  "2026秋 高等数学 作业 1.txt",
+        "sha256":  "163dc2a6f762adf056d63047a6f30b0669536a8b7b7089caed4d1c8b959fd2b2"
+    },
+    {
+        "rel":  "2026秋 高等数学 作业 2.txt",
+        "sha256":  "9cfe48250af80a49d2bafa28d97b277fbcd48a4a5c32f6747924a511b90f2331"
+    },
+    {
+        "rel":  "不整理的目录/保护 数据.txt",
+        "sha256":  "83b6bae48076880b24cbdcfc7ab522bf7a93f21e4e9b2eef496fbb0a7c2473cc"
+    },
+    {
+        "rel":  "不整理的目录/保护 说明.txt",
+        "sha256":  "297356136f44086ee85e1c7aa0fcc6b686378f47ea19ecdef973c6a1200219b8"
+    },
+    {
+        "rel":  "同名 文件夹 甲/报告.txt",
+        "sha256":  "0ebc905efb2d0b0d27bd2832cab485e0e139e6e42c137b8da2cd7e44d7372949"
+    },
+    {
+        "rel":  "同名 文件夹 甲/数据 表.txt",
+        "sha256":  "5c5db3d6906f217716f1681de7fcf94e4c4d5a281c43769d7fc8a5996659dced"
+    },
+    {
+        "rel":  "同名 文件夹 乙/报告.txt",
+        "sha256":  "7f82d7073151a2ef15b4f3d31cca33cc911a15169641d6fa5697b872bb782340"
+    },
+    {
+        "rel":  "未分类 备忘 A.txt",
+        "sha256":  "146e498dae71de6394ecdde2d82ebb44a99ea5f07b60054302dbab84666f67ba"
+    },
+    {
+        "rel":  "未分类 备忘 B.txt",
+        "sha256":  "2e3dc9419ecae12b8375277e6b82a11979b28e159108519041665e5e34b37a0f"
+    }
+]

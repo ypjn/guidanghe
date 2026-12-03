@@ -1,0 +1,28 @@
+{
+  "command": "organize",
+  "ok": true,
+  "executable": "%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows\\runtime\\pythonw.exe",
+  "frozen": false,
+  "checks": [
+    {
+      "name": "启动日志不在应用包内",
+      "ok": true,
+      "detail": "日志=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\docs\\product-development\\evidence\\win-native-57b0c1085f47\\accept-workdir\\organize\\logs\\启动日志.txt\n应用包=%USERPROFILE%\\Desktop\\归档盒-Windows-免安装\\win-accept-632f439\\.tmp\\accept-extract-57b0c1085f47\\归档盒-windows"
+    },
+    {
+      "name": "预览包含样本",
+      "ok": true,
+      "detail": "计划项=1"
+    },
+    {
+      "name": "确认后完成移动",
+      "ok": true,
+      "detail": "moved=1 errors=[]"
+    },
+    {
+      "name": "历史记下批次与校验值",
+      "ok": true,
+      "detail": "批次=[1] sha=b6363b8653ff73f0c5bec53e6dd6e6995797c42506c2af3405f3e8a1aa89cb4d"
+    }
+  ]
+}
