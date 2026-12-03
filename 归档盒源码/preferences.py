@@ -260,6 +260,17 @@ def _open(path: str) -> sqlite3.Connection:
     if parent:
         os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(path, timeout=10)
+    try:
+        _prepare(conn)
+    except Exception:
+        # 库损坏或迁移失败：必须立即关闭，否则句柄要等垃圾回收才释放，
+        # Windows 上会一直占用文件，无法删除或替换。
+        conn.close()
+        raise
+    return conn
+
+
+def _prepare(conn: sqlite3.Connection) -> None:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.executescript(_SCHEMA)
@@ -279,7 +290,6 @@ def _open(path: str) -> sqlite3.Connection:
         if col not in cols:
             conn.execute(f"ALTER TABLE preferences ADD COLUMN {col} {decl}")
     conn.commit()
-    return conn
 
 
 def _row_to_pref(row: sqlite3.Row) -> Preference:
@@ -306,10 +316,19 @@ def _row_to_pref(row: sqlite3.Row) -> Preference:
         space_root=row["space_root"] or "",
         reason=row["reason"] or "",
         confirmed_at=row["confirmed_at"] or "",
-        confirmed_source_rel=row["confirmed_source_rel"] or "",
+        confirmed_source_rel=_portable_rel(row["confirmed_source_rel"]),
         source_kind=row["source_kind"] or SOURCE_USER,
         sort_order=int(row["sort_order"] or 0),
     )
+
+
+def _portable_rel(text) -> str:
+    """偏好库里的相对路径统一用 /，与 source_path 一致。
+
+    偏好库会随配置同步到其他设备，Windows 的反斜杠在写入和读取时都转换，
+    避免平台分隔符混入库里。POSIX 上这是空操作。
+    """
+    return (text or "").replace(os.sep, "/")
 
 
 def _pref_values(pref: Preference) -> tuple:
@@ -321,7 +340,7 @@ def _pref_values(pref: Preference) -> tuple:
         pref.inner_mode, pref.inner_path or "",
         1 if pref.enabled else 0, pref.scope, pref.space_root or "",
         pref.reason or "", pref.confirmed_at or "",
-        pref.confirmed_source_rel or "", pref.source_kind,
+        _portable_rel(pref.confirmed_source_rel), pref.source_kind,
         int(pref.sort_order or 0),
     )
 
