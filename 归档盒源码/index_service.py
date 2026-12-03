@@ -562,9 +562,12 @@ def _exclude_reason(rel: str, policy: dict) -> str:
 
 
 def _reuse_without_reread(identity: dict) -> bool:
-    """Windows 的 ctime 是创建时间，不能用来证明内容没变。"""
-    if os.name == "nt":
-        return False
+    """身份里有状态变更时间即可复用，不必重读内容。
+
+    POSIX 的 ctime 每次改写都会更新；Windows 的 ctime_ns 是 NTFS ChangeTime
+    （scan_cache._windows_change_time_ns），同样随改写更新。读不到 ChangeTime
+    时 file_identity 直接返回 None，走重新计算，所以这里不再需要按系统区分。
+    """
     return bool(identity.get("ctime_ns"))
 
 

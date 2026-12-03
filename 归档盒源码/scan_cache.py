@@ -41,20 +41,44 @@ def _inside_root(path: str, root: str) -> bool:
         return False
 
 
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _is_link_like(path: str) -> bool:
+    """符号链接、Windows 联接点或其他重解析点都算链接；不存在的路径返回 False。"""
+    if os.path.islink(path):
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    if is_junction is not None and is_junction(path):
+        return True
+    try:
+        attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return bool(attrs & _REPARSE_POINT)
+
+
 def _open_organizer(root: str):
     """安全打开 .organizer 目录，返回 (fd, 路径)。
 
-    先拒绝符号链接和空间外路径，再用 O_NOFOLLOW 打开，并把打开后的
+    先拒绝符号链接、联接点和空间外路径，再用 O_NOFOLLOW 打开，并把打开后的
     inode 与当前 lstat 结果比对。即使调用方随后把 .organizer 换成空间外
     符号链接，后续写入也只会落在已打开的这个目录里。
+
+    Windows 不能用 os.open 打开目录句柄，也不支持 dir_fd，此时返回
+    (None, 路径)：调用方改用路径写入，写前写后都由 _verify_organizer 核对。
     """
     org = os.path.join(os.path.abspath(root), ORGANIZER_DIR)
-    if os.path.islink(org):
+    if _is_link_like(org):
         raise OSError("缓存目录是符号链接，未写入")
     if not os.path.isdir(org):
         raise OSError("缓存目录不是目录，未写入")
     if not _inside_root(org, root):
         raise OSError("缓存目录在整理空间外，未写入")
+    if os.name == "nt":
+        return None, org
     flags = os.O_RDONLY
     flags |= getattr(os, "O_DIRECTORY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0)
@@ -70,31 +94,116 @@ def _open_organizer(root: str):
     return fd, org
 
 
-def _verify_organizer(fd: int, org: str, root: str) -> None:
-    """最终替换前再核对一次：fd 仍是当前路径，且仍在整理空间内。"""
-    opened = os.fstat(fd)
-    current = os.lstat(org)
-    if (opened.st_dev != current.st_dev or opened.st_ino != current.st_ino
-            or stat.S_ISLNK(current.st_mode)):
-        raise OSError("缓存目录在写入前被替换，未写入")
+def _verify_organizer(fd, org: str, root: str) -> None:
+    """最终替换前再核对一次：目录仍在整理空间内、不是链接。
+
+    POSIX 上还要求 fd 仍指向当前路径；Windows（fd 为 None）只能按路径核对。
+    """
+    if fd is None:
+        if _is_link_like(org) or not os.path.isdir(org):
+            raise OSError("缓存目录在写入前被替换，未写入")
+    else:
+        opened = os.fstat(fd)
+        current = os.lstat(org)
+        if (opened.st_dev != current.st_dev or opened.st_ino != current.st_ino
+                or stat.S_ISLNK(current.st_mode)):
+            raise OSError("缓存目录在写入前被替换，未写入")
     if not _inside_root(org, root):
         raise OSError("缓存目录在写入前离开整理空间，未写入")
 
 
+_FILETIME_UNIX_EPOCH_100NS = 116444736000000000  # 1601-01-01 到 1970-01-01，单位 100 纳秒
+_UINT64_MOD = 1 << 64
+
+
+def _signed64(value) -> int:
+    """Windows 的 st_dev/st_ino 是无符号 64 位，SQLite INTEGER 是有符号 64 位。
+    大于等于 2^63 的值减去 2^64（双补码），一一映射，比较和唯一性都不变。"""
+    value = int(value)
+    return value - _UINT64_MOD if value >= (1 << 63) else value
+
+
+def _windows_change_time_ns(path: str):
+    """读取 NTFS 的 ChangeTime（内容或元数据改动时更新，os.utime 无法还原）。
+
+    Windows 上 os.stat 的 st_ctime 是创建时间，改写内容不会变化，不能用来判断
+    文件是否改过。读不出（无权限、被独占锁定、文件系统不提供）返回 None，
+    调用方按未命中处理，即回退为重新计算。
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class FileBasicInfo(ctypes.Structure):
+        _fields_ = [
+            ("CreationTime", ctypes.c_longlong),
+            ("LastAccessTime", ctypes.c_longlong),
+            ("LastWriteTime", ctypes.c_longlong),
+            ("ChangeTime", ctypes.c_longlong),
+            ("FileAttributes", wintypes.DWORD),
+        ]
+
+    generic_read = 0x80000000
+    share_all = 0x00000007          # READ | WRITE | DELETE
+    open_existing = 3
+    open_reparse_point = 0x00200000  # 不跟随链接，读取链接自身
+    file_basic_info_class = 0        # FILE_INFO_BY_HANDLE_CLASS::FileBasicInfo
+    invalid_handle = ctypes.c_void_p(-1).value
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                            ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                            ctypes.c_void_p]
+    create_file.restype = ctypes.c_void_p
+    get_info = kernel32.GetFileInformationByHandleEx
+    get_info.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                         wintypes.DWORD]
+    get_info.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [ctypes.c_void_p]
+    close_handle.restype = wintypes.BOOL
+
+    handle = create_file(path, generic_read, share_all, None, open_existing,
+                         open_reparse_point, None)
+    if handle is None or handle == invalid_handle:
+        return None
+    try:
+        info = FileBasicInfo()
+        ok = get_info(handle, file_basic_info_class, ctypes.byref(info),
+                      ctypes.sizeof(info))
+        if not ok or not info.ChangeTime:
+            return None
+        # FILETIME 是 1601 年起的 100 纳秒计数：换算成 Unix 纪元的纳秒，
+        # 与 st_mtime_ns 同一量纲，且在 SQLite INTEGER 范围内。
+        return (int(info.ChangeTime) - _FILETIME_UNIX_EPOCH_100NS) * 100
+    finally:
+        close_handle(handle)
+
+
 def file_identity(path: str):
-    """读取普通文件的稳定身份；符号链接、目录、读失败都返回 None。"""
+    """读取普通文件的稳定身份；符号链接、目录、读失败都返回 None。
+
+    ctime_ns：POSIX 为状态变更时间；Windows 为 NTFS ChangeTime。
+    """
     try:
         info = os.lstat(path)
     except OSError:
         return None
     if not stat.S_ISREG(info.st_mode):
         return None
+    if os.name == "nt":
+        change_ns = _windows_change_time_ns(path)
+        if change_ns is None:
+            return None
+        ctime_ns = change_ns
+    else:
+        ctime_ns = int(info.st_ctime_ns)
     return {
-        "dev": int(info.st_dev),
-        "ino": int(info.st_ino),
+        "dev": _signed64(info.st_dev),
+        "ino": _signed64(info.st_ino),
         "size": int(info.st_size),
         "mtime_ns": int(info.st_mtime_ns),
-        "ctime_ns": int(info.st_ctime_ns),
+        "ctime_ns": ctime_ns,
     }
 
 
@@ -119,7 +228,7 @@ def _valid_record(record) -> bool:
 def load(root: str):
     """返回 (files, note)。files 是 rel_path -> 记录；note 是回退原因。"""
     path = cache_path(root)
-    if os.path.islink(path):
+    if _is_link_like(path):
         return {}, "缓存是符号链接，已回退全量扫描"
     if not os.path.isfile(path):
         return {}, ""
@@ -152,9 +261,13 @@ def load(root: str):
 def save(root: str, files: dict) -> None:
     """原子写入缓存；写入前后都核对实际目录，绝不落到整理空间外。
 
-    用目录 fd 和 dir_fd 版本的 open/replace：临时文件与最终文件都只在
+    POSIX 用目录 fd 和 dir_fd 版本的 open/replace：临时文件与最终文件都只在
     已打开、已核对的 .organizer 目录里创建。若 .organizer 在检查后被换成
     符号链接或另一个目录，最终核对会失败，空间外文件保持原样。
+
+    Windows 没有目录 fd，改用路径写入：创建临时文件前、替换前各核对一次
+    （不是链接/联接点、在空间内）。两次核对之间仍有极小的竞争窗口；缓存只
+    加速扫描，执行前仍按 SHA-256 逐项核验，不会因此误移动文件。
     """
     org_dir = os.path.join(os.path.abspath(root), ORGANIZER_DIR)
     try:
@@ -162,20 +275,29 @@ def save(root: str, files: dict) -> None:
     except FileExistsError:
         pass
     fd, org = _open_organizer(root)
-    temp_name = ""
+    temp_name = ""  # 临时文件名（相对 .organizer）；fd 为 None 时用路径写入
     try:
+        final_path = os.path.join(org, CACHE_FILENAME)
         # 原有拒绝：缓存文件本身是符号链接时不写。
-        try:
-            existing = os.stat(CACHE_FILENAME, dir_fd=fd,
-                               follow_symlinks=False)
-            if stat.S_ISLNK(existing.st_mode):
-                raise OSError("缓存文件是符号链接，未写入")
-        except FileNotFoundError:
-            pass
+        if fd is not None:
+            try:
+                existing = os.stat(CACHE_FILENAME, dir_fd=fd,
+                                   follow_symlinks=False)
+                if stat.S_ISLNK(existing.st_mode):
+                    raise OSError("缓存文件是符号链接，未写入")
+            except FileNotFoundError:
+                pass
+        elif _is_link_like(final_path):
+            raise OSError("缓存文件是符号链接，未写入")
 
         temp_name = f".scan_cache-{os.getpid()}-{secrets.token_hex(6)}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        tfd = os.open(temp_name, flags, 0o600, dir_fd=fd)
+        if fd is not None:
+            tfd = os.open(temp_name, flags, 0o600, dir_fd=fd)
+        else:
+            # 路径写入：创建临时文件前先核对，避免目录已换成空间外联接点时落盘
+            _verify_organizer(None, org, root)
+            tfd = os.open(os.path.join(org, temp_name), flags, 0o600)
         payload = {
             "version": CACHE_VERSION,
             "text_version": TEXT_VERSION,
@@ -189,23 +311,31 @@ def save(root: str, files: dict) -> None:
 
         # 最终替换前再核对：fd 仍是当前 .organizer，且仍在整理空间内。
         _verify_organizer(fd, org, root)
-        os.replace(temp_name, CACHE_FILENAME,
-                   src_dir_fd=fd, dst_dir_fd=fd)
+        if fd is not None:
+            os.replace(temp_name, CACHE_FILENAME,
+                       src_dir_fd=fd, dst_dir_fd=fd)
+        else:
+            os.replace(os.path.join(org, temp_name), final_path)
         temp_name = ""
-        try:
-            os.fsync(fd)
-        except OSError:
-            pass
+        if fd is not None:
+            try:
+                os.fsync(fd)
+            except OSError:
+                pass
         if not _inside_root(os.path.join(org, CACHE_FILENAME), root):
             # 理论上 dir_fd 已保证；若仍异常，明确失败而不是静默成功。
             raise OSError("缓存最终路径离开整理空间")
     finally:
         if temp_name:
             try:
-                os.unlink(temp_name, dir_fd=fd)
+                if fd is not None:
+                    os.unlink(temp_name, dir_fd=fd)
+                else:
+                    os.unlink(os.path.join(org, temp_name))
             except OSError:
                 pass
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def entry(identity: dict, sha256: str = "", text: str | None = None,
