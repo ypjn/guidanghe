@@ -25,6 +25,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["ARCHIVEBOX_APP_DIR"] = tempfile.mkdtemp(prefix="stage6_app_")
 os.environ["ARCHIVEBOX_SCHEME_DIR"] = tempfile.mkdtemp(prefix="stage6_scheme_")
 os.environ["ARCHIVEBOX_RECENT_FILE"] = tempfile.mktemp(prefix="stage6_recent_")
+# 日志也指向临时目录：否则开发模式下 启动日志.txt 会写进源码目录
+os.environ["ARCHIVEBOX_LOG_DIR"] = tempfile.mkdtemp(prefix="stage6_log_")
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if SRC not in sys.path:
@@ -56,6 +58,11 @@ def process(seconds: float = 0.02):
     while time.time() < end:
         APP.processEvents()
         time.sleep(0.005)
+
+
+def _p(path):
+    """Windows 的 rel_path 用反斜杠，测试的字面量用 /：比较前统一成 /。"""
+    return str(path).replace("\\", "/")
 
 
 def wait_until(predicate, timeout: float = 60.0) -> bool:
@@ -164,7 +171,7 @@ def close_window(win):
 
 def ask(win, instruction):
     """从主窗口打开 AI 管家并完成一次查找。"""
-    win.on_agent()
+    win.on_agent_quick()
     dlg = win._agent_dialog
     assert dlg is not None, "AI 管家窗口没有打开"
     dlg.set_instruction(instruction)
@@ -208,7 +215,7 @@ def cancel_race_case(root, order):
     """两次查找途中取消；按指定顺序放行，返回可断言的结果。"""
     before = snapshot(root)
     win = open_window(root)
-    win.on_agent()
+    win.on_agent_quick()
     dlg = win._agent_dialog
     gates = []
     entered = []
@@ -250,12 +257,12 @@ def cancel_race_case(root, order):
         batch_count = len(batches(root))
 
         # 重新打开管家，按最新保护设置应仍能出正常方案。
-        win.on_agent()
+        win.on_agent_quick()
         new_dlg = win._agent_dialog
         new_dlg.set_instruction("帮我找这学期的数据结构实验报告")
         new_dlg.start_search()
         wait_until(lambda: new_dlg._searching is False, 90)
-        reopen_rels = [item.file.rel_path for item in
+        reopen_rels = [_p(item.file.rel_path) for item in
                        (new_dlg.result.plan.items
                         if new_dlg.result and new_dlg.result.plan else [])]
         new_dlg.reject()
@@ -310,6 +317,54 @@ INSTRUCTION = ("帮我找出这学期的数据结构实验材料，"
                "先给我看看报告和代码怎么归到现有目录")
 
 
+MODAL_MISSES: list = []
+
+
+def click_modal_button(text, delay_ms=300, timeout_ms=10000):
+    """模态对话框弹出后，自动点击同名按钮（用于没有 monkeypatch 的自定义对话框）。
+
+    轮询而不是单次定时：对话框可能晚于 delay_ms 才出现，单次定时会先于它触发并记下
+    「没有模态对话框」，随后 exec() 永久阻塞。这里每 50ms 检查一次，最多等 timeout_ms；
+    找到按钮即点击并停止，超时或对话框里没有该按钮都记入 MODAL_MISSES（main() 结束时报告）。
+    """
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+
+    state = {"done": False, "started": 0.0}
+    timer = QTimer(APP)
+
+    def _finish():
+        state["done"] = True
+        timer.stop()
+
+    def _tick():
+        if state["done"]:
+            return
+        widget = QApplication.activeModalWidget()
+        if widget is None:
+            if (time.monotonic() - state["started"]) * 1000 >= timeout_ms:
+                _finish()
+                MODAL_MISSES.append(f"{text}：{timeout_ms}ms 内没有模态对话框")
+            return
+        for button in widget.findChildren(QPushButton):
+            if button.text() == text:
+                _finish()
+                button.click()
+                return
+        _finish()
+        MODAL_MISSES.append(f"{text}：对话框中没有该按钮")
+        # 关闭这个对话框，否则它的 exec() 会永久阻塞整个测试
+        if hasattr(widget, "reject"):
+            widget.reject()
+
+    def _start():
+        state["started"] = time.monotonic()
+        timer.timeout.connect(_tick)
+        timer.start(50)
+
+    QTimer.singleShot(delay_ms, _start)
+
+
 def main():
     # ---------------- 1. 正常流程：查找 → 方案 → 确认整理 → 撤销 ----------------
     normal = make_normal_space("normal")
@@ -330,11 +385,11 @@ def main():
         and len(result.hits) == 4
         and plan is not None and len(plan.items) == 3
         and all(hit.evidence for hit in result.hits)
-        and not any("高等数学" in hit.file.rel_path for hit in result.hits),
+        and not any("高等数学" in _p(hit.file.rel_path) for hit in result.hits),
         f"学期={result.semester} 课程={result.course} "
-        f"命中={[(h.file.rel_path, h.evidence) for h in result.hits]}")
+        f"命中={[(_p(h.file.rel_path), h.evidence) for h in result.hits]}")
 
-    targets = {item.file.rel_path: item.target_rel_path for item in plan.items}
+    targets = {_p(item.file.rel_path): _p(item.target_rel_path) for item in plan.items}
     rec("S602",
         "报告与代码分别归入已有的实验报告/代码目录，方案显示源和目标",
         targets.get("大二上/待整理/数据结构实验一报告.md")
@@ -348,12 +403,12 @@ def main():
 
     conflict_item = next(
         item for item in plan.items
-        if item.file.rel_path == "大二上/待整理/数据结构实验二报告.md")
+        if _p(item.file.rel_path) == "大二上/待整理/数据结构实验二报告.md")
     rec("S603",
         "目标已有同名文件时保留原文件，计划自动改名并标记冲突",
         conflict_item.conflict_with_existing
         and conflict_item.target_filename == "数据结构实验二报告 (1).md",
-        f"目标={conflict_item.target_rel_path} 冲突={conflict_item.conflict_with_existing}")
+        f"目标={_p(conflict_item.target_rel_path)} 冲突={conflict_item.conflict_with_existing}")
 
     dlg.apply_plan()
     process(0.1)
@@ -401,8 +456,9 @@ def main():
         and any(a.target_rel.endswith("数据结构实验二报告 (1).md")
                 for a in batch_actions),
         f"批次={[(b.batch_id, b.status) for b in batch_rows]} "
-        f"动作={[(a.source_rel, a.target_rel, a.status) for a in batch_actions]}")
+        f"动作={[(_p(a.source_rel), a.target_rel, a.status) for a in batch_actions]}")
 
+    click_modal_button("撤销")
     win.on_undo()
     wait_until(lambda: not win._working and not win._plan_working, 60)
     process(0.05)
@@ -458,10 +514,10 @@ def main():
         "回答课程后才生成方案，且只包含该学期该课程的文件",
         adlg.result.question is None and plan2 is not None
         and len(plan2.items) == 1
-        and plan2.items[0].file.rel_path == "大二上/待整理/数据结构实验报告.md"
+        and _p(plan2.items[0].file.rel_path) == "大二上/待整理/数据结构实验报告.md"
         and plan2.items[0].target_dir_rel.replace("\\", "/")
         == "大二上/数据结构/实验/报告",
-        f"方案={[(i.file.rel_path, i.target_rel_path) for i in (plan2.items if plan2 else [])]}")
+        f"方案={[(_p(i.file.rel_path), _p(i.target_rel_path)) for i in (plan2.items if plan2 else [])]}")
 
     adlg.reject()
     process(0.05)
@@ -520,8 +576,8 @@ def main():
         changed_root, "大二上/数据结构/实验/代码/数据结构实验代码A.py")
     ch_batches = batches(changed_root)
     ch_actions = actions(changed_root, ch_batches[-1].batch_id) if ch_batches else []
-    report_action = next((a for a in ch_actions if a.source_rel == report_rel), None)
-    code_action = next((a for a in ch_actions if a.source_rel == code_rel), None)
+    report_action = next((a for a in ch_actions if _p(a.source_rel) == report_rel), None)
+    code_action = next((a for a in ch_actions if _p(a.source_rel) == code_rel), None)
     rec("S615",
         "确认前改过的文件执行时被识别为内容变化并跳过，未移动",
         os.path.isfile(os.path.join(changed_root, report_rel))
@@ -539,6 +595,7 @@ def main():
         and code_action is not None and code_action.status == "moved",
         f"代码动作={None if code_action is None else (code_action.status, code_action.target_rel)}")
 
+    click_modal_button("撤销")
     hwin.on_undo()
     wait_until(lambda: not hwin._working and not hwin._plan_working, 60)
     process(0.05)
@@ -555,10 +612,10 @@ def main():
     # ---------------- 5. 窗口冒烟：入口按钮、表格文本、取消/应用 ----------------
     from agent_dialog import AgentDialog
     swin = open_window(make_normal_space("smoke"))
-    swin.on_agent()
+    swin.on_agent_quick()
     sdlg = swin._agent_dialog
     rec("S618",
-        "主界面 AI 管家入口可打开非模态窗口，并显示输入框与两个结果表",
+        "本地规则 AI 管家窗口可打开（咨询窗口同款入口，不需要 API Key），显示输入框与两个结果表",
         isinstance(sdlg, AgentDialog) and sdlg.instruction_edit.isEnabled()
         and sdlg.hits_table.columnCount() == 4
         and sdlg.plan_table.columnCount() == 4,
@@ -569,7 +626,7 @@ def main():
     wait_until(lambda: sdlg._searching is False, 90)
     first_hit = sdlg.hits_table.item(0, 2).text() if sdlg.hits_table.rowCount() else ""
     rec("S619",
-        "窗口里能读到每个文件的命中理由，并在未确认前禁用应用按钮之外的写操作",
+        "窗口里能读到每个文件的命中理由和现有目录归属",
         sdlg.hits_table.rowCount() >= 3 and "数据结构" in first_hit
         and "现有目录" in first_hit,
         f"命中行={sdlg.hits_table.rowCount()} 首行理由={first_hit!r}")
@@ -593,15 +650,15 @@ def main():
     pwin = open_window(protect_root)
     pdlg = ask(pwin, "帮我找这学期的数据结构实验报告")
     protected_hits = [hit for hit in pdlg.result.hits
-                      if "受保护的实验" in hit.file.rel_path]
+                      if "受保护的实验" in _p(hit.file.rel_path)]
     rec("S620",
         "手动保护目录里的报告不进入查找结果和方案",
         pdlg.result.question is None and pdlg.result.plan is not None
         and len(pdlg.result.plan.items) == 1
-        and pdlg.result.plan.items[0].file.rel_path == normal_rel
+        and _p(pdlg.result.plan.items[0].file.rel_path) == normal_rel
         and not protected_hits,
-        f"方案={[(i.file.rel_path, i.target_rel_path) for i in (pdlg.result.plan.items if pdlg.result.plan else [])]} "
-        f"受保护命中={[h.file.rel_path for h in protected_hits]}")
+        f"方案={[(_p(i.file.rel_path), _p(i.target_rel_path)) for i in (pdlg.result.plan.items if pdlg.result.plan else [])]} "
+        f"受保护命中={[_p(h.file.rel_path) for h in protected_hits]}")
 
     pdlg.apply_plan()
     process(0.05)
@@ -617,12 +674,13 @@ def main():
         and os.path.isfile(os.path.join(protect_root, protected_rel))
         and sha256(os.path.join(protect_root, protected_rel)) == protected_sha
         and len(p_actions) == 1
-        and p_actions[0].source_rel == normal_rel
-        and not any("受保护的实验" in a.source_rel for a in p_actions),
+        and _p(p_actions[0].source_rel) == normal_rel
+        and not any("受保护的实验" in _p(a.source_rel) for a in p_actions),
         f"正常目标={os.path.isfile(normal_target)} "
         f"受保护仍在={os.path.isfile(os.path.join(protect_root, protected_rel))} "
-        f"动作={[(a.source_rel, a.target_rel, a.status) for a in p_actions]}")
+        f"动作={[(_p(a.source_rel), a.target_rel, a.status) for a in p_actions]}")
 
+    click_modal_button("撤销")
     pwin.on_undo()
     wait_until(lambda: not pwin._working and not pwin._plan_working, 60)
     process(0.05)
@@ -661,7 +719,7 @@ def main():
         and len(mdlg.result.plan.items) == 1
         and mdlg.result.plan.items[0].target_dir_rel.replace("\\", "/")
         == "大二上/数据结构/实验/报告",
-        f"方案={[(i.file.rel_path, i.target_rel_path) for i in (mdlg.result.plan.items if mdlg.result.plan else [])]}")
+        f"方案={[(_p(i.file.rel_path), _p(i.target_rel_path)) for i in (mdlg.result.plan.items if mdlg.result.plan else [])]}")
 
     mdlg.reject()
     process(0.05)
@@ -688,10 +746,10 @@ def main():
 
     nwin = open_window(notes_root)
     ndlg = ask(nwin, "帮我找数据结构的实验材料")
-    plan_rels = ([item.file.rel_path for item in ndlg.result.plan.items]
+    plan_rels = ([_p(item.file.rel_path) for item in ndlg.result.plan.items]
                  if ndlg.result.plan else [])
     note_hits = [hit for hit in ndlg.result.hits
-                 if hit.file.rel_path == notes_rel]
+                 if _p(hit.file.rel_path) == notes_rel]
     rec("S626",
         "「实验材料」只把实验报告和实验代码放进方案；复习笔记标为归属不确定",
         ndlg.result.question is None and set(plan_rels) == {report_rel, code_rel}
@@ -716,10 +774,11 @@ def main():
         and os.path.isfile(os.path.join(notes_root, notes_rel))
         and sha256(os.path.join(notes_root, notes_rel)) == notes_sha
         and len(n_actions) == 2
-        and not any(a.source_rel == notes_rel for a in n_actions),
-        f"动作={[(a.source_rel, a.target_rel, a.status) for a in n_actions]} "
+        and not any(_p(a.source_rel) == notes_rel for a in n_actions),
+        f"动作={[(_p(a.source_rel), a.target_rel, a.status) for a in n_actions]} "
         f"笔记仍在={os.path.isfile(os.path.join(notes_root, notes_rel))}")
 
+    click_modal_button("撤销")
     nwin.on_undo()
     wait_until(lambda: not nwin._working and not nwin._plan_working, 60)
     process(0.05)
@@ -748,7 +807,7 @@ def main():
     rec("S629",
         "保护设置变化前，AI 管家方案同时包含两份实验报告",
         stale_plan is not None and len(stale_plan.items) == 2,
-        f"方案={[i.file.rel_path for i in (stale_plan.items if stale_plan else [])]}")
+        f"方案={[_p(i.file.rel_path) for i in (stale_plan.items if stale_plan else [])]}")
 
     set_manual_protect(swin, protected_abs)
     protect_updated = any(
@@ -775,7 +834,7 @@ def main():
     sdlg.set_instruction("帮我找这学期的数据结构实验报告")
     sdlg.start_search()
     assert wait_until(lambda: sdlg._searching is False, 90), "重新查找超时"
-    new_rels = [item.file.rel_path for item in
+    new_rels = [_p(item.file.rel_path) for item in
                 (sdlg.result.plan.items if sdlg.result and sdlg.result.plan else [])]
     rec("S632",
         "重新查找按最新保护设置出方案，只剩正常报告",
@@ -796,9 +855,10 @@ def main():
         and os.path.isfile(os.path.join(stale_root, stale_protected_rel))
         and sha256(os.path.join(stale_root, stale_protected_rel)) == protected_sha2
         and len(s_actions) == 1
-        and s_actions[0].source_rel == stale_normal_rel,
-        f"动作={[(a.source_rel, a.target_rel, a.status) for a in s_actions]}")
+        and _p(s_actions[0].source_rel) == stale_normal_rel,
+        f"动作={[(_p(a.source_rel), a.target_rel, a.status) for a in s_actions]}")
 
+    click_modal_button("撤销")
     swin.on_undo()
     wait_until(lambda: not swin._working and not swin._plan_working, 60)
     process(0.05)
@@ -820,7 +880,7 @@ def main():
     flight_protected_abs = os.path.join(flight_root, "大二上/受保护的实验")
 
     fwin = open_window(flight_root)
-    fwin.on_agent()
+    fwin.on_agent_quick()
     fdlg = fwin._agent_dialog
     gate = threading.Event()
     entered = threading.Event()
@@ -856,7 +916,7 @@ def main():
 
     fdlg.start_search()
     assert wait_until(lambda: fdlg._searching is False, 90), "保护后重新查找超时"
-    flight_rels = [item.file.rel_path for item in
+    flight_rels = [_p(item.file.rel_path) for item in
                    (fdlg.result.plan.items
                     if fdlg.result and fdlg.result.plan else [])]
     rec("S636",
@@ -890,6 +950,9 @@ def main():
 
     # ---------------- 汇总 ----------------
     failed = [c for c in CHECKS if not c[2]]
+    if MODAL_MISSES:
+        print("模态框未命中（对话框没有被自动处理）：\n" + "\n".join(MODAL_MISSES))
+        failed.append(("MODAL", "模态框自动处理", False, "\n".join(MODAL_MISSES)))
     print()
     print(f"未实测：真实 DeepSeek 调用、Windows 原生窗口、跨卷移动、"
           f"NAS/移动端、Mac 系统辅助功能点击。")

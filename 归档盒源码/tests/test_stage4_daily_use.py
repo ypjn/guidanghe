@@ -466,7 +466,9 @@ def test_cache_save_boundary():
     except OSError:
         if os.name != "nt":
             raise
-        # Windows 普通用户没有文件符号链接权限：这一子项未测，不计入通过。
+        # Windows 普通用户没有文件符号链接权限：这一子项未测。它不参与判定
+        # （file_link_ok 视为中性），标题里的「（Windows 无文件符号链接权限，该子项未测）」
+        # 明确说明，不把它记为已验证通过。
         file_link_supported = False
     symlink_failed = False
     link_intact = True
@@ -1111,20 +1113,52 @@ def wait_until(predicate, timeout=30.0):
     return False
 
 
-def click_modal_button(text, delay_ms=300):
-    """模态对话框弹出后，自动点击同名按钮（用于没有 monkeypatch 的自定义对话框）。"""
+MODAL_MISSES: list = []
+
+
+def click_modal_button(text, delay_ms=300, timeout_ms=10000):
+    """模态对话框弹出后，自动点击同名按钮（用于没有 monkeypatch 的自定义对话框）。
+
+    轮询而不是单次定时：对话框可能晚于 delay_ms 才出现，单次定时会先于它触发并记下
+    「没有模态对话框」，随后 exec() 永久阻塞。这里每 50ms 检查一次，最多等 timeout_ms；
+    找到按钮即点击并停止，超时或对话框里没有该按钮都记入 MODAL_MISSES（main() 结束时报告）。
+    """
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QPushButton
 
-    def _click():
+    state = {"done": False, "started": 0.0}
+    timer = QTimer(APP)
+
+    def _finish():
+        state["done"] = True
+        timer.stop()
+
+    def _tick():
+        if state["done"]:
+            return
         widget = QApplication.activeModalWidget()
         if widget is None:
+            if (time.monotonic() - state["started"]) * 1000 >= timeout_ms:
+                _finish()
+                MODAL_MISSES.append(f"{text}：{timeout_ms}ms 内没有模态对话框")
             return
         for button in widget.findChildren(QPushButton):
             if button.text() == text:
+                _finish()
                 button.click()
                 return
-    QTimer.singleShot(delay_ms, _click)
+        _finish()
+        MODAL_MISSES.append(f"{text}：对话框中没有该按钮")
+        # 关闭这个对话框，否则它的 exec() 会永久阻塞整个测试
+        if hasattr(widget, "reject"):
+            widget.reject()
+
+    def _start():
+        state["started"] = time.monotonic()
+        timer.timeout.connect(_tick)
+        timer.start(50)
+
+    QTimer.singleShot(delay_ms, _start)
 
 
 def process(seconds=0.05):
@@ -1152,6 +1186,9 @@ def main():
     test_history_selection_accessibility()
     test_history_row_picker_clipped_to_viewport()
     test_recent_spaces_dialog_accessibility()
+    if MODAL_MISSES:
+        rec("MODAL", "自动点击的模态按钮全部命中", False,
+            "未命中：\n" + "\n".join(MODAL_MISSES))
     failed = [row for row in CHECKS if not row[2]]
     print()
     print(f"合计 {len(CHECKS)} 项：通过 {len(CHECKS) - len(failed)} / 未通过 {len(failed)}")

@@ -390,7 +390,13 @@ class AgentDialog(QDialog):
             self.hint.setText("请先回答上面的确认问题。")
             return
         note = f"AI 管家：{self.result.summary}"
-        if self.main_window.adopt_agent_plan(self.result.plan, note):
+        # 把生成方案时使用的扫描和保护参数一起交给主窗口，建立范围守卫：
+        # 否则执行前无法核对文件是否变化，执行会被拒绝。保护参数取 run_agent 实际
+        # 使用的规范化结果（真实路径），与扫描根保持同一种写法。
+        if self.main_window.adopt_agent_plan(
+                self.result.plan, note,
+                scan_result=getattr(self.result, "scan", None),
+                scan_protect=agent.normalize_protect_specs(self.protect_dirs)):
             self.accept()
 
     def invalidate_for_protect_change(self, protect_dirs=None):

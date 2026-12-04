@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import errno
 import os
 import sys
 import tempfile
@@ -106,9 +107,22 @@ def wait_for_idle(window, timeout: float = 15.0) -> bool:
     return False
 
 
+class CheckSkipped(Exception):
+    """环境不具备前提（例如无符号链接权限）：记为未测，不计入失败。"""
+
+
+def _slash(p):
+    return str(p).replace("\\", "/")
+
+
+def _same_rel(a, b):
+    """Windows 的 rel_path 用反斜杠，测试字面量用 /：比较前统一。"""
+    return str(a).replace("\\", "/") == str(b).replace("\\", "/")
+
+
 def item_by(plan, rel):
     for item in plan.items:
-        if item.file.rel_path == rel:
+        if _same_rel(item.file.rel_path, rel):
             return item
     raise AssertionError(f"plan 中找不到 {rel}")
 
@@ -173,12 +187,12 @@ def check_skipped_not_reselected_and_execute_undo():
         apply_item = item_by(plan, "项目/AIGC/改选.md")
 
         # 跳过其中一条
-        assert window.skip_ambiguity("项目/AIGC/跳过.md")
+        assert window.skip_ambiguity(skip_item.file.rel_path)
         assert skip_item.skipped is True
         assert skip_item.selected is False
 
         # 改选另一条（选候选 0，即当前项目方向）
-        assert window.apply_ambiguity_choice("项目/AIGC/改选.md", 0)
+        assert window.apply_ambiguity_choice(apply_item.file.rel_path, 0)
         assert apply_item.selected is True
         apply_target = os.path.join(root, apply_item.target_rel_path)
 
@@ -196,7 +210,7 @@ def check_skipped_not_reselected_and_execute_undo():
 
         # 行内复选框手动勾跳过的条目：必须弹回未勾选
         row_skip = next(r for r, it in enumerate(plan.items)
-                        if it.file.rel_path == "项目/AIGC/跳过.md")
+                        if _same_rel(it.file.rel_path, "项目/AIGC/跳过.md"))
         cell = window.table.cellWidget(row_skip, 0)
         cb = cell.findChild(QCheckBox) if cell is not None else None
         assert cb is not None
@@ -283,13 +297,13 @@ def check_resolve_ambiguity_preserves_candidate_target():
     cands = item.ambiguity["candidates"]
     # 候选 0 是当前（长期规则），目标带内部路径
     cand0_target = cands[0]["target_dir_rel"]
-    assert cand0_target.endswith("保留/实验一"), cand0_target
+    assert _slash(cand0_target).endswith("保留/实验一"), cand0_target
 
     # 选候选 0：目标必须等于候选 0 的目标
     resolve_ambiguity(plan, item.file.rel_path, 0)
     assert item.target_dir_rel == cand0_target, (
         f"选中候选 0 后目标丢了内部层级：{item.target_dir_rel} != {cand0_target}")
-    assert item.target_dir_rel.endswith("保留/实验一"), item.target_dir_rel
+    assert _slash(item.target_dir_rel).endswith("保留/实验一"), item.target_dir_rel
 
     # 重新构造一个计划，选正文关键词候选（候选 1）：目标是该候选自己的，
     # 不能带回长期规则的内部层级。
@@ -308,7 +322,7 @@ def check_resolve_ambiguity_preserves_candidate_target():
     resolve_ambiguity(plan2, item2.file.rel_path, body_idx)
     assert item2.target_dir_rel == body_target, (
         f"选中正文候选后目标不对：{item2.target_dir_rel} != {body_target}")
-    assert "保留/实验一" not in item2.target_dir_rel, (
+    assert "保留/实验一" not in _slash(item2.target_dir_rel), (
         f"正文候选错误带回了长期规则内部层级：{item2.target_dir_rel}")
 
 
@@ -325,7 +339,12 @@ def check_content_no_escape_and_no_abs_path():
         h.write("独立的外部笔记：蓝鲸观察值。")
     inside_path = os.path.join(root, "下载/笔记.md")
     os.remove(inside_path)
-    os.symlink(outside_file, inside_path)
+    try:
+        os.symlink(outside_file, inside_path)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314 or exc.errno == errno.EPERM:
+            raise CheckSkipped("无法创建符号链接（Windows 需要开发者模式或管理员权限），本项未测")
+        raise
 
     extraction = extract_contents(scan.files, root=root)
     text = extraction.texts.get("下载/笔记.md", "")
@@ -383,7 +402,8 @@ def check_mixed_drop_keeps_skipped_in_new_plan():
         window.on_scan()
         assert wait_for_plan(window), "等待计划生成超时"
         old_plan = window.current_plan
-        assert window.skip_ambiguity("项目/AIGC/跳过.md")
+        old_skip = item_by(old_plan, "项目/AIGC/跳过.md")
+        assert window.skip_ambiguity(old_skip.file.rel_path)
         old_item = item_by(old_plan, "项目/AIGC/跳过.md")
         assert old_item.skipped is True and old_item.selected is False
 
@@ -467,7 +487,7 @@ def check_mixed_drop_keeps_skipped_in_new_plan():
         actions = storage.get_actions(batch.batch_id)
         moved = [a for a in actions if a.status == "moved"]
         assert len(moved) == 1, [(a.source_rel, a.status) for a in actions]
-        assert moved[0].source_rel == "下载/新增.md", moved[0].source_rel
+        assert _same_rel(moved[0].source_rel, "下载/新增.md"), moved[0].source_rel
 
         # ---- 撤销 ----
         undo = undo_latest_batch(storage)
@@ -512,8 +532,8 @@ def check_dropped_skipped_stays_in_place():
         apply_item = item_by(plan, "项目/AIGC/改选.md")
 
         # 先跳过一条，再改选另一条（改选后应保持勾选）
-        assert window.skip_ambiguity("项目/AIGC/跳过.md")
-        assert window.apply_ambiguity_choice("项目/AIGC/改选.md", 0)
+        assert window.skip_ambiguity(skip_item.file.rel_path)
+        assert window.apply_ambiguity_choice(apply_item.file.rel_path, 0)
         assert apply_item.selected is True
         assert apply_item.direction == "项目", apply_item.direction
         assert skip_item.selected is False and skip_item.skipped is True
@@ -582,8 +602,8 @@ def check_dropped_skipped_stays_in_place():
         actions = storage.get_actions(batch.batch_id)
         moved = [a for a in actions if a.status == "moved"]
         assert len(moved) == 1, [(a.source_rel, a.status) for a in actions]
-        assert moved[0].source_rel == "项目/AIGC/改选.md", moved[0].source_rel
-        assert not any(a.source_rel == "项目/AIGC/跳过.md" for a in actions), (
+        assert _same_rel(moved[0].source_rel, "项目/AIGC/改选.md"), moved[0].source_rel
+        assert not any(_same_rel(a.source_rel, "项目/AIGC/跳过.md") for a in actions), (
             [(a.source_rel, a.status) for a in actions])
 
         # ---- 撤销：两条都回到执行前的路径与 SHA ----
@@ -611,17 +631,21 @@ CHECKS = [
 
 def main() -> int:
     failures = []
+    skipped = []
     for name, func in CHECKS:
         try:
             func()
+        except CheckSkipped as exc:
+            skipped.append((name, exc))
+            print(f"SKIP {name}: {exc}")
         except Exception as exc:  # noqa: BLE001
             failures.append((name, exc))
             print(f"FAIL {name}: {type(exc).__name__}: {exc}")
             traceback.print_exc()
         else:
             print(f"PASS {name}")
-    passed = len(CHECKS) - len(failures)
-    print(f"合计 {len(CHECKS)} 项：通过 {passed} / 未通过 {len(failures)}")
+    passed = len(CHECKS) - len(failures) - len(skipped)
+    print(f"合计 {len(CHECKS)} 项：通过 {passed} / 未通过 {len(failures)} / 未测 {len(skipped)}")
     return 0 if not failures else 1
 
 

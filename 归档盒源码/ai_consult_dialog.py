@@ -724,6 +724,8 @@ class AiConsultDialog(QDialog):
             protect.extend(manual_scan_specs(
                 self.root, self.main_window.manual_protect))
         self._set_busy(True, "正在把顾问建议收成可勾选预览方案…")
+        # 记下生成方案时实际使用的保护参数，采纳时交给主窗口的范围守卫
+        self._plan_protect = list(protect)
         self._cancel_plan_worker()
         worker = PlanWorker(
             self._settings(), self.snapshot, self.session,
@@ -744,7 +746,8 @@ class AiConsultDialog(QDialog):
         else:
             note = f"总管家：{result.summary}"
         ok = self.main_window.adopt_agent_plan(
-            result.plan, note, scan_result=result.scan)
+            result.plan, note, scan_result=result.scan,
+            scan_protect=getattr(self, "_plan_protect", None))
         if not ok:
             self.status.setText("方案已生成，但未能放入主界面预览。")
             return

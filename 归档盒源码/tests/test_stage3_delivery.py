@@ -78,6 +78,59 @@ class yes_answer:
         _ANSWER["question"] = QMessageBox.No
 
 
+def _p(path):
+    """Windows 的 rel_path 用反斜杠，测试的字面量用 /：比较前统一成 /。"""
+    return str(path).replace("\\", "/")
+
+
+MODAL_MISSES: list = []
+
+
+def click_modal_button(text, delay_ms=300, timeout_ms=10000):
+    """模态对话框弹出后，自动点击同名按钮（用于没有 monkeypatch 的自定义对话框）。
+
+    轮询而不是单次定时：对话框可能晚于 delay_ms 才出现，单次定时会先于它触发并记下
+    「没有模态对话框」，随后 exec() 永久阻塞。这里每 50ms 检查一次，最多等 timeout_ms；
+    找到按钮即点击并停止，超时或对话框里没有该按钮都记入 MODAL_MISSES（main() 结束时报告）。
+    """
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+
+    state = {"done": False, "started": 0.0}
+    timer = QTimer(APP)
+
+    def _finish():
+        state["done"] = True
+        timer.stop()
+
+    def _tick():
+        if state["done"]:
+            return
+        widget = QApplication.activeModalWidget()
+        if widget is None:
+            if (time.monotonic() - state["started"]) * 1000 >= timeout_ms:
+                _finish()
+                MODAL_MISSES.append(f"{text}：{timeout_ms}ms 内没有模态对话框")
+            return
+        for button in widget.findChildren(QPushButton):
+            if button.text() == text:
+                _finish()
+                button.click()
+                return
+        _finish()
+        MODAL_MISSES.append(f"{text}：对话框中没有该按钮")
+        # 关闭这个对话框，否则它的 exec() 会永久阻塞整个测试
+        if hasattr(widget, "reject"):
+            widget.reject()
+
+    def _start():
+        state["started"] = time.monotonic()
+        timer.timeout.connect(_tick)
+        timer.start(50)
+
+    QTimer.singleShot(delay_ms, _start)
+
+
 def rec(tid, title, ok, evidence=""):
     CHECKS.append((tid, title, bool(ok), evidence))
     print(f"[{'PASS' if ok else 'FAIL'}] {tid} {title}")
@@ -209,12 +262,12 @@ def close_window(win):
 
 
 def item_of(plan, rel):
-    return next(i for i in plan.items if i.file.rel_path == rel)
+    return next(i for i in plan.items if _p(i.file.rel_path) == rel)
 
 
 def uncheck(win, rel):
     for idx, item in enumerate(win.current_plan.items):
-        if item.file.rel_path == rel:
+        if _p(item.file.rel_path) == rel:
             box = win.table.cellWidget(idx, 0)
             check = box.findChild(QCheckBox)
             check.setChecked(False)
@@ -232,7 +285,7 @@ def history_lines(root):
             lines.append(f"batch={batch.batch_id} status={batch.status} n={len(actions)}")
             for action in actions:
                 lines.append(
-                    f"  {action.status} {action.source_rel} -> {action.target_rel} "
+                    f"  {action.status} {_p(action.source_rel)} -> {action.target_rel} "
                     f"sha={action.source_sha256}")
         return lines
     finally:
@@ -342,7 +395,7 @@ def restore_dialogs():
 
 def select_row(win, rel):
     for idx, item in enumerate(win.current_plan.items):
-        if item.file.rel_path == rel:
+        if _p(item.file.rel_path) == rel:
             win.table.selectRow(idx)
             process()
             return
@@ -361,7 +414,7 @@ def test_two_rounds_and_execute():
 
     win = open_window(root)
     scan_and_preview(win)
-    rels = [i.file.rel_path for i in win.current_plan.items]
+    rels = [_p(i.file.rel_path) for i in win.current_plan.items]
     scope_ok = (
         "下载/归档盒/开发说明.md" in rels
         and "下载/笔记.txt" in rels
@@ -371,13 +424,13 @@ def test_two_rounds_and_execute():
     dev = item_of(win.current_plan, "下载/归档盒/开发说明.md")
     note = item_of(win.current_plan, "下载/笔记.txt")
     first_ok = (
-        "待定" in dev.target_rel_path
-        and "高等数学" in note.target_rel_path
+        "待定" in _p(dev.target_rel_path)
+        and "高等数学" in _p(note.target_rel_path)
         and note.selected is True)
     rec("S01", "首次扫描只含空间内 3 个文件，范围外文件不动",
         scope_ok and first_ok,
-        f"计划={rels}\n开发说明={dev.target_rel_path} selected={dev.selected}\n"
-        f"笔记={note.target_rel_path}\n范围外sha不变={sha256(outside) == outside_sha}")
+        f"计划={rels}\n开发说明={_p(dev.target_rel_path)} selected={dev.selected}\n"
+        f"笔记={_p(note.target_rel_path)}\n范围外sha不变={sha256(outside) == outside_sha}")
 
     install_space_pref_save()
     try:
@@ -411,7 +464,7 @@ def test_two_rounds_and_execute():
         restore_dialogs()
     one_off = item_of(win2.current_plan, "下载/临时稿.md")
     one_off_ok = (
-        "高等数学" in one_off.target_rel_path
+        "高等数学" in _p(one_off.target_rel_path)
         and len(P.list_space_preferences(root)) == rows_before)
     pref_text = (
         f"{saved[0].preference_id} {saved[0].name}" if saved else "无")
@@ -420,7 +473,7 @@ def test_two_rounds_and_execute():
         f"偏好={pref_text}\n"
         f"接口草稿={getattr(draft, 'target_rel_path', None)}\n"
         f"依据={getattr(draft, 'rule_applied', None)}\n"
-        f"仅改本次={one_off.target_rel_path} 偏好行={len(P.list_space_preferences(root))}")
+        f"仅改本次={_p(one_off.target_rel_path)} 偏好行={len(P.list_space_preferences(root))}")
 
     src_keep = os.path.join(root, "下载/归档盒/接口草稿.md")
     src_move = os.path.join(root, "下载/笔记.txt")
@@ -447,6 +500,7 @@ def test_two_rounds_and_execute():
         + "\n" + "\n".join(hist))
 
     with yes_answer():
+        click_modal_button("撤销")
         win2.on_undo()
     assert wait_until(lambda: not win2._working, 30)
     undo_ok = (
@@ -474,7 +528,7 @@ def test_stale_and_conflict():
     occupied = item_of(plan, "下载/丙.md")
     write(root, "下载/甲.md", "甲被改过")
     os.remove(os.path.join(root, "下载/乙.md"))
-    occupant = os.path.join(root, occupied.target_rel_path)
+    occupant = os.path.join(root, _p(occupied.target_rel_path))
     os.makedirs(os.path.dirname(occupant), exist_ok=True)
     with open(occupant, "w", encoding="utf-8") as f:
         f.write("别人的不同内容")
@@ -493,8 +547,8 @@ def test_stale_and_conflict():
         and sha256(os.path.join(root, "下载/甲.md")) == edited_sha
         and not os.path.exists(os.path.join(root, "下载/乙.md"))
         and sha256(occupant) == occupant_sha
-        and edited.target_rel_path
-        and gone.target_rel_path)
+        and _p(edited.target_rel_path)
+        and _p(gone.target_rel_path))
     rec("S05", "预览后源被改、被删或目标被占，执行跳过且不覆盖",
         ok, f"moved={result.moved} skipped={result.skipped}\n{errors}\n"
             f"甲sha不变={sha256(os.path.join(root, '下载/甲.md')) == edited_sha} "
@@ -520,7 +574,7 @@ def test_stale_and_conflict():
     files = []
     contents = []
     for item in plan2.items:
-        path = os.path.join(root2, item.target_rel_path)
+        path = os.path.join(root2, _p(item.target_rel_path))
         if os.path.isfile(path):
             files.append(item.target_filename)
             contents.append(open(path, encoding="utf-8").read())
@@ -530,11 +584,11 @@ def test_stale_and_conflict():
     unique_ok = (
         result2.moved == 2 and any("(1)" in name for name in names)
         and "same-name-a" in joined and "same-name-b" in joined
-        and len({os.path.dirname(i.target_rel_path) for i in plan2.items}) == 1
+        and len({os.path.dirname(_p(i.target_rel_path)) for i in plan2.items}) == 1
         and sha_a and sha_b)
     rec("S06", "同名不同内容在预览阶段分配唯一名，执行后两份都保留",
         unique_ok,
-        f"计划={[ (i.file.rel_path, i.target_rel_path) for i in plan2.items ]}\n"
+        f"计划={[ (_p(i.file.rel_path), _p(i.target_rel_path)) for i in plan2.items ]}\n"
         f"文件名={names}\n实际={files}\n内容={contents}")
 
     root3 = root_dir("same-bytes")
@@ -553,7 +607,7 @@ def test_stale_and_conflict():
     result3 = execute_plan(plan3, st3)
     st3.close()
     after = {
-        item.target_rel_path: sha256(os.path.join(root3, item.target_rel_path))
+        _p(item.target_rel_path): sha256(os.path.join(root3, _p(item.target_rel_path)))
         for item in plan3.items}
     same_ok = (
         result3.moved == 2
@@ -563,14 +617,14 @@ def test_stale_and_conflict():
     rec("S10", "同名同内容也分配两个目标，两份 SHA 都保留",
         same_ok,
         f"移动前={before}\n移动后={after}\n"
-        f"目标={[item.target_rel_path for item in plan3.items]}")
+        f"目标={[_p(item.target_rel_path) for item in plan3.items]}")
 
     root4 = root_dir("same-occupant")
     write(root4, "下载/丁.md", "丁的原文")
     scan4 = scan_directory(root4, detect_project_roots=False)
     plan4 = generate_plan(scan4, MODE_BY_DIRECTION_SEMESTER, [])
     plan4.items[0].selected = True
-    occupant4 = os.path.join(root4, plan4.items[0].target_rel_path)
+    occupant4 = os.path.join(root4, _p(plan4.items[0].target_rel_path))
     os.makedirs(os.path.dirname(occupant4), exist_ok=True)
     with open(occupant4, "w", encoding="utf-8") as f:
         f.write("丁的原文")
@@ -611,16 +665,16 @@ def test_cancel_interrupt_undo_conflict():
     lines = history_lines(root)
     st.close()
     moved_items = [i for i in plan.items
-                   if not os.path.exists(os.path.join(root, i.file.rel_path))]
+                   if not os.path.exists(os.path.join(root, _p(i.file.rel_path)))]
     stayed = [i for i in plan.items
-              if os.path.exists(os.path.join(root, i.file.rel_path))]
+              if os.path.exists(os.path.join(root, _p(i.file.rel_path)))]
     cancel_ok = (
         result.was_cancelled and result.moved == 1 and result.cancelled == 1
         and len(moved_items) == 1 and len(stayed) == 1
-        and sha256(os.path.join(root, moved_items[0].target_rel_path))
-        == {"下载/一.md": sha1, "下载/二.md": sha2}[moved_items[0].file.rel_path]
-        and sha256(os.path.join(root, stayed[0].file.rel_path))
-        == {"下载/一.md": sha1, "下载/二.md": sha2}[stayed[0].file.rel_path])
+        and sha256(os.path.join(root, _p(moved_items[0].target_rel_path)))
+        == {"下载/一.md": sha1, "下载/二.md": sha2}[_p(moved_items[0].file.rel_path)]
+        and sha256(os.path.join(root, _p(stayed[0].file.rel_path)))
+        == {"下载/一.md": sha1, "下载/二.md": sha2}[_p(stayed[0].file.rel_path)])
     rec("S07", "第一项移动后取消，第二项留在原处",
         cancel_ok, f"moved={result.moved} cancelled={result.cancelled}\n"
                    + "\n".join(lines))
@@ -664,8 +718,8 @@ def test_cancel_interrupt_undo_conflict():
     pending_item = plan_i.items[1]
     recover_ok = (
         proc.returncode == 9
-        and os.path.isfile(os.path.join(root_i, done_item.target_rel_path))
-        and os.path.isfile(os.path.join(root_i, pending_item.file.rel_path))
+        and os.path.isfile(os.path.join(root_i, _p(done_item.target_rel_path)))
+        and os.path.isfile(os.path.join(root_i, _p(pending_item.file.rel_path)))
         and recovered.recovered_moved >= 1
         and again.recovered_moved == 0)
     rec("S08", "中断后核对已移动项，重复恢复不再移动",
@@ -682,7 +736,7 @@ def test_cancel_interrupt_undo_conflict():
         item.selected = True
     st_u = Storage(root_u)
     moved = execute_plan(plan_u, st_u)
-    target = os.path.join(root_u, plan_u.items[0].target_rel_path)
+    target = os.path.join(root_u, _p(plan_u.items[0].target_rel_path))
     holder = os.path.join(root_u, "下载/占用.md")
     with open(holder, "w", encoding="utf-8") as f:
         f.write("占位文件")
@@ -819,14 +873,14 @@ def test_reset_returns_to_first_preview():
     again = (
         saved
         and len(P.list_space_preferences(root)) == 0
-        and "待定" in second.target_rel_path
+        and "待定" in _p(second.target_rel_path)
         and not str(second.rule_key).startswith("long_term:")
         and second.selected is False
-        and second.target_rel_path == first.target_rel_path)
+        and _p(second.target_rel_path) == _p(first.target_rel_path))
     rec("S13", "同一目录再次重置后，开发说明回到待定且未勾选",
         again,
-        f"第一次={first.target_rel_path} {first.rule_key} selected={first.selected}\n"
-        f"重置后={second.target_rel_path} {second.rule_key} selected={second.selected}\n"
+        f"第一次={_p(first.target_rel_path)} {first.rule_key} selected={first.selected}\n"
+        f"重置后={_p(second.target_rel_path)} {second.rule_key} selected={second.selected}\n"
         f"偏好行={len(P.list_space_preferences(root))}")
     close_window(win2)
 
@@ -874,12 +928,12 @@ def test_reset_keeps_preexisting_preferences():
         and kept_ids == [before[0].preference_id]
         and after.rule_key == hit.rule_key
         and after.selected is True
-        and "待定" not in after.target_rel_path)
+        and "待定" not in _p(after.target_rel_path))
     rec("S14", "从未做过演示的整理空间，重置不删除已有偏好",
         ok,
-        f"重置前={hit.target_rel_path} {hit.rule_key} selected={hit.selected}\n"
+        f"重置前={_p(hit.target_rel_path)} {hit.rule_key} selected={hit.selected}\n"
         f"{proc.stdout}"
-        f"重置后={after.target_rel_path} {after.rule_key} selected={after.selected}\n"
+        f"重置后={_p(after.target_rel_path)} {after.rule_key} selected={after.selected}\n"
         f"偏好={kept_ids} sha不变={sha256(personal) == personal_sha}")
     close_window(win)
 
@@ -942,14 +996,14 @@ def test_later_preference_on_ordinary_space_stays():
         and before.selected is True
         and after.rule_key == before.rule_key
         and after.selected is True
-        and "新增资料" in after.target_rel_path
+        and "新增资料" in _p(after.target_rel_path)
         and sha256(new_file) == new_sha)
     rec("S16", "普通空间在重置之后新确认的偏好，再次重置仍保留",
         ok,
         f"第一次重置：{first.stdout}"
         f"第二次重置：{second.stdout}"
-        f"重置前={before.target_rel_path} {before.rule_key} selected={before.selected}\n"
-        f"重置后={after.target_rel_path} {after.rule_key} selected={after.selected}\n"
+        f"重置前={_p(before.target_rel_path)} {before.rule_key} selected={before.selected}\n"
+        f"重置后={_p(after.target_rel_path)} {after.rule_key} selected={after.selected}\n"
         f"偏好前={sorted(ids_before)} 偏好后={sorted(ids_after)} "
         f"sha不变={sha256(new_file) == new_sha}")
     close_window(win)
@@ -986,7 +1040,7 @@ def run_demo_round(root, module, move_rels=None):
     module.reset(__import__("pathlib").Path(root))
     win = open_window(root)
     scan_and_preview(win)
-    baseline = {item.file.rel_path: (item.target_rel_path, item.selected)
+    baseline = {_p(item.file.rel_path): (_p(item.target_rel_path), item.selected)
                 for item in win.current_plan.items}
     install_space_pref_save()
     try:
@@ -1001,8 +1055,8 @@ def run_demo_round(root, module, move_rels=None):
         and win._plan_valid)
     wanted = set(move_rels if move_rels is not None else module.OWNED)
     for item in win.current_plan.items:
-        item.selected = item.file.rel_path in wanted
-    targets = {item.file.rel_path: item.target_rel_path
+        item.selected = _p(item.file.rel_path) in wanted
+    targets = {_p(item.file.rel_path): _p(item.target_rel_path)
                for item in win.current_plan.items}
     confirm(win, True)
     hist = history_lines(root)
@@ -1037,17 +1091,17 @@ def test_empty_demo_reset_returns_to_first_preview():
                 for rel in module.OWNED))
     win = open_window(root)
     scan_and_preview(win)
-    rows = [item.file.rel_path for item in win.current_plan.items]
+    rows = [_p(item.file.rel_path) for item in win.current_plan.items]
     dev = item_of(win.current_plan, "下载/归档盒/开发说明.md")
     note = item_of(win.current_plan, "下载/笔记.txt")
     project = item_of(win.current_plan, "项目/AIGC/项目说明.md")
     after = {
-        "下载/笔记.txt": (note.target_rel_path, note.selected),
-        "项目/AIGC/项目说明.md": (project.target_rel_path, project.selected),
+        "下载/笔记.txt": (_p(note.target_rel_path), note.selected),
+        "项目/AIGC/项目说明.md": (_p(project.target_rel_path), project.selected),
     }
     preview_ok = (
         len(rows) == 3
-        and "待定" in dev.target_rel_path
+        and "待定" in _p(dev.target_rel_path)
         and dev.selected is False
         and not str(dev.rule_key).startswith("long_term:")
         and all(after[rel] == baseline[rel] for rel in after))
@@ -1063,9 +1117,9 @@ def test_empty_demo_reset_returns_to_first_preview():
         f"首次重置退出码={first.returncode}\n{first.stdout}"
         f"执行历史={hist}\n执行目标={targets}\n"
         f"再次重置退出码={second.returncode}\n{second.stdout}"
-        f"再扫描={rows}\n开发说明={dev.target_rel_path} "
+        f"再扫描={rows}\n开发说明={_p(dev.target_rel_path)} "
         f"selected={dev.selected} 依据={dev.rule_key}\n"
-        f"笔记={note.target_rel_path} 项目={project.target_rel_path}\n"
+        f"笔记={_p(note.target_rel_path)} 项目={_p(project.target_rel_path)}\n"
         f"首次基线={baseline}\n偏好行={len(P.list_space_preferences(root))} "
         f"history.db={history_kept}")
     close_window(win)
@@ -1098,7 +1152,7 @@ def test_reset_keeps_user_materials_around_moved_demo():
                 for rel in module.OWNED))
     win = open_window(root)
     scan_and_preview(win)
-    rows = [item.file.rel_path for item in win.current_plan.items]
+    rows = [_p(item.file.rel_path) for item in win.current_plan.items]
     ok = (
         second.returncode == 0
         and after == before
@@ -1132,6 +1186,7 @@ def test_undo_after_reset_keeps_restored_files():
     win = open_window(root)
     scan_and_preview(win)
     with yes_answer():
+        click_modal_button("撤销")
         win.on_undo()
     assert wait_until(lambda: not win._working, 30)
     process(0.1)
@@ -2088,39 +2143,55 @@ def test_demo_phase2_refuses_existing_paths():
         f"新建={created} 父目录链接被拒={refused}")
 
 
+RESET_NOT_APPLICABLE: list = []
+
+
+def _reset_case(fn):
+    """重置脚本依赖 macOS renamex_np；其他平台不执行，记为平台不适用（未测）。"""
+    if sys.platform == "darwin":
+        fn()
+    else:
+        RESET_NOT_APPLICABLE.append(fn.__name__)
+
+
 def main():
-    test_reset_keeps_unrelated_files()
-    test_reset_returns_to_first_preview()
-    test_reset_keeps_preexisting_preferences()
-    test_later_preference_on_ordinary_space_stays()
-    test_dangling_outside_symlink_is_not_followed()
-    test_ledger_tmp_symlink_stays_outside()
-    test_empty_demo_reset_returns_to_first_preview()
-    test_reset_keeps_user_materials_around_moved_demo()
-    test_undo_after_reset_keeps_restored_files()
-    test_reset_never_rewrites_outside_hardlink()
-    test_writeback_refuses_link_added_after_move()
-    test_writeback_refuses_link_added_before_open()
-    test_writeback_keeps_replaced_path()
-    test_move_back_keeps_replacement_after_link()
-    test_writeback_ignores_stale_fstat()
-    test_cleanup_keeps_replacement_before_removal()
-    test_install_swap_keeps_replaced_path()
-    test_install_swap_handles_outside_link()
-    test_cleanup_swap_handles_replaced_old_path()
-    test_cleanup_no_unlink_old_name()
-    test_refresh_no_unlink_temp()
-    test_cleanup_no_unlink_placeholder()
-    test_cleanup_excl_keeps_occupied_placeholder_name()
-    test_cleanup_excl_rollback_keeps_later_save()
-    test_reset_keeps_replacement_at_old_path()
-    test_demo_phase2_refuses_existing_paths()
+    _reset_case(test_reset_keeps_unrelated_files)
+    _reset_case(test_reset_returns_to_first_preview)
+    _reset_case(test_reset_keeps_preexisting_preferences)
+    _reset_case(test_later_preference_on_ordinary_space_stays)
+    _reset_case(test_dangling_outside_symlink_is_not_followed)
+    _reset_case(test_ledger_tmp_symlink_stays_outside)
+    _reset_case(test_empty_demo_reset_returns_to_first_preview)
+    _reset_case(test_reset_keeps_user_materials_around_moved_demo)
+    _reset_case(test_undo_after_reset_keeps_restored_files)
+    _reset_case(test_reset_never_rewrites_outside_hardlink)
+    _reset_case(test_writeback_refuses_link_added_after_move)
+    _reset_case(test_writeback_refuses_link_added_before_open)
+    _reset_case(test_writeback_keeps_replaced_path)
+    _reset_case(test_move_back_keeps_replacement_after_link)
+    _reset_case(test_writeback_ignores_stale_fstat)
+    _reset_case(test_cleanup_keeps_replacement_before_removal)
+    _reset_case(test_install_swap_keeps_replaced_path)
+    _reset_case(test_install_swap_handles_outside_link)
+    _reset_case(test_cleanup_swap_handles_replaced_old_path)
+    _reset_case(test_cleanup_no_unlink_old_name)
+    _reset_case(test_refresh_no_unlink_temp)
+    _reset_case(test_cleanup_no_unlink_placeholder)
+    _reset_case(test_cleanup_excl_keeps_occupied_placeholder_name)
+    _reset_case(test_cleanup_excl_rollback_keeps_later_save)
+    _reset_case(test_reset_keeps_replacement_at_old_path)
+    _reset_case(test_demo_phase2_refuses_existing_paths)
     test_two_rounds_and_execute()
     test_stale_and_conflict()
     test_cancel_interrupt_undo_conflict()
+    if MODAL_MISSES:
+        CHECKS.append(("MODAL", "模态框自动处理", False, "\n".join(MODAL_MISSES)))
     failed = [row for row in CHECKS if not row[2]]
     print()
     print(f"合计 {len(CHECKS)} 项：通过 {len(CHECKS) - len(failed)} / 未通过 {len(failed)}")
+    if RESET_NOT_APPLICABLE:
+        print(f"平台不适用（未测）：{len(RESET_NOT_APPLICABLE)} 个重置用例仅 macOS 可跑 "
+              f"（renamex_np 原子交换），本平台未执行：{', '.join(RESET_NOT_APPLICABLE)}")
     for tid, title, ok, evidence in CHECKS:
         if not ok:
             print(f"未通过 {tid} {title}\n{evidence}")

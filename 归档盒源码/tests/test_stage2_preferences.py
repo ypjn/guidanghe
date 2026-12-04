@@ -35,6 +35,9 @@ _RECENT_FILE = tempfile.mktemp(prefix="stage2_recent_")
 os.environ["ARCHIVEBOX_APP_DIR"] = _APP_DIR
 os.environ["ARCHIVEBOX_SCHEME_DIR"] = _SCHEME_DIR
 os.environ["ARCHIVEBOX_RECENT_FILE"] = _RECENT_FILE
+# 日志也指向临时目录：否则开发模式下 启动日志.txt 会写进源码目录（审核 P3 项）
+os.environ["ARCHIVEBOX_LOG_DIR"] = os.path.join(_APP_DIR, "logs")
+os.makedirs(os.environ["ARCHIVEBOX_LOG_DIR"], exist_ok=True)
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if SRC not in sys.path:

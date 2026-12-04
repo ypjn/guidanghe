@@ -325,10 +325,12 @@ def _row_to_pref(row: sqlite3.Row) -> Preference:
 def _portable_rel(text) -> str:
     """偏好库里的相对路径统一用 /，与 source_path 一致。
 
-    偏好库会随配置同步到其他设备，Windows 的反斜杠在写入和读取时都转换，
-    避免平台分隔符混入库里。POSIX 上这是空操作。
+    偏好库会随配置同步到其他设备。Windows 写入的 \\ 分隔符在读取时也必须转换，
+    包括在 macOS/Linux 上读取这些历史数据时（不能只按当前平台的 os.sep 转换）。
+    代价：POSIX 上文件名里真的含反斜杠的极少数情况，偏好会按 / 归一化；
+    这类文件名在 Windows 上本身就不合法，属于可接受的取舍。
     """
-    return (text or "").replace(os.sep, "/")
+    return (text or "").replace("\\", "/")
 
 
 def _pref_values(pref: Preference) -> tuple:

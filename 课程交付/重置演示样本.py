@@ -16,6 +16,9 @@ import ctypes
 import hashlib
 import json
 import os
+# 本脚本只支持 macOS（见 main）。O_NOFOLLOW / O_BINARY 按平台缺省为 0，避免在其他平台上 AttributeError。
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)  # Windows 文本模式会把 \n 写成 \r\n，写入时必须二进制
 import sqlite3
 import stat
 import sys
@@ -264,7 +267,7 @@ def _drop_old_name(src: Path, recorded: dict) -> tuple[bool, str]:
     返回 (旧目录项是否已处理, 说明)。
     """
     try:
-        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(src, os.O_RDONLY | _O_NOFOLLOW)
     except FileNotFoundError:
         return True, ""
     except OSError:
@@ -288,7 +291,7 @@ def _drop_old_name(src: Path, recorded: dict) -> tuple[bool, str]:
             return False, "旧路径未能删除，两份都在"
         try:
             pfd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                          | os.O_NOFOLLOW, 0o666)
+                          | _O_NOFOLLOW | _O_BINARY, 0o666)
         except OSError:
             return False, "旧路径未能删除，两份都在"
         try:
@@ -426,7 +429,7 @@ def _write_temp_text(parent: Path, text: str) -> Path:
         name = parent / f".演示临时-{os.getpid()}-{index}"
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                         | os.O_NOFOLLOW, 0o666)
+                         | _O_NOFOLLOW | _O_BINARY, 0o666)
         except FileExistsError:
             continue
         try:
@@ -470,7 +473,7 @@ def _refresh_regular(path: Path, text: str, expected: dict,
     才算没有被别的程序共享；否则立刻换回去。全程不 unlink 点文件：留下的
     .演示临时-*、.演示旧名-* 扫描都会跳过。
     """
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if (info.st_dev != expected.get("dev")
@@ -518,7 +521,7 @@ def _create_regular(path: Path, text: str) -> None:
     """新建一份演示文件：独占创建，不覆盖、不跟随链接，也不留点文件。"""
     data = text.encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                 | os.O_NOFOLLOW, 0o666)
+                 | _O_NOFOLLOW | _O_BINARY, 0o666)
     try:
         view = memoryview(data)
         while view:
@@ -761,7 +764,7 @@ def _place_outside(outside: Path) -> str:
         return "范围外对照已存在，未覆盖"
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
+        flags |= _O_NOFOLLOW
     try:
         fd = os.open(outside, flags, 0o644)
     except FileExistsError:
@@ -776,6 +779,9 @@ def _place_outside(outside: Path) -> str:
 
 
 def reset(root: Path) -> Path:
+    if sys.platform != "darwin":
+        # 拍摄脚本直接调用 reset：在这里统一拦截，避免非 macOS 上半截操作
+        raise RuntimeError("重置演示样本只支持 macOS（依赖 renamex_np 原子交换），本平台未改动任何文件。")
     root = _reject_root(root)
     _files, recorded = _read_ledger(root)
     if recorded is None:
@@ -800,6 +806,11 @@ reset.last_note = ""
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform != "darwin":
+        # 原子交换依赖 macOS 的 renamex_np；其他平台不做半截操作，直接说明并退出
+        print("重置演示样本只支持 macOS（依赖 renamex_np 原子交换），本平台未执行任何改动。",
+              file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description="准备归档盒阶段三演示文件")
     parser.add_argument("--root", type=Path, default=DEFAULT)
     args = parser.parse_args(argv)

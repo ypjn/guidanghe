@@ -265,6 +265,8 @@ def t05_gui_plan_invalidation():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ["ARCHIVEBOX_APP_DIR"] = os.path.join(WORK, "appdata")
     os.environ["ARCHIVEBOX_RECENT_FILE"] = os.path.join(WORK, "recent.json")
+    os.environ["ARCHIVEBOX_LOG_DIR"] = os.path.join(WORK, "logs")  # 日志不写进源码目录
+    os.makedirs(os.environ["ARCHIVEBOX_LOG_DIR"], exist_ok=True)
     try:
         from PySide6.QtWidgets import QApplication, QLabel, QDialogButtonBox
         import main as main_mod
