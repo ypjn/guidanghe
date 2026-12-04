@@ -128,24 +128,26 @@ def check_content_extraction():
 
     scan = scan_root(root)
     extraction = extract_contents(scan.files)
+    # Windows 的键用 \ 分隔：断言前统一成 /，之后所有查询都只用这三个归一化字典
     texts = {k.replace(os.sep, "/"): v for k, v in extraction.texts.items()}
     errors = {k.replace(os.sep, "/"): v for k, v in extraction.errors.items()}
+    kinds = {k.replace(os.sep, "/"): v for k, v in extraction.kinds.items()}
     long_text_got = texts.get("下载/长.md", "")
     assert long_text_got, "长文本没有读到"
     assert len(long_text_got) < 2000, len(long_text_got)
     assert "4096" in errors.get("下载/长.md", ""), extraction.errors
 
-    pdf_error = extraction.errors.get("下载/pdf.pdf", "")
+    pdf_error = errors.get("下载/pdf.pdf", "")
     assert "未支持" in pdf_error and "PDF" in pdf_error, pdf_error
-    assert "下载/pdf.pdf" not in extraction.texts
+    assert "下载/pdf.pdf" not in texts
 
-    broken = extraction.texts.get("下载/坏.md", "")
+    broken = texts.get("下载/坏.md", "")
     assert "\ufffd" in broken, repr(broken)
-    assert "UTF-8" in extraction.errors.get("下载/坏.md", ""), extraction.errors
+    assert "UTF-8" in errors.get("下载/坏.md", ""), errors
 
-    assert extraction.kinds.get("下载/截图.png") == "图片", extraction.kinds
-    assert "下载/截图.png" not in extraction.errors
-    assert extraction.texts.get("下载/无正文.md") == "没有关键词的说明"
+    assert kinds.get("下载/截图.png") == "图片", kinds
+    assert "下载/截图.png" not in errors
+    assert texts.get("下载/无正文.md") == "没有关键词的说明"
 
     cancel = threading.Event()
     cancel.set()
@@ -229,9 +231,10 @@ def check_ambiguity_resolution_requires_reconfirm():
     window = make_window(plan, root)
     try:
         assert not window.ambiguity_panel.isHidden()
-        assert "项目/AIGC/混合.md" in window.ambiguity_label.text()
+        # 界面按系统分隔符显示路径（Windows 为 \），比较前统一成 /
+        assert "项目/AIGC/混合.md" in window.ambiguity_label.text().replace(os.sep, "/")
         assert window._confirmed_revision == 0
-        ok = window.apply_ambiguity_choice("项目/AIGC/混合.md", 1)
+        ok = window.apply_ambiguity_choice(item.file.rel_path, 1)
         assert ok
         assert item.direction == "课程" and item.category == "高等数学", (
             item.direction, item.category)
@@ -289,7 +292,8 @@ def check_skip_keeps_source():
 
     window = make_window(plan, root)
     try:
-        assert window.skip_ambiguity("项目/AIGC/跳过.md")
+        # 界面传入的是条目自己的 rel_path（Windows 为 \），与产品调用方式一致
+        assert window.skip_ambiguity(item.file.rel_path)
         assert item.selected is False
         assert item.skipped is True
         assert item.ambiguity is None
@@ -479,7 +483,7 @@ def check_full_execute_and_undo():
             assert not os.path.exists(os.path.join(root, item.file.rel_path))
             target = os.path.join(root, item.target_rel_path)
             assert os.path.exists(target)
-            assert sha256_file(target) == before[item.file.rel_path]
+            assert sha256_file(target) == before[item.file.rel_path.replace(os.sep, "/")]
         undo = undo_latest_batch(storage)
         assert undo.restored == 2, undo
         for rel in rels:
@@ -512,7 +516,7 @@ def check_long_term_dir_is_not_body_evidence():
     ))
     _scan, _extraction, plan = build(root, config=cfg)
     item = item_by(plan, "大二上/数据结构/说明.md")
-    assert item.target_dir_rel.startswith("_已整理/项目/数据大创"), item.target_dir_rel
+    assert item.target_dir_rel.replace(os.sep, "/").startswith("_已整理/项目/数据大创"), item.target_dir_rel
     assert item.selected is True, "长期目录规则已决定去向，不应取消勾选"
     assert item.ambiguity is None, item.ambiguity
     assert item.content_source == "路径", item.content_source

@@ -53,17 +53,17 @@ function Copy-SourceTree {
 
 if (-not $PythonExe) {
     $candidate = Join-Path $Root ".venv\Scripts\python.exe"
-    if (Test-Path $candidate) { $PythonExe = $candidate }
+    if (Test-Path -LiteralPath $candidate) { $PythonExe = $candidate }
 }
-if (-not $PythonExe -or -not (Test-Path $PythonExe)) {
+if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe)) {
     throw "Pass -PythonExe or ARCHIVEBOX_BUILD_PYTHON"
 }
 if (-not $GoExe) {
     $candidate = Join-Path $Tools "go\bin\go.exe"
-    if (Test-Path $candidate) { $GoExe = $candidate }
+    if (Test-Path -LiteralPath $candidate) { $GoExe = $candidate }
 }
 if (-not $EmbedPythonZip) {
-    $candidate = Get-ChildItem $Tools -Filter "python-*-embed-amd64.zip" -ErrorAction SilentlyContinue |
+    $candidate = Get-ChildItem -LiteralPath $Tools -Filter "python-*-embed-amd64.zip" -ErrorAction SilentlyContinue |
         Sort-Object Name -Descending | Select-Object -First 1
     if ($candidate) { $EmbedPythonZip = $candidate.FullName }
 }
@@ -102,37 +102,37 @@ New-Item -ItemType Directory -Path $AppDir | Out-Null
 
 $SkipDirs = @("tests", "__pycache__", ".venv", ".git", ".archivebox-backup", ".organizer", "dist", "build", "evidence")
 $SkipNames = @(".env", "credentials.json", "secrets.json", "Thumbs.db", ".DS_Store")
-Get-ChildItem $Src -File | Where-Object {
+Get-ChildItem -LiteralPath $Src -File | Where-Object {
     $_.Extension -in ".py", ".txt", ".png", ".json", ".md" -and $_.Name -notin $SkipNames
 } | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $AppDir $_.Name) -Force
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $AppDir $_.Name) -Force
 }
 $Handbook = Join-Path (Split-Path $Src -Parent) "docs\handbooks\2026-11-23-classification-handbook.md"
-if (Test-Path $Handbook) {
+if (Test-Path -LiteralPath $Handbook) {
     $HandbookDir = Join-Path $AppDir "handbooks"
     New-Item -ItemType Directory -Path $HandbookDir -Force | Out-Null
-    Copy-Item $Handbook (Join-Path $HandbookDir "2026-11-23-classification-handbook.md") -Force
+    Copy-Item -LiteralPath $Handbook -Destination (Join-Path $HandbookDir "2026-11-23-classification-handbook.md") -Force
 }
-Get-ChildItem $Src -Directory | Where-Object { $_.Name -notin $SkipDirs } | ForEach-Object {
+Get-ChildItem -LiteralPath $Src -Directory | Where-Object { $_.Name -notin $SkipDirs } | ForEach-Object {
     Copy-SourceTree -Source $_.FullName -Destination (Join-Path $AppDir $_.Name) -SkipNames $SkipNames
 }
 
 $LibSrc = Join-Path $Root "资料库"
-if (-not (Test-Path $LibSrc)) { throw "missing $LibSrc" }
+if (-not (Test-Path -LiteralPath $LibSrc)) { throw "missing $LibSrc" }
 $LibDest = Join-Path $OutDir "资料库"
 New-Item -ItemType Directory -Path $LibDest | Out-Null
-Get-ChildItem $LibSrc -File | Where-Object {
+Get-ChildItem -LiteralPath $LibSrc -File | Where-Object {
     $_.Extension -in ".py", ".txt", ".md" -and $_.Name -notin $SkipNames
 } | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $LibDest $_.Name) -Force
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $LibDest $_.Name) -Force
 }
-Get-ChildItem $LibSrc -Directory | Where-Object { $_.Name -notin $SkipDirs } | ForEach-Object {
+Get-ChildItem -LiteralPath $LibSrc -Directory | Where-Object { $_.Name -notin $SkipDirs } | ForEach-Object {
     Copy-SourceTree -Source $_.FullName -Destination (Join-Path $LibDest $_.Name) -SkipNames $SkipNames
 }
 
 $DllHelper = Join-Path $Pack "win-launcher\archivebox_dllpath.py"
-if (Test-Path $DllHelper) {
-    Copy-Item $DllHelper (Join-Path $AppDir "archivebox_dllpath.py") -Force
+if (Test-Path -LiteralPath $DllHelper) {
+    Copy-Item -LiteralPath $DllHelper -Destination (Join-Path $AppDir "archivebox_dllpath.py") -Force
 }
 
 $Identity = Join-Path $AppDir "build_identity.json"
@@ -143,29 +143,29 @@ from app_metadata import write_build_identity
 write_build_identity(r'$Identity', r'$Commit', 'windows-x64')
 "@
 $IdentityScript = Join-Path $Draft "_write_identity.py"
-Set-Content -Path $IdentityScript -Value $IdentityPy -Encoding UTF8
+Set-Content -LiteralPath $IdentityScript -Value $IdentityPy -Encoding UTF8
 Invoke-Native "write-identity" $PythonExe $IdentityScript
 
 $Req = Join-Path $Pack "requirements-windows-portable.txt"
-if (-not (Test-Path $Req)) { throw "missing $Req" }
+if (-not (Test-Path -LiteralPath $Req)) { throw "missing $Req" }
 
 if (-not $AllowSourceOnly) {
-    if (-not $EmbedPythonZip -or -not (Test-Path $EmbedPythonZip)) {
+    if (-not $EmbedPythonZip -or -not (Test-Path -LiteralPath $EmbedPythonZip)) {
         throw "missing embed python zip (-EmbedPythonZip)"
     }
-    if (-not $GoExe -or -not (Test-Path $GoExe)) {
+    if (-not $GoExe -or -not (Test-Path -LiteralPath $GoExe)) {
         throw "missing go (-GoExe); required for ArchiveBox.exe"
     }
 
     $RuntimeDir = Join-Path $OutDir "runtime"
     New-Item -ItemType Directory -Path $RuntimeDir | Out-Null
-    Expand-Archive -Path $EmbedPythonZip -DestinationPath $RuntimeDir -Force
+    Expand-Archive -LiteralPath $EmbedPythonZip -DestinationPath $RuntimeDir -Force
     $EmbedPy = Join-Path $RuntimeDir "python.exe"
     $EmbedPyw = Join-Path $RuntimeDir "pythonw.exe"
-    if (-not (Test-Path $EmbedPy)) { throw "embed zip missing python.exe" }
-    if (-not (Test-Path $EmbedPyw)) { throw "embed zip missing pythonw.exe" }
+    if (-not (Test-Path -LiteralPath $EmbedPy)) { throw "embed zip missing python.exe" }
+    if (-not (Test-Path -LiteralPath $EmbedPyw)) { throw "embed zip missing pythonw.exe" }
 
-    $Pth = Get-ChildItem $RuntimeDir -Filter "python*._pth" | Select-Object -First 1
+    $Pth = Get-ChildItem -LiteralPath $RuntimeDir -Filter "python*._pth" | Select-Object -First 1
     if (-not $Pth) { throw "embed zip missing python*._pth" }
     $zipName = $Pth.Name -replace "\._pth$", ".zip"
     @(
@@ -175,17 +175,17 @@ if (-not $AllowSourceOnly) {
         "..\app"
         ".."
         "import site"
-    ) | Set-Content -Encoding ASCII $Pth.FullName
+    ) | Set-Content -Encoding ASCII -LiteralPath $Pth.FullName
 
     $Site = Join-Path $RuntimeDir "Lib\site-packages"
     New-Item -ItemType Directory -Path $Site -Force | Out-Null
     Invoke-Native "pip-target-install" $PythonExe "-m" "pip" "install" "--upgrade" "--target" $Site "-r" $Req
 
-    $QWindows = Get-ChildItem $Site -Recurse -Filter "qwindows.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $QWindows = Get-ChildItem -LiteralPath $Site -Recurse -Filter "qwindows.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $QWindows) { throw "qwindows.dll missing after PySide6 install" }
 
     $LauncherDir = Join-Path $Pack "win-launcher"
-    if (-not (Test-Path (Join-Path $LauncherDir "main.go"))) { throw "missing win-launcher/main.go" }
+    if (-not (Test-Path -LiteralPath (Join-Path $LauncherDir "main.go"))) { throw "missing win-launcher/main.go" }
     Write-Host "build launcher: $GoExe"
     $env:CGO_ENABLED = "0"
     $env:GOTMPDIR = Join-Path $Tools "gotmp"
@@ -195,14 +195,14 @@ if (-not $AllowSourceOnly) {
     foreach ($d in @($env:GOTMPDIR, $env:GOCACHE, $env:GOPATH, $env:GOMODCACHE)) {
         New-Item -ItemType Directory -Force -Path $d | Out-Null
     }
-    Push-Location $LauncherDir
+    Push-Location -LiteralPath $LauncherDir
     try {
         & $GoExe build -o (Join-Path $OutDir "归档盒.exe") .
         Assert-ExitCode "go-build" $LASTEXITCODE
     } finally {
         Pop-Location
     }
-    if (-not (Test-Path (Join-Path $OutDir "归档盒.exe"))) { throw "归档盒.exe not produced" }
+    if (-not (Test-Path -LiteralPath (Join-Path $OutDir "归档盒.exe"))) { throw "归档盒.exe not produced" }
 
     @(
         "@echo off"
@@ -210,10 +210,10 @@ if (-not $AllowSourceOnly) {
         "set ROOT=%~dp0"
         '"%ROOT%runtime\python.exe" "%ROOT%app\main.py" %*'
         "exit /b %ERRORLEVEL%"
-    ) | Set-Content -Encoding ASCII (Join-Path $OutDir "启动归档盒.bat")
+    ) | Set-Content -Encoding ASCII -LiteralPath (Join-Path $OutDir "启动归档盒.bat")
 } else {
     Write-Host "AllowSourceOnly: source package without runtime"
-    Copy-Item $Req (Join-Path $OutDir "requirements-windows-portable.txt")
+    Copy-Item -LiteralPath $Req -Destination (Join-Path $OutDir "requirements-windows-portable.txt")
     @(
         "@echo off"
         "setlocal"
@@ -221,7 +221,7 @@ if (-not $AllowSourceOnly) {
         "set PYTHONPATH=%ROOT%;%ROOT%app"
         'python "%ROOT%app\main.py" %*'
         "exit /b %ERRORLEVEL%"
-    ) | Set-Content -Encoding ASCII (Join-Path $OutDir "启动归档盒.bat")
+    ) | Set-Content -Encoding ASCII -LiteralPath (Join-Path $OutDir "启动归档盒.bat")
 }
 
 $Readme = @"
@@ -232,7 +232,7 @@ commit: $Commit
 Double-click 归档盒.exe. Keep the whole folder.
 Logs/data: %LOCALAPPDATA%\归档盒\
 "@
-Set-Content -Encoding UTF8 (Join-Path $OutDir "使用说明.txt") $Readme
+Set-Content -Encoding UTF8 -LiteralPath (Join-Path $OutDir "使用说明.txt") -Value $Readme
 
 $ZipName = "归档盒-$Version-windows-x64.zip"
 $ZipPath = Join-Path $Dist $ZipName
@@ -252,10 +252,17 @@ if (Test-Path -LiteralPath $ZipPath) {
     throw "正式输出已有同名候选包，停止以免覆盖：$ZipPath"
 }
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
-Compress-Archive -Path $OutDir -DestinationPath $ZipPath
-$hash = (Get-FileHash -Algorithm SHA256 $ZipPath).Hash.ToLower()
+Compress-Archive -LiteralPath $OutDir -DestinationPath $ZipPath
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLower()
 # 中文文件名必须按 UTF-8 写入；ASCII 会把文件名变成 ???（无 BOM，追加到已有清单）
-[IO.File]::AppendAllText((Join-Path $Dist "SHA256SUMS-windows.txt"), "$hash  $ZipName`r`n", (New-Object System.Text.UTF8Encoding($false)))
+$SumsPath = Join-Path $Dist "SHA256SUMS-windows.txt"
+$SumsPrefix = ""
+# 已有清单若末尾缺少换行，先补一个，避免新行接在旧行后面
+if ((Test-Path -LiteralPath $SumsPath) -and (Get-Item -LiteralPath $SumsPath).Length -gt 0) {
+    $SumsBytes = [IO.File]::ReadAllBytes($SumsPath)
+    if ($SumsBytes[-1] -ne 10) { $SumsPrefix = "`r`n" }
+}
+[IO.File]::AppendAllText($SumsPath, "$SumsPrefix$hash  $ZipName`r`n", (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host "OUT=$OutDir"
 Write-Host "ZIP=$ZipPath"

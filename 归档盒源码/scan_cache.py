@@ -11,6 +11,7 @@ source_sha256 与磁盘当前内容比对，变化或读不出的文件继续跳
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -42,22 +43,39 @@ def _inside_root(path: str, root: str) -> bool:
 
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+# 重解析点分两类：
+# - 名称代理（Name Surrogate，标签的 0x20000000 位）：指向文件系统里的别处，
+#   例如符号链接、联接点、WSL 符号链接（0xA000001D）。这些都算链接。
+# - 非名称代理：如云盘占位符（OneDrive 按需文件，0x9000xxxx）、去重等，
+#   只是本地元数据，文件内容仍在本路径下，不算链接。
+_IO_REPARSE_TAG_SURROGATE = 0x20000000
+_IO_REPARSE_TAG_SYMLINK = 0xA000000C
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 
 
 def _is_link_like(path: str) -> bool:
-    """符号链接、Windows 联接点或其他重解析点都算链接；不存在的路径返回 False。"""
+    """符号链接、联接点或其他名称代理重解析点都算链接；不存在的路径返回 False。"""
     if os.path.islink(path):
         return True
     is_junction = getattr(os.path, "isjunction", None)
     if is_junction is not None and is_junction(path):
         return True
     try:
-        attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+        info = os.lstat(path)
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    return bool(attrs & _REPARSE_POINT)
+    attrs = getattr(info, "st_file_attributes", 0)
+    if not attrs & _REPARSE_POINT:
+        return False
+    tag = getattr(info, "st_reparse_tag", None)
+    if tag is None:
+        # 无法读取标签时保守地视为链接，宁可不写缓存也不写到别处。
+        return True
+    if tag in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT):
+        return True
+    return bool(tag & _IO_REPARSE_TAG_SURROGATE)
 
 
 def _open_organizer(root: str):
@@ -118,9 +136,75 @@ _UINT64_MOD = 1 << 64
 
 def _signed64(value) -> int:
     """Windows 的 st_dev/st_ino 是无符号 64 位，SQLite INTEGER 是有符号 64 位。
-    大于等于 2^63 的值减去 2^64（双补码），一一映射，比较和唯一性都不变。"""
+    小于 2^64 的值按双补码一一映射，比较和唯一性都不变。
+    超过 64 位（Python 3.12+ 在 ReFS 等文件系统上可能出现 128 位文件号）时，
+    取 SHA-256 前 8 字节作为稳定的 64 位代号。这是 2^-64 量级的近似：
+    两个不同文件的代号碰撞后，还必须 size、mtime_ns、ctime_ns 全部相同，
+    才会被误认为同一文件。该身份只用于复用缓存的正文和 SHA-256，
+    执行前仍按 source_sha256 逐项核对，所以即使极端碰撞也不会误移动文件。"""
     value = int(value)
+    if value < 0 or value >= _UINT64_MOD:
+        # 负数或超过 64 位：不属于两种标准映射，改用哈希折叠
+        raw = value.to_bytes((value.bit_length() + 8) // 8, "big", signed=True)
+        digest = hashlib.sha256(raw).digest()
+        return int.from_bytes(digest[:8], "little", signed=True)
     return value - _UINT64_MOD if value >= (1 << 63) else value
+
+
+_FS_NAME_CACHE: dict = {}
+
+
+_KERNEL32 = None
+
+
+def _kernel32():
+    """进程内只加载一次 kernel32；扫描时每个文件都会查询卷信息，不能每次都重新加载。"""
+    global _KERNEL32
+    if _KERNEL32 is None:
+        import ctypes
+        _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    return _KERNEL32
+
+
+def _volume_mount_root(path: str) -> str:
+    """返回 path 所在卷的挂载根（如 `C:\\`，或挂在文件夹下的 `C:\\mnt\\usb\\`）。读不到返回空串。"""
+    import ctypes
+
+    absolute = os.path.abspath(path)
+    for size in (1024, 32768):  # MAX_PATH 通常够用；长路径失败时再用最大缓冲区重试
+        buf = ctypes.create_unicode_buffer(size)
+        if _kernel32().GetVolumePathNameW(absolute, buf, size):
+            return buf.value
+    return ""
+
+
+def _volume_fs_name(path: str) -> str:
+    """返回 path 所在卷的文件系统名（如 NTFS、FAT32、exFAT、ReFS）。
+
+    以卷挂载根为准，所以挂在 NTFS 文件夹下的 FAT/exFAT 卷也能识别。
+    只缓存成功的结果：一次临时失败（读不到）不会被进程缓存成「非 NTFS」。
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    root = _volume_mount_root(path)
+    if not root:
+        return ""
+    if root in _FS_NAME_CACHE:
+        return _FS_NAME_CACHE[root]
+    buf = ctypes.create_unicode_buffer(261)
+    fs_buf = ctypes.create_unicode_buffer(261)
+    serial = wintypes.DWORD()
+    max_len = wintypes.DWORD()
+    flags = wintypes.DWORD()
+    kernel32 = _kernel32()
+    ok = kernel32.GetVolumeInformationW(
+        root, buf, 261, ctypes.byref(serial), ctypes.byref(max_len),
+        ctypes.byref(flags), fs_buf, 261)
+    if not ok or not fs_buf.value:
+        return ""
+    _FS_NAME_CACHE[root] = fs_buf.value
+    return fs_buf.value
 
 
 def _windows_change_time_ns(path: str):
@@ -149,7 +233,7 @@ def _windows_change_time_ns(path: str):
     file_basic_info_class = 0        # FILE_INFO_BY_HANDLE_CLASS::FileBasicInfo
     invalid_handle = ctypes.c_void_p(-1).value
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = _kernel32()
     create_file = kernel32.CreateFileW
     create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
                             ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
@@ -207,6 +291,19 @@ def file_identity(path: str):
     }
 
 
+def cache_identity(path: str):
+    """扫描缓存专用的身份：只在可靠的文件系统上返回，否则返回 None（调用方重算）。
+
+    Windows 上只有 NTFS 的 ChangeTime 能可靠反映内容改动：FAT/exFAT 的
+    ChangeTime 等于修改时间（2 秒精度），ReFS 等未验证。这些卷上不复用旧的
+    正文和 SHA-256。索引、搜索等其他调用方仍用 file_identity，不受此限制。
+    """
+    if os.name == "nt":
+        if _volume_fs_name(path) != "NTFS":
+            return None
+    return file_identity(path)
+
+
 def identity_matches(record, current) -> bool:
     if not isinstance(record, dict) or not isinstance(current, dict):
         return False
@@ -237,7 +334,7 @@ def load(root: str):
     try:
         if os.path.getsize(path) > 64 * 1024 * 1024:
             return {}, "缓存过大，已回退全量扫描"
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8", errors="surrogatepass") as handle:
             data = json.load(handle)
     except (OSError, ValueError):
         return {}, "缓存损坏，已回退全量扫描"
@@ -303,9 +400,12 @@ def save(root: str, files: dict) -> None:
             "text_version": TEXT_VERSION,
             "files": files,
         }
+        # ensure_ascii=False 保持中文可读、体积约为 ASCII 转义的一半（大空间缓存不易超过上限）。
+        # 文件名里的孤立代理字符（NTFS 允许）用 surrogatepass 编码，读取时用同样参数还原。
         text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-        with os.fdopen(tfd, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        data = text.encode("utf-8", "surrogatepass")
+        with os.fdopen(tfd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
 

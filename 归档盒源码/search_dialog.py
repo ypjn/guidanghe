@@ -21,6 +21,22 @@ from search_session import SearchSession, locate_hit, run_lookup
 PAGE_SIZE = 50
 
 
+def build_scope_baseline(root, plan):
+    """搜索整理的范围基准：返回 (快照, 扫描错误, 计划目录键)。
+
+    与确认时的重扫用同一套扫描（只扫计划涉及的目录，不整盘扫描）。两边口径一致，
+    目标目录里已有的文件才不会被当成「新增」。
+    """
+    from scanner import plan_scope_keys, rescan_snapshot_detail
+    scope_dirs = sorted(plan_scope_keys(plan)[1])
+    abs_dirs = [os.path.join(root, d) if d else root for d in scope_dirs]
+    abs_dirs = [p for p in abs_dirs if os.path.isdir(p)]
+    if not abs_dirs:
+        return {}, [], scope_dirs
+    snapshot, errors = rescan_snapshot_detail(root, only_paths=abs_dirs)
+    return snapshot, errors, scope_dirs
+
+
 class _LookupThread(QThread):
     finished_ok = Signal(int, object)
 
@@ -211,6 +227,7 @@ class SearchDialog(QDialog):
         from search_session import selection_plan
 
         self._pending_plan = None
+        self._pending_snapshot = None
         hit = self.current_hit()
         if self.understood is None or self.understood.action != "organize":
             self.status.setText("当前是查找。查找不会生成移动计划。")
@@ -235,19 +252,59 @@ class SearchDialog(QDialog):
             self._pending_plan = None
             self._pending_root = ""
             self._pending_space_id = ""
+            self._pending_snapshot = None
             self.status.setText("；".join(notes) or "没有可移动的文件")
             return kept, notes
+        # 先算基准，全部成功后才发布计划与基准，避免基准失败时留下新计划配旧快照
+        snapshot, scan_errors, scope_dirs = build_scope_baseline(spec.root, plan)
         self._pending_plan = plan
         self._pending_root = spec.root
         self._pending_space_id = spec.space_id
+        self._pending_snapshot = snapshot
+        self._pending_scope_dirs = scope_dirs
+        self._pending_scan_errors = set(scan_errors)
         lines = [f"{item.file.rel_path} → {item.target_rel_path}" for item in kept]
         self.status.setText("；".join(lines + notes) or "没有可移动的文件")
         return kept, notes
+
+    def _pending_scope_changes(self, snapshot, scope_diff, rescan_snapshot_detail,
+                               scope_in_dirs, plan_scope_keys, change_affects_plan,
+                               scope_key, baseline_errors=()):
+        """只核对计划涉及目录：返回 (与计划相关的新增, 与计划相关的删除, 新出现的读取错误)。
+
+        两份快照都用 scope_key 归一化后再比较：扫描时的相对路径保留磁盘大小写，
+        而按计划目录重扫时用的是归一化后的目录名，不归一化就会把同一个文件判成
+        「删除 + 新增」，造成误拒绝。
+        """
+        rels, dirs = plan_scope_keys(self._pending_plan)
+        root = self._pending_root
+        scope_dirs = sorted(getattr(self, "_pending_scope_dirs", None) or dirs)
+        abs_dirs = []
+        for d in scope_dirs:
+            full = os.path.join(root, d) if d else root
+            if os.path.isdir(full):
+                abs_dirs.append(full)
+        previous = {scope_key(k): v for k, v in snapshot.items()
+                    if scope_in_dirs(k, scope_dirs)}
+        if abs_dirs:
+            now, errors = rescan_snapshot_detail(root, only_paths=abs_dirs)
+        else:
+            now, errors = {}, []
+        current = {scope_key(k): v for k, v in now.items()}
+        baseline = set(baseline_errors or ())
+        new_errors = [e for e in errors if e not in baseline]
+        added, removed, _changed = scope_diff(previous, current)
+        added = [r for r in added if change_affects_plan(r, rels, dirs, added=True)]
+        removed = [r for r in removed if change_affects_plan(r, rels, dirs, added=False)]
+        return added, removed, new_errors
 
     def confirm_organize(self):
         from executor import execute_plan
         from storage import Storage
         from volume_identity import probe_volume, volumes_match
+
+        from scanner import (rescan_snapshot_detail, scope_diff, scope_in_dirs,
+                             plan_scope_keys, change_affects_plan, scope_key)
 
         if self._pending_plan is None or not self._pending_root:
             self.status.setText("还没有可确认的整理计划。")
@@ -258,14 +315,45 @@ class SearchDialog(QDialog):
             current = probe_volume(self._pending_root)
             if not volumes_match(spec.volume_id, current):
                 self._pending_plan = None
+                self._pending_snapshot = None
                 self.status.setText("当前路径不是登记时的外置盘，不能整理")
                 return None
+        # 范围核对（审核 P2-6）：预览之后整理空间新增或删除了文件，旧预览作废，不移动任何文件
+        snapshot = getattr(self, "_pending_snapshot", None)
+        if snapshot is None:
+            self._pending_plan = None
+            self.status.setText("没有扫描记录，无法确认范围是否变化，未移动任何文件。请重新选择后再整理。")
+            return None
+        try:
+            added, removed, new_errors = self._pending_scope_changes(
+                snapshot, scope_diff, rescan_snapshot_detail, scope_in_dirs,
+                plan_scope_keys, change_affects_plan, scope_key,
+                baseline_errors=getattr(self, "_pending_scan_errors", ()))
+        except Exception as exc:
+            # 核对本身出错：没有移动任何文件；清空待执行计划，要求重新选择
+            self._pending_plan = None
+            self._pending_snapshot = None
+            self.status.setText(f"核对整理范围时出错（{exc}），未移动任何文件。请重新选择后再整理。")
+            return None
+        if new_errors:
+            # 读取失败分不清「文件没了」和「暂时读不到」：保留预览，未移动任何文件，可直接重试
+            self.status.setText(
+                f"无法核对整理范围（{new_errors[0]}），未移动任何文件。请检查该文件夹后，重新点「整理所选」。")
+            return None
+        if added or removed:
+            self._pending_plan = None
+            self._pending_snapshot = None
+            self.status.setText(
+                "整理空间里与这些文件相关的内容有新增或删除，旧预览已失效，未移动任何文件。"
+                "请检查后，重新点「整理所选」。")
+            return None
         storage = Storage(self._pending_root)
         try:
             result = execute_plan(self._pending_plan, storage)
         finally:
             storage.close()
         self._pending_plan = None
+        self._pending_snapshot = None
         detail = result.summary()
         if result.errors:
             detail += "。" + "；".join(result.errors[:3])

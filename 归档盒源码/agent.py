@@ -436,6 +436,10 @@ def _normalize_protect_dirs(protect_dirs: Optional[Sequence]) -> List[Tuple[str,
     return out
 
 
+#: 公开给界面层：返回 run_agent 扫描时实际使用的保护规则（与 run_agent 同一套规范化）。
+normalize_protect_specs = _normalize_protect_dirs
+
+
 def _protected_roots(protect_dirs: Optional[Sequence]) -> List[str]:
     """把 scan_directory 的保护参数统一成真实绝对路径。"""
     return [path for path, _kind, _label in

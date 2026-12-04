@@ -188,7 +188,8 @@ def _is_junction_or_reparse(path: str) -> bool:
 
 def _find_all_project_roots(root_dir: str,
                             on_error=None,
-                            result: Optional["ScanResult"] = None) -> Dict[str, str]:
+                            result: Optional["ScanResult"] = None,
+                            cancel_event=None) -> Dict[str, str]:
     """扫描 root_dir 下所有目录，返回所有像项目根的目录。
 
     不再做"最深优先"互斥——父目录有 .git、子目录有 package.json，两个都保护。
@@ -203,6 +204,9 @@ def _find_all_project_roots(root_dir: str,
     try:
         for dirpath, dirnames, _filenames in os.walk(
                 win_long_path(root_dir), followlinks=False, onerror=on_error):
+            # P2-3：探测项目根也要响应取消，否则取消后仍要整棵树再走一遍
+            if cancel_event is not None and cancel_event.is_set():
+                break
             kept = []
             for name in dirnames:
                 if name.startswith(".") or name.lower() in SKIP_DIRS:
@@ -418,6 +422,14 @@ def _consider_file(result: "ScanResult", root: str, full_path: str) -> None:
     if _is_app_temp_name(fname):
         result.skipdir_count += 1
         return
+    if _is_transient_name(fname):
+        # Office / LibreOffice 锁文件只在文档打开时存在；移动它会干扰正在编辑的文档。
+        result.skipped.append(FileEntry(
+            abs_path=strip_long_prefix(full_path), rel_path="", filename=fname,
+            file_type="", size=0, size_display="",
+            skipped_reason="Office 临时锁文件（文档打开时自动生成）",
+        ))
+        return
     if os.path.islink(full_path):
         result.symlink_count += 1
         result.skipped.append(FileEntry(
@@ -622,9 +634,14 @@ def scan_directory(
         progress_cb(seen, "")
 
     detected: Dict[str, str] = {}
-    if detect_project_roots:
+    cancelled = cancel_event is not None and cancel_event.is_set()
+    # 已取消时跳过项目根探测（P2-3）：显式保护仍然生效，但半成品结果里可能含有本应
+    # 被自动识别为项目的文件。因此调用方必须丢弃已取消的结果（目前所有调用方都如此），
+    # 不能把它当作完整扫描使用。
+    if detect_project_roots and not cancelled:
         detected = _find_all_project_roots(
-            root, on_error=lambda e: _walk_error(result, e), result=result)
+            root, on_error=lambda e: _walk_error(result, e), result=result,
+            cancel_event=cancel_event)
     _apply_protection(result, root, protect_dirs, detected)
     result.files.sort(key=lambda e: e.rel_path.lower())
     result.skipped.sort(key=lambda e: e.abs_path.lower())
@@ -767,27 +784,112 @@ def scan_paths(
     result.skipped.sort(key=lambda e: e.abs_path.lower())
     return result
 
-def scope_fingerprint(result: ScanResult) -> str:
-    """整理范围指纹：所有普通文件的相对路径、大小、修改时间的哈希。
+def _is_transient_name(name: str) -> bool:
+    """Office / LibreOffice 的锁文件（打开文档时自动生成，名字以 ~$ 或 .~ 开头）。
+    它们随文档打开和关闭出现、消失，不代表用户的整理范围变了，核对时忽略。"""
+    return name.startswith("~$") or name.startswith(".~")
 
-    计划生成时记录一次；执行前用同样参数重扫，指纹不同就说明范围
-    已经变化（新增、删除、改动了文件），旧预览不能再执行。
+
+def scope_snapshot(result: ScanResult) -> Dict[str, Tuple[int, int]]:
+    """整理范围快照：相对路径 -> (大小, 修改时间纳秒)，忽略临时锁文件。
+
+    已知限制：同大小改写且把修改时间还原的文件，快照不变（这里不计算哈希，
+    保持扫描快）。执行器在移动前仍按 SHA-256 逐个核对，内容已变的文件会被跳过，
+    不会因此被误移动；只是"范围是否变化"的判断不覆盖这种情况。
     """
+    snap: Dict[str, Tuple[int, int]] = {}
+    for f in result.files:
+        name = os.path.basename(f.rel_path.replace("\\", "/"))
+        if _is_transient_name(name):
+            continue
+        snap[f.rel_path] = (int(f.size or 0), int(f.mtime_ns or 0))
+    return snap
+
+
+def scope_fingerprint(result: ScanResult) -> str:
+    """整理范围指纹：快照的哈希。快照相同则指纹相同。"""
+    snap = scope_snapshot(result)
     h = hashlib.sha256()
-    rows = sorted(
-        (f.rel_path, int(f.size or 0), int(f.mtime_ns or 0))
-        for f in result.files
-    )
-    for rel, size, mtime in rows:
+    for rel in sorted(snap):
+        size, mtime = snap[rel]
         h.update(f"{rel}\0{size}\0{mtime}\n".encode("utf-8", "surrogatepass"))
     return h.hexdigest()
 
 
-def rescan_fingerprint(root: str, only_paths=None,
-                       protect_dirs: Optional[List[str]] = None) -> str:
-    """用与计划相同的扫描参数重扫，返回当前范围指纹。"""
+def scope_diff(old: Dict[str, Tuple[int, int]],
+               new: Dict[str, Tuple[int, int]]) -> Tuple[List[str], List[str], List[str]]:
+    """比较两份快照，返回 (新增, 删除, 改动) 的相对路径列表，均已排序。"""
+    added = sorted(k for k in new if k not in old)
+    removed = sorted(k for k in old if k not in new)
+    changed = sorted(k for k in old if k in new and old[k] != new[k])
+    return added, removed, changed
+
+
+def rescan_snapshot_detail(root: str, only_paths=None,
+                           protect_dirs: Optional[List[str]] = None,
+                           cancel_event=None,
+                           progress_cb=None) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
+    """同 rescan_snapshot，另外返回扫描报告里的错误（根目录不存在、读取失败等）。
+    调用方应把「新出现的错误」当作无法核对，而不是把读不到的文件当成已删除。"""
     if only_paths:
-        result = scan_paths(root, only_paths, protect_dirs=protect_dirs)
+        result = scan_paths(root, only_paths, protect_dirs=protect_dirs,
+                            cancel_event=cancel_event, progress_cb=progress_cb)
     else:
-        result = scan_directory(root, protect_dirs=protect_dirs)
-    return scope_fingerprint(result)
+        result = scan_directory(root, protect_dirs=protect_dirs,
+                                cancel_event=cancel_event, progress_cb=progress_cb)
+    return scope_snapshot(result), list(result.errors)
+
+
+def rescan_snapshot(root: str, only_paths=None,
+                    protect_dirs: Optional[List[str]] = None,
+                    cancel_event=None,
+                    progress_cb=None) -> Dict[str, Tuple[int, int]]:
+    """用与计划相同的扫描参数重扫，返回当前快照。取消时返回的快照不完整，
+    调用方必须先检查 cancel_event 再比较。progress_cb(已检查数, 当前路径) 用于界面进度。"""
+    snapshot, _errors = rescan_snapshot_detail(
+        root, only_paths=only_paths, protect_dirs=protect_dirs,
+        cancel_event=cancel_event, progress_cb=progress_cb)
+    return snapshot
+
+
+def scope_key(rel: str) -> str:
+    """路径比较用的键：统一分隔符与大小写规则（Windows 上不区分大小写）。"""
+    return os.path.normcase(os.path.normpath(rel or ""))
+
+
+def plan_scope_keys(plan):
+    """计划涉及的文件（源与目标）及其所在目录的比较键。"""
+    rels, dirs = set(), set()
+    for item in plan.items:
+        # 不会被移动的项（未勾选、已跳过）增删都不影响这份计划
+        if not getattr(item, "selected", True) or getattr(item, "skipped", False):
+            continue
+        for raw in (item.file.rel_path, getattr(item, "target_rel_path", "") or ""):
+            if not raw:
+                continue
+            key = scope_key(raw)
+            rels.add(key)
+            dirs.add(os.path.dirname(key))
+    return rels, dirs
+
+
+def change_affects_plan(rel: str, rels, dirs, added: bool) -> bool:
+    """范围里的新增/删除是否会影响这份计划。
+
+    计划本身涉及的文件被删除，或计划的源/目标文件被新增（同名冲突）→ 相关；
+    计划所在目录里新增了文件 → 相关（可能是同批次应该一起整理的文件）；
+    其余目录的变化与计划无关，不应该让用户白做一次勾选。
+    """
+    key = scope_key(rel)
+    if key in rels:
+        return True
+    return bool(added) and os.path.dirname(key) in dirs
+
+
+def scope_in_dirs(rel: str, dirs) -> bool:
+    """rel 是否位于 dirs 中任一目录之内（含子目录）。空字符串表示整个根目录。"""
+    key = scope_key(rel)
+    for d in dirs:
+        if not d or key == d or key.startswith(d + os.sep):
+            return True
+    return False

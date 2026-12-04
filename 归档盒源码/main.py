@@ -56,7 +56,10 @@ from PySide6.QtWidgets import (
 
 from safe_root import unsafe_root_message, unsafe_root_reason
 from scanner import (scan_directory, scan_paths, ScanResult,
-                     scope_fingerprint, rescan_fingerprint)
+                     scope_snapshot, scope_diff, rescan_snapshot,
+                     rescan_snapshot_detail,
+                     plan_scope_keys as _plan_scope_keys,
+                     change_affects_plan as _change_affects_plan)
 from planner import (
     generate_plan, OrganizePlan, CourseRule, MODE_BY_TYPE,
     MODE_BY_COURSE_THEN_TYPE, MODE_BY_DIRECTION_SEMESTER,
@@ -402,9 +405,9 @@ class PlanWorker(QThread):
         misses = 0
         for entry in self.scan_result.files:
             rel = entry.rel_path
-            identity = scan_cache.file_identity(entry.abs_path)
+            identity = scan_cache.cache_identity(entry.abs_path)
             if identity is None:
-                # 读不出身份的项不套用旧结果，交给本轮重新处理。
+                # 读不出身份（或所在卷不可靠）的项不套用旧结果，交给本轮重新处理。
                 misses += 1
                 to_extract.append(entry)
                 continue
@@ -455,7 +458,7 @@ class PlanWorker(QThread):
         for entry in self.scan_result.files:
             rel = entry.rel_path
             identity = inputs["identities"].get(rel)
-            current = scan_cache.file_identity(entry.abs_path)
+            current = scan_cache.cache_identity(entry.abs_path)
             if identity is None or not scan_cache.identity_matches(identity, current):
                 continue
             kind = kinds.get(rel, "")
@@ -574,7 +577,8 @@ class PlanWorker(QThread):
 
             try:
                 self._save_cache(inputs, plan, texts, errors, kinds, stats)
-            except OSError as exc:
+            except Exception as exc:
+                # 缓存只是加速，任何写入失败（包括编码等非 OSError）都不能让整轮计划失败
                 stats["cache_saved"] = False
                 stats["cache_error"] = str(exc)
                 append_startup_log(f"增量缓存写入失败，本次计划不受影响：{exc}")
@@ -587,9 +591,55 @@ class PlanWorker(QThread):
             self.finished_seq.emit(self.seq)
 
 
+# 范围守卫只因“新增、删除”拒绝：说明预览所依据的文件集合已经过时。
+# 文件内容改动不在这里整批拒绝，由执行器逐项核对 SHA-256，改动的文件跳过并注明
+# 「源文件内容已变化」，同批其余文件照常移动（与 S615/S616 的验收一致）。
 SCOPE_CHANGED_MESSAGE = (
-    "整理空间里的文件已经变化（新增、删除或改动了文件），旧预览已失效，"
-    "没有移动任何文件。请重新扫描并生成预览后再整理。")
+    "整理空间里新增或删除了文件，旧预览已失效，没有移动任何文件。"
+    "请重新扫描并生成预览后再整理。")
+SCOPE_CHANGED_AI_MESSAGE = (
+    "整理空间里新增或删除了文件，这个 AI 方案已失效，没有移动任何文件。"
+    "请重新打开 AI 管家生成方案后再整理。")
+SCOPE_NO_RECORD_MESSAGE = (
+    "没有可核对的扫描记录，无法确认整理空间是否变化，因此没有移动任何文件。"
+    "请重新扫描并生成预览后再整理（AI 方案请重新打开 AI 管家生成）。")
+SCOPE_ROOT_MISMATCH_MESSAGE = (
+    "当前扫描记录对应的不是这个整理空间，因此没有移动任何文件。"
+    "请重新扫描并生成预览后再整理（AI 方案请重新打开 AI 管家生成）。")
+
+
+def _path_within_scope(rel: str, root: str, within) -> bool:
+    """清单模式：rel（相对根）是否落在清单路径之内。within 为空表示整个空间。
+
+    两边都用真实路径比较：清单路径存的是真实路径，而守卫根可能经由联接点、
+    subst 或 8.3 短路径打开，直接比较前缀会把清单内的变化误判为清单之外。
+    """
+    if not within:
+        return True
+    full = os.path.normcase(os.path.realpath(os.path.join(root, rel)))
+    for base in within:
+        key = os.path.normcase(os.path.realpath(base))
+        if full == key or full.startswith(key.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def _scope_change_detail(added, removed, changed) -> str:
+    """把范围变化整理成几行可读文字：数量 + 前几个路径。"""
+    total = len(added) + len(removed) + len(changed)
+    counts = []
+    if added:
+        counts.append(f"新增 {len(added)} 个")
+    if removed:
+        counts.append(f"删除 {len(removed)} 个")
+    if changed:
+        counts.append(f"改动 {len(changed)} 个")
+    shown = (list(added) + list(removed) + list(changed))[:5]
+    lines = ["变化内容：" + "，".join(counts) + "。"]
+    lines += [f"  · {rel}" for rel in shown]
+    if total > len(shown):
+        lines.append(f"  ……另有 {total - len(shown)} 个")
+    return "\n".join(lines)
 
 
 class ExecuteWorker(QThread):
@@ -599,13 +649,20 @@ class ExecuteWorker(QThread):
     自己新建的 Storage 连接，不能复用主线程的 self._storage，否则会抛出
     “SQLite objects created in a thread can only be used in that same thread”。
 
-    scope_check：开始移动前调用，返回 False 表示整理范围已变化，本线程
-    不移动任何文件，而是发出 scope_changed 让界面作废旧预览。
+    scope_check(cancel_event, progress_cb) -> (status, message)，status 取值：
+      "ok"        范围未变（或只有内容改动，由执行器逐项核对），继续移动；
+      "refuse"    范围已变化或无法核对，本线程不移动任何文件，发出
+                  scope_changed(message) 让界面作废旧预览；
+      "cancelled" 核对期间用户取消，发出 scope_cancelled，旧预览仍有效。
+      "unverified" 核对本身出错（如读取失败），发出 scope_unverified，不移动文件，预览仍有效。
     """
     progress = Signal(int, int, str)     # current, total, current_filename
     finished_ok = Signal(object)   # ExecuteResult
     failed = Signal(str)
     scope_changed = Signal(str)
+    scope_cancelled = Signal()
+    scope_unverified = Signal(str)  # 核对本身出错：没有移动任何文件，预览仍有效
+    stage = Signal(str)            # 执行前核对等阶段的状态文字
 
     def __init__(self, plan: OrganizePlan, root: str, parent=None,
                  scope_check=None):
@@ -621,9 +678,34 @@ class ExecuteWorker(QThread):
     def run(self):
         storage = None
         try:
-            if self.scope_check is not None and not self.scope_check():
-                self.scope_changed.emit(SCOPE_CHANGED_MESSAGE)
-                return
+            if self.scope_check is not None:
+                self.stage.emit("正在核对整理范围是否变化……")
+
+                def _scope_progress(checked, _name=""):
+                    self.stage.emit(
+                        f"正在核对整理范围：已检查 {checked} 个文件……")
+
+                try:
+                    status, message = self.scope_check(
+                        self.cancel_event, _scope_progress)
+                except Exception as e:
+                    # 核对本身出错（如目录临时不可读）：不是范围变化，也不是整理失败
+                    _log_worker_failure("范围核对", e)
+                    self.scope_unverified.emit(_describe_exception(e))
+                    return
+                if status == "cancelled":
+                    self.scope_cancelled.emit()
+                    return
+                if status == "unverified":
+                    self.scope_unverified.emit(message)
+                    return
+                if status != "ok":
+                    self.scope_changed.emit(message)
+                    return
+                if self.cancel_event.is_set():
+                    # 核对通过后、开始移动前按下的取消：一个文件都不动
+                    self.scope_cancelled.emit()
+                    return
             storage = Storage(self.root)
             result = execute_plan(
                 self.plan, storage,
@@ -3936,6 +4018,11 @@ class MainWindow(QMainWindow):
             self._warn_unsafe_root(root)
             return False
         self._accepted_root = os.path.abspath(root)
+        # 换整理空间：跳过记录不得串用到另一个空间
+        self._carry_skipped_rels = []
+        self._carry_unchecked_rels = []
+        self._carry_skipped_root = None
+        self._carry_skipped_source = ""
         # 先让仍在跑的计划任务全部过期（新目录 = 全新的计划上下文）
         self._abandon_plan_generation()
         self._dismiss_folder_ai()
@@ -3945,6 +4032,7 @@ class MainWindow(QMainWindow):
             self._history_dialog = None
         self.scan_result = None
         self._full_scan_result = None
+        self._scope_guard = None      # 换目录后旧范围守卫作废
         self._plan_scope = "space"
         self._plan_scope_note = ""
         self.intake.clear()
@@ -4083,7 +4171,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "归档盒", "请先选择一个有效的文件夹。")
             return
         self._pending_drop_select = []
-        self._carry_skipped_rels = []
+        # 核对未通过留下的跳过记录保留到新预览；拖放留下的仍按原逻辑清除
+        if getattr(self, "_carry_skipped_source", "") != "scope":
+            self._carry_skipped_rels = []
+            self._carry_unchecked_rels = []
         self._quiet_drop_scan = False
         self._plan_scope = "space"
         self._plan_scope_note = ""
@@ -4128,9 +4219,10 @@ class MainWindow(QMainWindow):
         self._set_working(True, phase)
 
         # V1.1: 默认保护归档盒源码目录 + 用户手动保护目录
-        protect = [(DEFAULT_PROTECT_APP_SRC, "default", "默认保护（归档盒源码）")]
-        protect.extend(manual_scan_specs(root, self.manual_protect))
-        # F1：记下本次扫描参数，扫描完成后用于执行前的范围核对
+        protect = self._scan_protect_args(root)
+        # F1：记下本次扫描参数，扫描完成后用于执行前的范围核对。
+        # 新扫描开始时旧守卫立即作废，避免拿旧快照比较新扫描参数。
+        self._scope_guard = None
         self._pending_scope_args = (root, only_paths, list(protect))
 
         try:
@@ -4197,9 +4289,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("扫描已取消（结果不完整，未生成计划）。")
             return
         self._full_scan_result = result
-        # F1：记录完整扫描的范围指纹和扫描参数；执行前重扫比对
-        self._scope_fingerprint = scope_fingerprint(result)
-        self._scope_args = getattr(self, "_pending_scope_args", None)
+        # F1：用这次扫描的快照和参数建立范围守卫；执行前按同样参数重扫比对
+        pending = getattr(self, "_pending_scope_args", None)
+        if pending is not None:
+            scan_root, only_paths, protect = pending
+            # 清单模式：扫描的是整个空间，但只有清单之内的变化才会影响这份预览
+            within = self.intake.paths() if self._plan_scope == "intake" else None
+            self._set_scope_guard(scan_root, only_paths, protect, result,
+                                  within=within)
+        else:
+            self._scope_guard = None
         self._scan_generation += 1
         quiet_drop = self._quiet_drop_scan
         self._quiet_drop_scan = False
@@ -4651,8 +4750,18 @@ class MainWindow(QMainWindow):
         return False
 
     def adopt_agent_plan(self, plan, note: str = "",
-                         scan_result=None) -> bool:
-        """把 AI 管家/顾问方案交给现有预览；执行仍走 on_execute。"""
+                         scan_result=None, scan_protect=None) -> bool:
+        """把 AI 管家/顾问方案交给现有预览；执行仍走 on_execute。
+
+        scan_result 是 AI 生成方案时使用的完整扫描，scan_protect 是当时的保护
+        参数。二者用来建立范围守卫，执行前据此核对文件是否变化；没有 scan_result
+        时执行会被拒绝（见 _build_scope_check）。
+        """
+        # 新方案替换当前预览：旧预览的拒绝记录不能再套用到它上面
+        self._carry_skipped_rels = []
+        self._carry_unchecked_rels = []
+        self._carry_skipped_root = None
+        self._carry_skipped_source = ""
         if self._close_pending or self._closing:
             return False
         if self._working or self._plan_working:
@@ -4687,9 +4796,18 @@ class MainWindow(QMainWindow):
                 return False
         if scan_result is not None:
             self._full_scan_result = scan_result
+            if scan_protect is None:
+                # 保护参数必须是生成方案时实际使用的那一套；不能猜，否则重扫时会不一致
+                self._scope_guard = None
+            else:
+                # 守卫根用扫描自身的根（与扫描时的路径写法一致），而不是 plan.root
+                self._set_scope_guard(scan_result.root, None, scan_protect,
+                                      scan_result, origin="ai")
             self.scan_result = scan_result
             self.path_edit.setText(plan.root)
             self._refresh_folder_list()
+        else:
+            self._scope_guard = None   # 没有扫描记录：执行时会要求重新扫描
         self.current_plan = plan
         self._plan_valid = True
         self._plan_scope = "space"
@@ -5175,11 +5293,23 @@ class MainWindow(QMainWindow):
         self._pending_drop_select = list(normalized)
         # 这次预览可能重建计划（新文件不在已完成扫描里），先记下当前计划里
         # 已跳过的相对路径，等新计划发布时套用，避免跳过状态丢失后歧义重现。
-        self._carry_skipped_rels = [
-            item.file.rel_path for item in (self.current_plan.items
-                                            if self.current_plan is not None else [])
-            if getattr(item, "skipped", False)
-        ]
+        # 范围拒绝后预览已作废（current_plan 为空），这时保留拒绝留下的记录，不能被拖放覆盖
+        keep_refusal_record = (
+            self.current_plan is None
+            and getattr(self, "_carry_skipped_source", "") == "scope"
+            and bool(getattr(self, "_carry_skipped_rels", None)
+                     or getattr(self, "_carry_unchecked_rels", None)))
+        if not keep_refusal_record:
+            self._carry_unchecked_rels = []
+            self._carry_skipped_root = (self.current_plan.root
+                                        if self.current_plan is not None
+                                        else self.path_edit.text().strip())
+            self._carry_skipped_source = "drop"
+            self._carry_skipped_rels = [
+                item.file.rel_path for item in (self.current_plan.items
+                                                if self.current_plan is not None else [])
+                if getattr(item, "skipped", False)
+            ]
         self._sync_intake_label()
         self._update_scope_label()
         self._update_button_states()
@@ -6208,6 +6338,7 @@ class MainWindow(QMainWindow):
     def _generate_and_show_plan(self):
         """启动后台计划生成线程。"""
         self._apply_scope_to_scan()
+        self._refresh_scope_within()
         if self._closing or self._close_pending or self.scan_result is None:
             return  # 关闭等待期间不启动新的计划任务
 
@@ -6384,7 +6515,10 @@ class MainWindow(QMainWindow):
         self._plan_valid = True
         # 拖入新文件后重建的计划：把拖放前记下的已跳过文件恢复成跳过，
         # 歧义一并清空，避免「开始整理」再次要求确认。只套用一次。
-        self._apply_carried_skips(plan)
+        restored_skipped, restored_unchecked = self._apply_carried_skips(plan)
+        skip_note = ""
+        if restored_skipped or restored_unchecked:
+            skip_note = f"，已恢复 {restored_skipped} 个跳过、{restored_unchecked} 个未勾选"
         self._invalidate_duplicate_cache(close=True)
         self.invalid_label.hide()
 
@@ -6440,33 +6574,47 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(self._empty_plan_text())
         else:
             self.statusBar().showMessage(
-                f"预览完成：{plan.summary()}{ocr_msg}。请核对勾选项。"
+                f"预览完成：{plan.summary()}{ocr_msg}{skip_note}。请核对勾选项。"
             )
         self._apply_pending_drop_select()
 
-    def _apply_carried_skips(self, plan) -> int:
+    def _apply_carried_skips(self, plan) -> tuple:
         """在新计划上恢复拖放前记下的已跳过文件，然后丢弃记录。
 
         只按相对路径匹配（同一整理空间内路径稳定）：置 skipped、取消勾选、
         清空 ambiguity，随后由 _populate_table 与 _refresh_ambiguity_panel
         按新状态渲染，歧义面板就不会再要求确认它。
         """
-        rels = getattr(self, "_carry_skipped_rels", None)
-        if not rels:
-            self._carry_skipped_rels = []
-            return 0
+        rels = getattr(self, "_carry_skipped_rels", None) or []
+        unchecked = getattr(self, "_carry_unchecked_rels", None) or []
+        carry_root = getattr(self, "_carry_skipped_root", None)
+        self._carry_unchecked_rels = []
         self._carry_skipped_rels = []
-        wanted = {os.path.normcase(os.path.normpath(rel)) for rel in rels}
-        applied = 0
+        self._carry_skipped_root = None
+        self._carry_skipped_source = ""
+        if not rels and not unchecked:
+            return 0, 0
+        # 记录只属于产生它的整理空间，换了空间就不套用
+        if not carry_root or (os.path.normcase(os.path.realpath(carry_root))
+                              != os.path.normcase(os.path.realpath(plan.root))):
+            return 0, 0
+        wanted_skipped = {os.path.normcase(os.path.normpath(rel)) for rel in rels}
+        wanted_unchecked = {os.path.normcase(os.path.normpath(rel)) for rel in unchecked}
+        skipped = restored_unchecked = 0
         for item in plan.items:
             key = os.path.normcase(os.path.normpath(item.file.rel_path))
-            if key not in wanted:
-                continue
-            item.skipped = True
-            item.selected = False
-            item.ambiguity = None
-            applied += 1
-        return applied
+            if key in wanted_skipped:
+                item.skipped = True
+                item.selected = False
+                item.ambiguity = None
+                skipped += 1
+            elif key in wanted_unchecked:
+                # 只恢复「未勾选」：不改跳过状态，也不清歧义，用户仍可以重新勾选。
+                # 计数只算本来是勾选、现在被改成未勾选的项，规划器默认不勾选的不计入
+                if getattr(item, "selected", True):
+                    restored_unchecked += 1
+                item.selected = False
+        return skipped, restored_unchecked
 
     def _on_plan_cancelled(self, seq: int):
         if self._closing or self._close_pending:
@@ -6484,7 +6632,12 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "归档盒", f"生成计划失败：\n{err}")
 
     def _discard_plan(self, message: str):
-        """取消/失败后清空计划与预览，保证没有任何可执行计划残留。"""
+        """取消/失败后清空计划与预览，保证没有任何可执行计划残留。
+
+        message 可以是多行（范围守卫的说明含变化文件清单）：预览区和状态栏只显示
+        第一行，完整内容由调用方另行弹窗，避免顶部标签被撑高。
+        """
+        message = (message or "").split("\n", 1)[0]
         self.current_plan = None
         self._plan_valid = False
         self._ambiguity_item = None
@@ -6797,7 +6950,7 @@ class MainWindow(QMainWindow):
                     box.setChecked(False)
             finally:
                 self._suppress_cell_signals = False
-            self.statusBar().showMessage("该文件已跳过，保持原位；如需整理请重新生成预览。")
+            self.statusBar().showMessage("该文件已跳过，保持原位；如需整理请重新扫描。")
             return
         # stateChanged 在 PySide6 中以 int 发出，Qt.Checked 是严格枚举，
         # 必须先转换再比较，否则行内复选框只能取消、不能勾选。
@@ -8083,6 +8236,9 @@ class MainWindow(QMainWindow):
             self._exec_worker.finished_ok.connect(self._on_execute_done)
             self._exec_worker.failed.connect(self._on_execute_failed)
             self._exec_worker.scope_changed.connect(self._on_scope_changed)
+            self._exec_worker.scope_cancelled.connect(self._on_scope_cancelled)
+            self._exec_worker.scope_unverified.connect(self._on_scope_unverified)
+            self._exec_worker.stage.connect(self._on_execute_stage)
             self._exec_worker.finished.connect(lambda: self._finish_task("execute"))
             self.btn_cancel.setEnabled(True)
             self.btn_cancel.show()
@@ -8123,6 +8279,8 @@ class MainWindow(QMainWindow):
                 "正在取消：将在当前文件操作完成后停止……")
 
     def _on_execute_done(self, result):
+        # 文件已移动：范围守卫的快照与扫描结果都已不再代表磁盘现状，必须作废
+        self._forget_scan_snapshot()
         if self._closing:
             return
         # 文件已移动：旧重复核对结果与目标位置均失效
@@ -8164,7 +8322,7 @@ class MainWindow(QMainWindow):
         if result.moved == 0 and not result.was_cancelled:
             msg_lines.append(
                 "本次没有移动任何文件。请查看下面的跳过/失败原因，"
-                "处理后重新生成预览再试。")
+                "处理后重新扫描再试。")
         if result.skipped:
             msg_lines.append(
                 f"跳过 {result.skipped} 项（逐项原因见下方详情）")
@@ -8212,35 +8370,146 @@ class MainWindow(QMainWindow):
         box.close()
         self.on_undo()
 
-    def _build_scope_check(self, plan):
-        """返回执行前核对函数：用扫描时的同一组参数重扫，比对范围指纹。
+    def _scan_protect_args(self, root: str):
+        """扫描时使用的保护规则：默认保护归档盒源码 + 用户手动保护目录。"""
+        protect = [(DEFAULT_PROTECT_APP_SRC, "default", "默认保护（归档盒源码）")]
+        protect.extend(manual_scan_specs(root, self.manual_protect))
+        return protect
 
-        无法确定扫描参数或计划根目录与扫描根目录不一致时，一律拒绝执行。
+    def _refresh_scope_within(self):
+        """生成预览时按「当前」清单更新守卫的范围。
+
+        清单可能在扫描之后被改动，而预览会复用同一次扫描重新生成；若守卫仍用扫描时
+        的清单，执行前核对的就不是这份预览真正涉及的文件。
         """
-        expected = getattr(self, "_scope_fingerprint", None)
-        args = getattr(self, "_scope_args", None)
-        if not expected or not args:
-            return None
-        scan_root, only_paths, protect = args
-        if (os.path.normcase(os.path.abspath(scan_root))
-                != os.path.normcase(os.path.abspath(plan.root))):
-            return lambda: False
+        guard = getattr(self, "_scope_guard", None)
+        if not guard:
+            return
+        if self._plan_scope == "intake":
+            guard["within"] = [os.path.realpath(p) for p in self.intake.paths()] or None
+        else:
+            guard["within"] = None
 
-        def check() -> bool:
-            current = rescan_fingerprint(
-                scan_root, only_paths=only_paths, protect_dirs=protect)
-            return current == expected
+    def _set_scope_guard(self, root, only_paths, protect, result,
+                         within=None, origin="scan"):
+        """记录一次完整扫描的范围守卫。
+
+        root / protect 必须是扫描实际使用的那一套（同一种路径写法），否则重扫时
+        保护目录会被当成越界而丢弃，文件被误判为“新增”。
+        within：清单模式下只核对这些路径之内的变化（绝对路径列表）。
+        origin：'scan' 普通扫描，'ai' AI 管家/顾问方案，只影响提示文字。
+        """
+        self._scope_guard = {
+            "root": os.path.abspath(root),
+            "only_paths": list(only_paths) if only_paths else None,
+            "protect": list(protect or []),
+            "snapshot": scope_snapshot(result),
+            "errors": set(getattr(result, "errors", None) or []),
+            "within": [os.path.realpath(p) for p in within] if within else None,
+            "origin": origin,
+        }
+
+    def _forget_scan_snapshot(self):
+        """整理已执行或已拒绝：扫描快照与守卫都不能再用，「重新生成预览」随之不可用，
+        必须先重新扫描（否则会用过期扫描生成新预览，执行时又被拒绝）。"""
+        self._scope_guard = None
+        self.scan_result = None
+        self._full_scan_result = None
+
+    def _build_scope_check(self, plan):
+        """返回执行前核对函数 check(cancel_event, progress_cb) -> (status, message)。
+
+        没有扫描记录、或扫描记录不是这个计划的根目录时，一律拒绝执行：
+        拿不到基准就无法证明范围没变，宁可让用户重新扫描。
+        """
+        guard = getattr(self, "_scope_guard", None)
+        if not guard:
+            return lambda cancel_event, progress_cb=None: (
+                "refuse", SCOPE_NO_RECORD_MESSAGE)
+        # 根目录比较用真实路径：同一空间可能经由 subst、映射盘或 8.3 短路径打开
+        if (os.path.normcase(os.path.realpath(guard["root"]))
+                != os.path.normcase(os.path.realpath(plan.root))):
+            return lambda cancel_event, progress_cb=None: (
+                "refuse", SCOPE_ROOT_MISMATCH_MESSAGE)
+        origin = guard.get("origin", "scan")
+        message_head = (SCOPE_CHANGED_AI_MESSAGE if origin == "ai"
+                        else SCOPE_CHANGED_MESSAGE)
+
+        def check(cancel_event, progress_cb=None):
+            current, errors = rescan_snapshot_detail(
+                guard["root"], only_paths=guard["only_paths"],
+                protect_dirs=guard["protect"], cancel_event=cancel_event,
+                progress_cb=progress_cb)
+            if cancel_event is not None and cancel_event.is_set():
+                # 扫描被取消时快照不完整，不能据此比较
+                return ("cancelled", "")
+            baseline = guard.get("errors") or set()
+            new_errors = [e for e in errors if e not in baseline]
+            if new_errors:
+                # 读取失败时分不清「文件没了」和「暂时读不到」，不能当作删除
+                return ("unverified", "整理空间有读取失败：" + new_errors[0] + "。")
+            added, removed, changed = scope_diff(guard["snapshot"], current)
+            within = guard.get("within")
+            root = guard["root"]
+            rels, dirs = _plan_scope_keys(plan)
+            added = [r for r in added
+                     if _path_within_scope(r, root, within)
+                     and _change_affects_plan(r, rels, dirs, added=True)]
+            removed = [r for r in removed
+                       if _path_within_scope(r, root, within)
+                       and _change_affects_plan(r, rels, dirs, added=False)]
+            # 只有与本计划相关的新增、删除会让预览作废；内容改动由执行器按 SHA-256 逐项跳过
+            if not (added or removed):
+                return ("ok", "")
+            return ("refuse", message_head + "\n\n"
+                    + _scope_change_detail(added, removed, []))
         return check
 
     def _on_scope_changed(self, message: str):
-        """执行前发现范围变化：作废旧预览，不移动任何文件。"""
+        """执行前发现范围变化或无法核对：作废旧预览与扫描快照，不移动任何文件。"""
+        # 用户已跳过或未勾选的文件在重新扫描后的新预览里保持不移动（与拖放流程一致）
+        plan = self.current_plan
+        if plan is not None:
+            self._carry_skipped_rels = [
+                item.file.rel_path for item in plan.items if item.skipped]
+            # 未勾选 ≠ 用户跳过（规划器默认不勾选的很多）：单独记下，只恢复未勾选，不标成跳过
+            self._carry_unchecked_rels = [
+                item.file.rel_path for item in plan.items
+                if not item.skipped and not getattr(item, "selected", True)]
+            self._carry_skipped_root = plan.root
+            self._carry_skipped_source = "scope"
+        self._forget_scan_snapshot()
+        # 预览区和状态栏只放第一句（_discard_plan 会截取）；完整说明放在弹窗里
         self._discard_plan(message)
-        self.statusBar().showMessage("整理已取消：范围已变化，旧预览已作废")
+        if message in (SCOPE_NO_RECORD_MESSAGE, SCOPE_ROOT_MISMATCH_MESSAGE):
+            self.statusBar().showMessage("整理未执行：无法核对整理范围，没有移动任何文件")
+        else:
+            self.statusBar().showMessage("整理未执行：范围已变化，旧预览已作废")
         if self._close_pending or self._closing:
             return
         QMessageBox.warning(self, "归档盒", message)
 
+    def _on_scope_cancelled(self):
+        """核对期间用户取消：没有移动任何文件，旧预览仍然有效。"""
+        self.statusBar().showMessage("已取消：没有移动任何文件，预览仍然有效")
+
+    def _on_scope_unverified(self, detail: str):
+        """范围核对本身出错：没有移动任何文件，预览仍然有效，可以直接重试。"""
+        self.statusBar().showMessage("整理未执行：范围核对出错，没有移动任何文件，预览仍然有效")
+        if self._close_pending or self._closing:
+            return
+        QMessageBox.warning(
+            self, "归档盒",
+            "无法核对整理范围，因此没有移动任何文件，旧预览仍然有效。请检查该文件夹后重试，或重新扫描。\n\n"
+            f"错误：{detail}")
+
+    def _on_execute_stage(self, text: str):
+        if self._closing or not self._working or self.task.kind != "execute":
+            return
+        self.statusBar().showMessage(text)
+
     def _on_execute_failed(self, err: str):
+        self._forget_scan_snapshot()  # 可能已部分移动，旧快照作废
         self._discard_plan("整理失败，本次预览已失效；请排查后重新扫描生成预览")
         self.statusBar().showMessage("整理失败")
         if self._close_pending or self._closing:

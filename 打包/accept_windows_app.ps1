@@ -6,21 +6,21 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ZipPath = (Resolve-Path $ZipPath).Path
+$ZipPath = (Resolve-Path -LiteralPath $ZipPath).Path
 if (-not $ExtractRoot) {
     $PackDir = Split-Path -Parent $MyInvocation.MyCommand.Path
     $RepoRoot = Split-Path -Parent $PackDir
     $ExtractRoot = Join-Path $RepoRoot (".tmp\windows-accept-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 }
 New-Item -ItemType Directory -Force -Path $EvidenceDir | Out-Null
-$EvidenceDir = (Resolve-Path $EvidenceDir).Path
+$EvidenceDir = (Resolve-Path -LiteralPath $EvidenceDir).Path
 New-Item -ItemType Directory -Force -Path $ExtractRoot | Out-Null
 $ExtractRoot = [System.IO.Path]::GetFullPath($ExtractRoot)
 
 Write-Host "extract: $ExtractRoot"
-Expand-Archive -Path $ZipPath -DestinationPath $ExtractRoot -Force
-$AppRoot = Get-ChildItem $ExtractRoot -Directory | Where-Object {
-    Test-Path (Join-Path $_.FullName "app\main.py")
+Expand-Archive -LiteralPath $ZipPath -DestinationPath $ExtractRoot -Force
+$AppRoot = Get-ChildItem -LiteralPath $ExtractRoot -Directory | Where-Object {
+    Test-Path -LiteralPath (Join-Path $_.FullName "app\main.py")
 } | Select-Object -First 1
 if (-not $AppRoot) { throw "app\main.py not found after extract" }
 $Root = $AppRoot.FullName
@@ -42,11 +42,11 @@ $Exe = Join-Path $Root "归档盒.exe"
 $RuntimePyw = Join-Path $Root "runtime\pythonw.exe"
 $RuntimePy = Join-Path $Root "runtime\python.exe"
 $Identity = Join-Path $Root "app\build_identity.json"
-Add-Check "exe" (Test-Path $Exe) $Exe
-Add-Check "runtime_pythonw" (Test-Path $RuntimePyw) $RuntimePyw
-Add-Check "identity" (Test-Path $Identity) $Identity
+Add-Check "exe" (Test-Path -LiteralPath $Exe) $Exe
+Add-Check "runtime_pythonw" (Test-Path -LiteralPath $RuntimePyw) $RuntimePyw
+Add-Check "identity" (Test-Path -LiteralPath $Identity) $Identity
 
-$IdentityObj = Get-Content $Identity -Raw -Encoding UTF8 | ConvertFrom-Json
+$IdentityObj = Get-Content -LiteralPath $Identity -Raw -Encoding UTF8 | ConvertFrom-Json
 $Report.version = $IdentityObj.version
 $Report.commit = $IdentityObj.commit
 Add-Check "commit_not_unknown" ($IdentityObj.commit -and $IdentityObj.commit -ne "unknown") $IdentityObj.commit
@@ -62,7 +62,7 @@ $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 
 function Get-TreeFingerprint([string]$Path) {
-    $files = Get-ChildItem $Path -Recurse -File | Sort-Object FullName
+    $files = Get-ChildItem -LiteralPath $Path -Recurse -File | Sort-Object FullName
     $lines = foreach ($f in $files) {
         $rel = $f.FullName.Substring($Path.Length).TrimStart("\").Replace("\", "/")
         "{0}|{1}" -f $rel, $f.Length
@@ -75,10 +75,10 @@ function Get-TreeFingerprint([string]$Path) {
 
 $Before = Get-TreeFingerprint $Root
 $Report.fingerprint_before = $Before
-$Report.file_count_before = (Get-ChildItem $Root -Recurse -File).Count
+$Report.file_count_before = (Get-ChildItem -LiteralPath $Root -Recurse -File).Count
 
 $LibInit = Join-Path $Root "资料库\__init__.py"
-Add-Check "library_present" (Test-Path $LibInit) $LibInit
+Add-Check "library_present" (Test-Path -LiteralPath $LibInit) $LibInit
 
 $SmokePy = @"
 import json, os, sys, tempfile
@@ -95,7 +95,7 @@ from app_metadata import APP_VERSION
 print(json.dumps({'imports_ok': True, 'library_ok': True, 'version': APP_VERSION}, ensure_ascii=False))
 "@
 $SmokeFile = Join-Path $EvidenceDir "smoke_imports.py"
-Set-Content -Encoding UTF8 $SmokeFile $SmokePy
+Set-Content -Encoding UTF8 -LiteralPath $SmokeFile -Value $SmokePy
 & $RuntimePy $SmokeFile
 Add-Check "smoke_imports" ($LASTEXITCODE -eq 0) "exit=$LASTEXITCODE"
 
@@ -135,7 +135,7 @@ foreach ($Command in $AcceptanceCommands) {
     }
     if ($Command -eq "upgrade-check") {
         $CopyRoot = Join-Path $ExtractRoot ("replaced-app-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-        Copy-Item -Recurse -Force $Root $CopyRoot
+        Copy-Item -LiteralPath $Root -Destination $CopyRoot -Recurse -Force
         $CurrentExe = Join-Path $CopyRoot "归档盒.exe"
     }
     if ($Command -eq "smoke-gui") {
@@ -159,18 +159,18 @@ $After = Get-TreeFingerprint $Root
 $Report.fingerprint_after = $After
 Add-Check "package_unchanged" ($Before -eq $After) "before=$Before after=$After"
 
-$Bad = @(Get-ChildItem $Root -Recurse -File | Where-Object {
+$Bad = @(Get-ChildItem -LiteralPath $Root -Recurse -File | Where-Object {
     $_.Name -match "credentials|secrets|\.env$" -or
     $_.FullName -match "\\tests\\" -or
     $_.FullName -match "\\.venv\\"
 })
 Add-Check "no_private_or_tests" ($Bad.Count -eq 0) ("count=" + $Bad.Count)
 
-$LogInPackage = Test-Path (Join-Path $Root "启动日志.txt")
+$LogInPackage = Test-Path -LiteralPath (Join-Path $Root "启动日志.txt")
 Add-Check "no_log_in_package" (-not $LogInPackage) "startup_log_in_package=$LogInPackage"
 
 $OutJson = Join-Path $EvidenceDir "accept_windows_report.json"
-($Report | ConvertTo-Json -Depth 6) | Set-Content -Encoding UTF8 $OutJson
+($Report | ConvertTo-Json -Depth 6) | Set-Content -Encoding UTF8 -LiteralPath $OutJson
 Write-Host "report=$OutJson"
 Write-Host "ACCEPT_OK"
 exit 0
