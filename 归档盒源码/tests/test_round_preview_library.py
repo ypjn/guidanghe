@@ -43,6 +43,32 @@ def _click_message(label: str) -> None:
     QTimer.singleShot(0, fire)
 
 
+def _make_dir_link(src: str, link: str) -> None:
+    """建一个目录链接。没有符号链接特权时，Windows 上改用目录联接。"""
+    try:
+        os.symlink(src, link, target_is_directory=True)
+        return
+    except OSError as exc:
+        text = str(exc)
+        denied = (
+            getattr(exc, "winerror", None) == 1314
+            or "没有所需的特权" in text
+            or "required privilege" in text.lower()
+        )
+        if not denied or os.name != "nt":
+            raise
+    import subprocess
+
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", link, src],
+        capture_output=True, text=True, encoding="utf-8",
+        errors="replace", check=False,
+    )
+    if created.returncode != 0 or not os.path.isdir(link):
+        detail = (created.stderr or created.stdout or "").strip()
+        raise OSError(detail or "无法创建目录联接")
+
+
 class PreviewBlackBoxTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -413,12 +439,15 @@ class PackageBlackBoxTests(unittest.TestCase):
         from executor import execute_plan
         from storage import Storage
 
-        if not hasattr(os, "mkfifo"):
-            self.skipTest("当前平台没有 os.mkfifo")
-
         root, project = self._project()
         plan = self._select_package(root)
-        os.mkfifo(os.path.join(project, "管道"))
+        special = os.path.join(project, "管道")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(special)
+        else:
+            target = os.path.join(root, "管道目标")
+            os.makedirs(target)
+            _make_dir_link(target, special)
         storage = Storage(root)
         self.addCleanup(storage.close)
 
@@ -501,14 +530,7 @@ class PackageWhiteBoxTests(unittest.TestCase):
         self.assertFalse(os.path.exists(inner))
 
         link = os.path.join(root, "链接包")
-        try:
-            os.symlink(project, link)
-        except OSError as exc:
-            text = str(exc)
-            denied = getattr(exc, "winerror", None) == 1314 or "没有所需的特权" in text or "required privilege" in text.lower()
-            if denied:
-                self.skipTest("当前进程没有创建符号链接的特权")
-            raise
+        _make_dir_link(project, link)
         ok, message, _conflict = _move_package(
             link, os.path.join(root, "_已整理", "链接包"), root)
         self.assertFalse(ok)
@@ -770,15 +792,10 @@ class LibraryWhiteBoxTests(unittest.TestCase):
             handle.write(b"x" * (MIN_BYTES + 1))
         link = os.path.join(root, "链接.txt")
         cold_link = os.path.join(root, "冷链接.txt")
-        try:
-            os.symlink(real, link)
-            os.symlink(real, cold_link)
-        except OSError as exc:
-            text = str(exc)
-            denied = getattr(exc, "winerror", None) == 1314 or "没有所需的特权" in text or "required privilege" in text.lower()
-            if denied:
-                self.skipTest("当前进程没有创建符号链接的特权")
-            raise
+        anchor = os.path.join(root, "链接目标")
+        os.makedirs(anchor)
+        _make_dir_link(anchor, link)
+        _make_dir_link(anchor, cold_link)
         generation = store.generation(spec.space_id)
         now = datetime.now().isoformat(timespec="seconds")
 

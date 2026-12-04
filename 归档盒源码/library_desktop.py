@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from index_policy import normalize_rel
+from scanner import _is_junction
 from library_agent import agent_client, consume_watch, open_cold, sync_remote, upload_space
 from library_heat import MIN_BYTES, archive_confirm_lines, archive_with_confirmation
 from library_state import drop_pending_conflict
@@ -58,7 +59,7 @@ def large_online_paths(store, space_id: str, root: str) -> list[str]:
         if parts is None:
             continue
         path = os.path.join(root, *parts)
-        if os.path.isfile(path) and not os.path.islink(path):
+        if os.path.isfile(path) and not os.path.islink(path) and not _is_junction(path):
             paths.append(path)
     return paths
 
@@ -123,7 +124,7 @@ def cold_rel_paths(store, space_id: str, root: str) -> list[str]:
         if parts is None:
             continue
         local = os.path.join(root, *parts)
-        if os.path.islink(local):
+        if os.path.islink(local) or _is_junction(local):
             continue
         paths.append("/".join(parts))
     return paths

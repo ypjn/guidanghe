@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -77,7 +78,28 @@ class PackageCrossVolumeTests(unittest.TestCase):
         outside = os.path.join(root, "外面.txt")
         with open(outside, "w", encoding="utf-8") as handle:
             handle.write("留着\n")
-        os.symlink(outside, os.path.join(project, "链接.txt"))
+        link = os.path.join(project, "链接.txt")
+        try:
+            os.symlink(outside, link)
+        except OSError as exc:
+            text = str(exc)
+            denied = (
+                getattr(exc, "winerror", None) == 1314
+                or "没有所需的特权" in text
+                or "required privilege" in text.lower()
+            )
+            if not denied or os.name != "nt":
+                raise
+            target = os.path.join(root, "外面目录")
+            os.makedirs(target)
+            created = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", link, target],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", check=False,
+            )
+            if created.returncode != 0 or not os.path.isdir(link):
+                detail = (created.stderr or created.stdout or "").strip()
+                self.fail(detail or "无法创建目录联接")
         dest = os.path.join(root, "_已整理", "项目", "mathorcup")
         os.makedirs(os.path.dirname(dest))
 

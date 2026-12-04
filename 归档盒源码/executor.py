@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
 from planner import ACTION_KEEP, ACTION_PACKAGE, OrganizePlan, PlanItem, plan_action_kind
+from scanner import _is_junction
 from storage import (
     Storage, BatchRecord, ActionRecord,
     STATUS_PLANNED, STATUS_MOVED, STATUS_FAILED, STATUS_SKIPPED,
@@ -1401,7 +1402,7 @@ def _move_package(src_path: str, dst_path: str, root: str) -> tuple[bool, str, b
     """
     if not _is_within_root(src_path, root) or not _is_within_root(dst_path, root):
         return False, "整包路径越出整理空间，未移动", False
-    if os.path.islink(src_path) or not os.path.isdir(src_path):
+    if os.path.islink(src_path) or _is_junction(src_path) or not os.path.isdir(src_path):
         return False, "整包来源不是普通文件夹，未移动", False
     if os.path.lexists(dst_path):
         return False, "目标位置已存在，为避免覆盖未移动", True
@@ -1501,8 +1502,8 @@ def _package_tree(src_path: str, root: str) -> tuple[list[str], list[tuple[str, 
             directories.append(rel_dir)
         for name in list(dirnames):
             path = os.path.join(dirpath, name)
-            if os.path.islink(path):
-                raise OSError("整包里有符号链接，跨卷未移动")
+            if os.path.islink(path) or _is_junction(path):
+                raise OSError("整包里有符号链接或特殊文件，跨卷未移动")
             if not _is_within_root(path, root):
                 raise OSError("整包路径越出整理空间，未移动")
         for name in filenames:

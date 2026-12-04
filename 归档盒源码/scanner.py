@@ -170,6 +170,17 @@ def _looks_like_project_root(dirpath: str) -> Optional[str]:
     return None
 
 
+def _is_junction(path: str) -> bool:
+    """目录联接。符号链接和普通文件都不是。没有这个接口的平台上为 False。"""
+    checker = getattr(os.path, "isjunction", None)
+    if checker is None:
+        return False
+    try:
+        return bool(checker(path))
+    except OSError:
+        return False
+
+
 def _is_junction_or_reparse(path: str) -> bool:
     """目录是否为 NTFS junction 或其他重解析点（不含普通符号链接）。
 
