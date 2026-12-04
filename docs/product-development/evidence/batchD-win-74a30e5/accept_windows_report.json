@@ -1,0 +1,102 @@
+﻿{
+    "zip":  "C:\\Users\\Lenovo\\Desktop\\归档盒-Windows-免安装\\guidanghe\\打包\\dist\\归档盒-1.8.3-windows-x64.zip",
+    "extract_root":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1",
+    "app_root":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows",
+    "checks":  [
+                   {
+                       "name":  "exe",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "runtime_pythonw",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\runtime\\pythonw.exe"
+                   },
+                   {
+                       "name":  "identity",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\app\\build_identity.json"
+                   },
+                   {
+                       "name":  "commit_not_unknown",
+                       "ok":  true,
+                       "detail":  "223f6750796983952c254164ce53d964ffebaf76"
+                   },
+                   {
+                       "name":  "library_present",
+                       "ok":  true,
+                       "detail":  "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\资料库\\__init__.py"
+                   },
+                   {
+                       "name":  "smoke_imports",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "library_directory_help",
+                       "ok":  true,
+                       "detail":  "exit=0"
+                   },
+                   {
+                       "name":  "imports_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "organize_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "reopen-undo_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "learning-agent_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "backup-roundtrip_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "upgrade-seed_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "upgrade-check_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\replaced-app\\归档盒.exe"
+                   },
+                   {
+                       "name":  "smoke-gui_exit",
+                       "ok":  true,
+                       "detail":  "exit=0 exe=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\归档盒.exe"
+                   },
+                   {
+                       "name":  "package_unchanged",
+                       "ok":  true,
+                       "detail":  "before=fd84c685b50652de6629a3b93f33333515da647f6ba2427aa19bc9a443d000ec after=fd84c685b50652de6629a3b93f33333515da647f6ba2427aa19bc9a443d000ec"
+                   },
+                   {
+                       "name":  "no_private_or_tests",
+                       "ok":  true,
+                       "detail":  "count=0"
+                   },
+                   {
+                       "name":  "no_log_in_package",
+                       "ok":  true,
+                       "detail":  "startup_log_in_package=False"
+                   }
+               ],
+    "version":  "1.8.3",
+    "commit":  "223f6750796983952c254164ce53d964ffebaf76",
+    "fingerprint_before":  "fd84c685b50652de6629a3b93f33333515da647f6ba2427aa19bc9a443d000ec",
+    "file_count_before":  4287,
+    "fingerprint_after":  "fd84c685b50652de6629a3b93f33333515da647f6ba2427aa19bc9a443d000ec"
+}

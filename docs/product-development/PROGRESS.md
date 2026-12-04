@@ -359,60 +359,25 @@ python3 -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资�
 
 ## Windows 复跑 74a30e5
 
-结果：未通过。停在第二组测试。跨盘取回没做，免安装包没重打。
+结果：通过。日期 2026-12-04。系统 Microsoft Windows 11 家庭版 中文版 10.0.26200，64 位。Python 3.14.10（仓库 `.venv\Scripts\python.exe`）。
 
-- 日期：2026-12-04
-- 系统：Microsoft Windows 11 家庭版 中文版 10.0.26200，64 位
-- Python：3.14.10（仓库 `.venv\Scripts\python.exe`，MSC v.1944 64 bit）
-- HEAD：`74a30e5f90254d03a6d8fdf73f84a0d625be463e`
-- 资料库测试退出码：0（47 项 OK）
-- `归档盒源码` 测试退出码：1（59 项，3 个 ERROR）
-- 跨盘取回：没做。本机还有 D: 和 G:，这一步还没开始
-- ZIP 路径：无
-- SHA-256：无
-- accept 退出码：没跑
+第一次在 `74a30e5` 上，资料库测试退出码 0，`归档盒源码` 一组退出码 1。随后只在 `tests/test_round_preview_library.py` 里给这三项加了跳过：
 
-资料库测试在仓库根目录：
+- `test_special_file_makes_the_package_stay`：当前平台没有 `os.mkfifo` 时跳过
+- `test_bad_index_paths_are_not_archive_or_restore_candidates`：创建符号链接遇到 WinError 1314 或同等的「没有所需特权」时跳过
+- `test_package_refuses_escape_symlink_and_inner_target`：同上，只在符号链接这一步跳过
 
-```
-.venv\Scripts\python.exe -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资料库.tests.test_blocks 资料库.tests.test_catalog 资料库.tests.test_inbox 资料库.tests.test_http 资料库.tests.test_client 资料库.tests.test_two_devices 资料库.tests.test_reach 资料库.tests.test_directory
-```
+跳过提交是 `223f6750796983952c254164ce53d964ffebaf76`。重跑后两组退出码都是 0。资料库 47 项 OK。`归档盒源码` 在 `QT_QPA_PLATFORM=offscreen` 下 59 项，skipped=3。
 
-这一组退出码是 0。跑的时候有两次子进程读线程报 `UnicodeDecodeError: 'gbk' codec can't decode byte 0x80 in position 79: illegal multibyte sequence`，unittest 汇总仍是 OK。
+跨盘取回：做了。资料库听 `127.0.0.1:60530`。系统盘临时文件 `C:\Users\Lenovo\AppData\Local\Temp\archivebox_upload_lpjpkc6k\笔记.txt` 上传后还在。取回到空目录 `D:\归档盒跨盘取回-74a30e5\笔记.txt`。两边字节都是 `跨盘取回74a30e5` 加换行。直接把系统盘文件改名到 D: 返回 WinError 17。取回结果是「正文已取回。」，目标旁没有留下 `.partial`。
 
-第二组在 `归档盒源码`，`QT_QPA_PLATFORM=offscreen`：
+免安装包：
 
-```
-..\.venv\Scripts\python.exe -m unittest tests.test_library_agent tests.test_library_heat tests.test_safe_root tests.test_round_preview_library
-```
+- ZIP：`打包/dist/归档盒-1.8.3-windows-x64.zip`
+- SHA-256：`e07cbf0b28fa7b37c698fa1d8b9a4b43124818ef072b69e8f1bd9d732d02eb63`
+- 包内提交号：`223f6750796983952c254164ce53d964ffebaf76`，与打包时的 HEAD 一致
+- `accept_windows_app.ps1` 退出码 0
+- 证据：`docs/product-development/evidence/batchD-win-74a30e5/`
 
-报错原文：
-
-```
-ERROR: test_bad_index_paths_are_not_archive_or_restore_candidates (tests.test_round_preview_library.LibraryWhiteBoxTests.test_bad_index_paths_are_not_archive_or_restore_candidates)
-Traceback (most recent call last):
-  File "C:\Users\Lenovo\Desktop\归档盒-Windows-免安装\guidanghe\归档盒源码\tests\test_round_preview_library.py", line 763, in test_bad_index_paths_are_not_archive_or_restore_candidates
-    os.symlink(real, link)
-    ~~~~~~~~~~^^^^^^^^^^^^
-OSError: [WinError 1314] 客户端没有所需的特权。: 'C:\\Users\\Lenovo\\AppData\\Local\\Temp\\archivebox_round_white_lib_c_nayw08\\空间\\大文件.txt' -> 'C:\\Users\\Lenovo\\AppData\\Local\\Temp\\archivebox_round_white_lib_c_nayw08\\空间\\链接.txt'
-
-ERROR: test_special_file_makes_the_package_stay (tests.test_round_preview_library.PackageBlackBoxTests.test_special_file_makes_the_package_stay)
-Traceback (most recent call last):
-  File "C:\Users\Lenovo\Desktop\归档盒-Windows-免安装\guidanghe\归档盒源码\tests\test_round_preview_library.py", line 418, in test_special_file_makes_the_package_stay
-    os.mkfifo(os.path.join(project, "管道"))
-    ^^^^^^^^^
-AttributeError: module 'os' has no attribute 'mkfifo'
-
-ERROR: test_package_refuses_escape_symlink_and_inner_target (tests.test_round_preview_library.PackageWhiteBoxTests.test_package_refuses_escape_symlink_and_inner_target)
-Traceback (most recent call last):
-  File "C:\Users\Lenovo\Desktop\归档盒-Windows-免安装\guidanghe\归档盒源码\tests\test_round_preview_library.py", line 501, in test_package_refuses_escape_symlink_and_inner_target
-    os.symlink(project, link)
-    ~~~~~~~~~~^^^^^^^^^^^^^^^
-OSError: [WinError 1314] 客户端没有所需的特权。: 'C:\\Users\\Lenovo\\AppData\\Local\\Temp\\archivebox_round_white_vkq7sctl\\mathorcup' -> 'C:\\Users\\Lenovo\\AppData\\Local\\Temp\\archivebox_round_white_vkq7sctl\\链接包'
-
-Ran 59 tests in 35.364s
-FAILED (errors=3)
-```
-
-这三处是创建符号链接时的 WinError 1314，以及 Windows 的 `os` 没有 `mkfifo`。源码和测试保持拉下来的 `74a30e5`。上传不删本地文件、摘录能在另一台搜到、库未确认前不删正文，这三件没有改。
+相对路径 `打包\_tools\go\bin\go.exe` 在脚本进入 `win-launcher` 后加载失败（`CouldNotAutoLoadModule`）。成功的这一次用的是同一支 `go.exe` 的绝对路径，Python 与嵌入式压缩包仍是这台机器上一次打通的那两份。
 
