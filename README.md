@@ -11,15 +11,15 @@
 | 平台 | 形态 | 获取 |
 | --- | --- | --- |
 | **Windows x64** | 免安装 ZIP（解压后双击 `归档盒.exe`） | [归档盒-1.8.3-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.3/guidanghe-1.8.3-windows-x64.zip) |
-| **macOS Apple 芯片** | `.app` + 只读 DMG | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3/guidanghe-1.8.3-macos-arm64.dmg) |
+| **macOS Apple 芯片** | `.app` + 只读 DMG | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261204/guidanghe-1.8.3-20261204-macos-arm64.dmg) |
 
-发布页：[v1.8.3](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3)。两个包都从提交 `45eb2b4` 构建。
+发布页：[v1.8.3-20261204](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3-20261204)。Mac 安装镜像从提交 `9e5a840` 构建。Windows 免安装包仍是 [v1.8.3](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3) 里、从提交 `45eb2b4` 构建的那一只。
 
 **SHA-256**
 
 ```
 58504af4d6531360dbae4f70fb51eec8ec52a8ab92d8b66e77f054d62c4dbe12  guidanghe-1.8.3-windows-x64.zip
-ab2809e37da30fa2ac21a712831b1176a3317470da62e21eaf33b9c3b71fa017  guidanghe-1.8.3-macos-arm64.dmg
+071a0927d1d3656e5d2ecaa0fa8f47f5e44c5d8cf128aef527ca95d8019b3ca3  guidanghe-1.8.3-20261204-macos-arm64.dmg
 ```
 
 Windows 包约 91 MB，未签名，SmartScreen 可能提示未知发布者，请先对照哈希。Mac 包约 152 MB，是本机 ad-hoc 签名，没有 Apple 公证。
