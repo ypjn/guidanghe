@@ -1259,6 +1259,16 @@ def _fmt_size(n: int) -> str:
     return f"{n / 1024 ** 3:.2f} GB"
 
 
+def open_bundled_document(path: str) -> None:
+    """用系统默认程序打开随包说明。调用方负责确认文件存在。"""
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    elif os.name == "nt":
+        os.startfile(path)  # noqa: S606 — 打开本程序自带说明
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
 def _reveal_in_file_manager(path: str) -> str:
     """在系统文件管理器中定位文件。返回空串成功，否则返回错误说明。"""
     path = os.path.abspath(path)
@@ -2630,10 +2640,7 @@ class MainWindow(QMainWindow):
         for path in candidates:
             if os.path.isfile(path):
                 try:
-                    if os.name == "nt":
-                        os.startfile(path)  # noqa: S606 — 打开本程序自带说明
-                    else:
-                        subprocess.Popen(["xdg-open", path])
+                    open_bundled_document(path)
                     return
                 except OSError:
                     break
