@@ -28,6 +28,8 @@ class ProductPrefs:
         "监视默认关闭。打开后只在本程序运行、且已选择空间时监听该空间。"
         "新文件不会自动移动。"
     )
+    # 首次打开引导里勾选过「不再提示」后为 True。默认每次启动都显示。
+    guide_dont_show: bool = False
 
 
 def prefs_path() -> str:
@@ -55,6 +57,7 @@ def load_prefs() -> ProductPrefs:
         folder_watch_note=str(
             data.get("folder_watch_note")
             or default_prefs().folder_watch_note),
+        guide_dont_show=bool(data.get("guide_dont_show", False)),
     )
 
 
@@ -73,5 +76,12 @@ def save_prefs(prefs: ProductPrefs) -> None:
 def set_folder_watch_enabled(enabled: bool) -> ProductPrefs:
     prefs = load_prefs()
     prefs.folder_watch_enabled = bool(enabled)
+    save_prefs(prefs)
+    return prefs
+
+
+def set_guide_dont_show(flag: bool) -> ProductPrefs:
+    prefs = load_prefs()
+    prefs.guide_dont_show = bool(flag)
     save_prefs(prefs)
     return prefs

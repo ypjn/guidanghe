@@ -2598,8 +2598,19 @@ class MainWindow(QMainWindow):
         menu = self.menuBar().addMenu("帮助")
         act_guide = menu.addAction("使用说明")
         act_guide.triggered.connect(self._show_guide)
+        act_first_run = menu.addAction("重新查看引导")
+        act_first_run.triggered.connect(self._show_first_run_guide)
         act_about = menu.addAction("关于归档盒")
         act_about.triggered.connect(self._show_about)
+
+    def _show_first_run_guide(self):
+        """帮助菜单入口：不受「不再提示」影响，直接显示分步引导。"""
+        from onboarding_guide import show_first_run_guide
+        current = getattr(self, "_first_run_guide", None)
+        if current is not None and not current.finished:
+            current.raise_()
+            return
+        self._first_run_guide = show_first_run_guide(self)
 
     def _show_about(self):
         from app_metadata import about_html
@@ -3148,6 +3159,7 @@ class MainWindow(QMainWindow):
 
         command = QFrame()
         command.setObjectName("commandStrip")
+        self.command_strip = command
         toolbar = QHBoxLayout(command)
         toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(8)
@@ -9762,6 +9774,11 @@ def main():
 
     win = MainWindow()
     win.show()
+    # 首次引导：未勾选「不再提示」时每次启动都显示，延迟到窗口布局稳定后
+    from onboarding_guide import schedule_first_run_guide
+    schedule_first_run_guide(
+        win,
+        on_created=lambda guide: setattr(win, "_first_run_guide", guide))
     append_startup_log(
         f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] 归档盒已启动，进入事件循环")
     code = app.exec()
