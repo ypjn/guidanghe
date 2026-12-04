@@ -58,8 +58,11 @@ class LibraryClient:
         parent_id: str = "",
         name: str | None = None,
         excerpt: list | None = None,
+        expected_sha256: str | None = None,
     ) -> CommitResult:
         planned = plan_file(path)
+        if expected_sha256 is not None and planned.whole_sha256 != expected_sha256:
+            raise LibraryError("读取期间文件变了，未上传")
         chunks = _read_blocks(path, planned.blocks)
         listing = self._json("POST", "/blocks/query", {"digests": [digest for digest, _size in planned.blocks]})
         missing = set(listing["missing"])

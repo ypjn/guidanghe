@@ -336,6 +336,103 @@ class Stage4LibraryTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(one))
         self.assertTrue(os.path.isfile(two))
 
+    def _node(self, client, rel: str, dataset_id: str):
+        import urllib.parse
+
+        from 资料库.blocks import LibraryError
+        from 资料库.directory import directory_node_id
+
+        try:
+            return client._json(
+                "GET", "/nodes/" + urllib.parse.quote(
+                    directory_node_id(rel, dataset_id), safe=""))
+        except LibraryError:
+            return None
+
+    def test_change_after_confirm_is_not_sent(self):
+        import hashlib
+
+        from library_transfer import build_upload_manifest, send_confirmed_manifest
+
+        root, spec, store = self._indexed("空间", {"笔记.txt": "确认正文\n"})
+        note = os.path.join(root, "笔记.txt")
+        client = self._library()
+        manifest = build_upload_manifest(
+            root, spec.space_id, [note],
+            dataset_id="dataset-a", destination="我的资料库")
+        real = client.upload_file
+
+        def wrapped(path, **kwargs):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("偷换正文\n")
+            return real(path, **kwargs)
+
+        client.upload_file = wrapped
+        result = send_confirmed_manifest(manifest, store=store, client=client)
+        self.assertTrue(result.stale)
+        self.assertEqual(result.sent, [])
+        stolen = hashlib.sha256("偷换正文\n".encode()).hexdigest()
+        node = self._node(client, "笔记.txt", "dataset-a")
+        if node is not None:
+            self.assertNotEqual(node.get("content_id"), stolen)
+
+    def test_second_file_change_keeps_the_first_and_stops(self):
+        import hashlib
+
+        from library_transfer import build_upload_manifest, send_confirmed_manifest
+
+        root, spec, store = self._indexed("空间", {"一.txt": "第一份\n", "二.txt": "第二份\n"})
+        one = os.path.join(root, "一.txt")
+        two = os.path.join(root, "二.txt")
+        client = self._library()
+        manifest = build_upload_manifest(
+            root, spec.space_id, [one, two],
+            dataset_id="dataset-a", destination="我的资料库")
+        real = client.upload_file
+
+        def wrapped(path, **kwargs):
+            if os.path.basename(path) == "二.txt":
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("偷换二\n")
+            return real(path, **kwargs)
+
+        client.upload_file = wrapped
+        result = send_confirmed_manifest(manifest, store=store, client=client)
+        self.assertTrue(result.stale)
+        self.assertEqual(result.sent, [one])
+        stolen = hashlib.sha256("偷换二\n".encode()).hexdigest()
+        node = self._node(client, "二.txt", "dataset-a")
+        if node is not None:
+            self.assertNotEqual(node.get("content_id"), stolen)
+
+    def test_upload_local_refuses_organizer_history(self):
+        from library_agent import upload_local
+
+        root, spec, store = self._indexed("空间", {"笔记.txt": "普通正文\n"})
+        history = _write(root, ".organizer/history.db", "secret-bytes")
+        client = self._library()
+        calls = {"n": 0}
+        real = client.upload_file
+
+        def wrapped(path, **kwargs):
+            calls["n"] += 1
+            return real(path, **kwargs)
+
+        client.upload_file = wrapped
+        self.assertFalse(upload_local(
+            history, root=root, space_id=spec.space_id, store=store, client=client,
+            dataset_id="dataset-a"))
+        self.assertEqual(calls["n"], 0)
+        with open(history, "rb") as handle:
+            self.assertEqual(handle.read(), b"secret-bytes")
+        note = os.path.join(root, "笔记.txt")
+        self.assertTrue(upload_local(
+            note, root=root, space_id=spec.space_id, store=store, client=client,
+            dataset_id="dataset-a"))
+        self.assertEqual(calls["n"], 1)
+        node = self._node(client, "笔记.txt", "dataset-a")
+        self.assertTrue(node and node.get("content_id"))
+
 
 if __name__ == "__main__":
     unittest.main()

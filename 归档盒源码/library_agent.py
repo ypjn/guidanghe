@@ -719,6 +719,8 @@ def upload_local(
     protected: bool = False,
     organize_busy: bool = False,
     dataset_id: str | None = None,
+    expected_sha256: str | None = None,
+    protected_paths: list[str] | None = None,
 ) -> bool:
     """把正文和摘录交给资料库。本地文件留在原地。"""
     if not archive_allowed(path, root, protected=protected, organize_busy=organize_busy):
@@ -728,6 +730,12 @@ def upload_local(
     posix = _posix_rel(root, path)
     if posix is None or not os.path.isfile(path):
         return False
+    if ".organizer" in posix.split("/"):
+        return False
+    if protected_paths:
+        from library_transfer import _exclude_reason
+        if _exclude_reason(root, path, protected_paths):
+            return False
     extracted = extract_document(path, root)
     try:
         client.upload_file(
@@ -735,6 +743,7 @@ def upload_local(
             node_id=directory_node_id(posix, dataset_id),
             name=posix,
             excerpt=_excerpt_chunks(extracted),
+            expected_sha256=expected_sha256,
         )
     except (LibraryError, OSError):
         return False

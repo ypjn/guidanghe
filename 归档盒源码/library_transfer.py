@@ -135,11 +135,19 @@ def send_confirmed_manifest(
             client=client,
             organize_busy=organize_busy,
             dataset_id=manifest.dataset_id,
+            expected_sha256=confirmed.get(item.rel),
+            protected_paths=list(protected) if protected else None,
         )
         if ok and os.path.exists(item.path):
             sent.append(item.path)
-        else:
-            failed.append(item.path)
+            continue
+        try:
+            current = sha256_file(item.path)
+        except OSError:
+            current = None
+        if current != confirmed.get(item.rel):
+            return SendResult(stale=True, sent=sent, failed=failed)
+        failed.append(item.path)
     return SendResult(stale=False, sent=sent, failed=failed)
 
 
