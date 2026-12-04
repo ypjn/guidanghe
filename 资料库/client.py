@@ -57,6 +57,7 @@ class LibraryClient:
         node_id: str,
         parent_id: str = "",
         name: str | None = None,
+        excerpt: list | None = None,
     ) -> CommitResult:
         planned = plan_file(path)
         chunks = _read_blocks(path, planned.blocks)
@@ -72,26 +73,39 @@ class LibraryClient:
                 {"Content-Type": "application/octet-stream"},
             )
         stat = os.stat(path)
-        result = self._json(
-            "POST",
-            "/nodes",
-            {
-                "device_id": self.device_id,
-                "node_id": node_id,
-                "parent_id": parent_id,
-                "name": name or os.path.basename(path),
-                "size": stat.st_size,
-                "mtime_ns": stat.st_mtime_ns,
-                "whole_sha256": planned.whole_sha256,
-                "blocks": [{"digest": digest, "size": size} for digest, size in planned.blocks],
-            },
-        )
+        body = {
+            "device_id": self.device_id,
+            "node_id": node_id,
+            "parent_id": parent_id,
+            "name": name or os.path.basename(path),
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+            "whole_sha256": planned.whole_sha256,
+            "blocks": [{"digest": digest, "size": size} for digest, size in planned.blocks],
+        }
+        if excerpt:
+            body["excerpt"] = excerpt
+        result = self._json("POST", "/nodes", body)
         return CommitResult(
             int(result["rev"]),
             bool(result["conflict"]),
             str(result["content_id"]),
             bool(result["created"]),
         )
+
+    def fetch_excerpt(self, content_id: str) -> list[dict]:
+        """没有摘录时返回空列表。网络错误仍然抛出。"""
+        try:
+            body = self._json(
+                "GET", "/contents/" + urllib.parse.quote(content_id, safe="") + "/excerpt")
+        except LibraryError as exc:
+            if " -> 404 " in str(exc):
+                return []
+            raise
+        chunks = body.get("chunks")
+        if not isinstance(chunks, list):
+            return []
+        return [item for item in chunks if isinstance(item, dict)]
 
     def choose(self, node_id: str, content_id: str) -> CommitResult:
         """冲突时选定一份内容。另一份仍留在库里，直到这次选择写入。"""

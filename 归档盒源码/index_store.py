@@ -518,6 +518,18 @@ class IndexStore:
             (now, space_id))
         self.conn.commit()
 
+    def set_index_state(self, space_id: str, path_key: str, index_state: str, now: str) -> None:
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                "UPDATE files SET index_state=?, indexed_at=? WHERE space_id=? AND path_key=?",
+                (index_state, now, space_id, path_key),
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
     def set_availability(self, space_id: str, path_key: str, availability: str, now: str) -> None:
         self.conn.execute("BEGIN IMMEDIATE")
         try:

@@ -150,3 +150,35 @@ class CatalogTests(unittest.TestCase):
                 blocks=(("aa" * 32, 3),),
                 mode="client",
             )
+
+    def test_excerpt_is_stored_with_the_content_and_a_change_is_a_revision(self) -> None:
+        cat = Catalog(str(self.tmp / "catalog.sqlite"))
+        cat.ensure_device("device-a", "a")
+        blocks = (("aa" * 32, 3),)
+        first_text = [{"position": 1, "location": "全文", "text": "跨设备摘录"}]
+        first = cat.commit_file(
+            device_id="device-a", node_id="n1", parent_id="", name="a.txt",
+            size=3, mtime_ns=1, whole_sha256="a" * 64, blocks=blocks,
+            mode="client", excerpt=first_text)
+        self.assertEqual(cat.excerpt("a" * 64), first_text)
+        self.assertEqual([item.op for item in cat.changes_since(0)], ["upsert"])
+        updated = [{"position": 1, "location": "全文", "text": "更新后的摘录"}]
+        again = cat.commit_file(
+            device_id="device-a", node_id="n1", parent_id="", name="a.txt",
+            size=3, mtime_ns=1, whole_sha256="a" * 64, blocks=blocks,
+            mode="client", excerpt=updated)
+        self.assertEqual(cat.excerpt("a" * 64), updated)
+        self.assertEqual(
+            [item.op for item in cat.changes_since(first.rev)], ["excerpt"])
+        same = cat.commit_file(
+            device_id="device-a", node_id="n1", parent_id="", name="a.txt",
+            size=3, mtime_ns=1, whole_sha256="a" * 64, blocks=blocks,
+            mode="client", excerpt=updated)
+        self.assertEqual(same.rev, again.rev)
+        self.assertEqual(cat.node("n1")["content_id"], "a" * 64)
+        with self.assertRaises(LibraryError):
+            cat.commit_file(
+                device_id="device-a", node_id="n1", parent_id="", name="a.txt",
+                size=3, mtime_ns=1, whole_sha256="a" * 64, blocks=blocks,
+                mode="client", excerpt=[{"position": 1, "location": "全文", "text": "y" * 80001}])
+        self.assertEqual(cat.excerpt("a" * 64), updated)

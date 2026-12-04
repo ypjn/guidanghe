@@ -6,13 +6,14 @@ import os
 import shutil
 from datetime import datetime
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
     QMessageBox, QPushButton, QVBoxLayout,
 )
 
 from index_policy import normalize_rel
-from library_agent import agent_client, open_cold, sync_remote
+from library_agent import agent_client, consume_watch, open_cold, sync_remote, upload_space
 from library_heat import MIN_BYTES, archive_confirm_lines, archive_with_confirmation
 from library_state import drop_pending_conflict
 from 资料库.blocks import LibraryError
@@ -164,11 +165,14 @@ class LibraryDialog(QDialog):
         row = QHBoxLayout()
         self.btn_sync = QPushButton("记下其他设备的文件")
         self.btn_sync.clicked.connect(self._sync)
+        self.btn_upload = QPushButton("上传到资料库")
+        self.btn_upload.clicked.connect(self._upload)
         self.btn_archive = QPushButton("确认后归档大文件")
         self.btn_archive.clicked.connect(self._archive)
         self.btn_restore = QPushButton("取回冷文件")
         self.btn_restore.clicked.connect(self._restore)
         row.addWidget(self.btn_sync)
+        row.addWidget(self.btn_upload)
         row.addWidget(self.btn_archive)
         row.addWidget(self.btn_restore)
         layout.addLayout(row)
@@ -177,9 +181,82 @@ class LibraryDialog(QDialog):
         layout.addWidget(buttons)
         self._refresh_status()
         self._reload_cold()
+        self._watch = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._on_watch)
+        self._start_watch()
 
     def _client(self):
         return self._client_factory()
+
+    def _start_watch(self) -> None:
+        from library_watch import LibraryWatch
+
+        self._watch = LibraryWatch()
+        self._watch.mark_reconciled()
+        try:
+            self._watch.start(self.root)
+        except Exception:
+            pass
+        self._timer.start()
+
+    def _stop_watch(self) -> None:
+        self._timer.stop()
+        watch = self._watch
+        self._watch = None
+        if watch is not None:
+            watch.stop()
+
+    def done(self, code: int) -> None:
+        self._stop_watch()
+        super().done(code)
+
+    def _on_watch(self) -> None:
+        if self._watch is None or self._busy():
+            return
+        try:
+            client = self._client()
+        except (LibraryError, OSError):
+            return
+        from index_store import IndexStore
+
+        store = IndexStore()
+        try:
+            done = consume_watch(
+                self._watch, root=self.root, space_id=self.space_id, store=store,
+                client=client, organize_busy=self._busy())
+        finally:
+            store.close()
+        for path in done:
+            self.events.addItem(f"已上传，本地正文还在：{path}")
+
+    def _upload(self) -> None:
+        from index_store import IndexStore
+
+        if self._busy():
+            self._refresh_status()
+            self.events.addItem("正在整理，先不上传。本地正文还在。")
+            return
+        try:
+            client = self._client()
+        except (LibraryError, OSError) as exc:
+            self.status.setText(str(exc))
+            return
+        store = IndexStore()
+        try:
+            done = upload_space(
+                self.root, self.space_id, store, client, organize_busy=self._busy())
+        finally:
+            store.close()
+        if done is None:
+            self.events.addItem("资料库暂时连不上。本地文件保持原样，不会删除。")
+            return
+        if not done:
+            self.events.addItem("没有上传。本地正文还在。")
+            return
+        for path in done:
+            self.events.addItem(f"已上传，本地正文还在：{path}")
 
     def _refresh_status(self) -> None:
         try:
@@ -187,6 +264,7 @@ class LibraryDialog(QDialog):
         except (LibraryError, OSError) as exc:
             self.status.setText(f"还没有连上资料库。本地整理不受影响。\n{exc}")
             self.btn_sync.setEnabled(False)
+            self.btn_upload.setEnabled(False)
             self.btn_archive.setEnabled(False)
             self.btn_restore.setEnabled(False)
             return
@@ -194,6 +272,7 @@ class LibraryDialog(QDialog):
         self.status.setText(text)
         busy = self._busy()
         self.btn_sync.setEnabled(online and not busy)
+        self.btn_upload.setEnabled(online and not busy)
         self.btn_archive.setEnabled(online and not busy)
         self.btn_restore.setEnabled(online)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import shutil
 import sys
@@ -87,6 +88,42 @@ def archive_file(
     return True
 
 
+def place_file(src: str, dest: str) -> None:
+    """把已校验的临时文件放到目标路径。跨盘时先复制到目标所在的盘，再改名。"""
+    try:
+        os.replace(src, dest)
+        return
+    except OSError as exc:
+        if not _different_device(exc):
+            raise
+    partial = dest + ".partial"
+    try:
+        shutil.copyfile(src, partial)
+        with open(partial, "rb+") as handle:
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(partial, dest)
+    except Exception:
+        if os.path.exists(partial):
+            try:
+                os.remove(partial)
+            except OSError:
+                pass
+        raise
+    if os.path.exists(partial):
+        try:
+            os.remove(partial)
+        except OSError:
+            pass
+    os.remove(src)
+
+
+def _different_device(exc: OSError) -> bool:
+    if exc.errno == errno.EXDEV:
+        return True
+    return getattr(exc, "winerror", None) == 17
+
+
 def open_cold(
     path: str,
     *,
@@ -118,7 +155,7 @@ def open_cold(
             parent = os.path.dirname(path)
             if parent:
                 os.makedirs(parent, exist_ok=True)
-            os.replace(temp, path)
+            place_file(temp, path)
         client._json(
             "POST",
             "/placements",
@@ -178,6 +215,12 @@ def sync_remote(client, store, space_id: str) -> RemoteSync:
             if item is not None:
                 conflicts.append(item)
             continue
+        if change.op == "excerpt":
+            try:
+                _apply_excerpt_revision(client, store, space_id, generation, change)
+            except (LibraryError, OSError):
+                return RemoteSync(added, _merge_conflicts(pending, conflicts))
+            continue
         try:
             name = _remote_rel_path(client, change)
         except (LibraryError, OSError):
@@ -186,6 +229,12 @@ def sync_remote(client, store, space_id: str) -> RemoteSync:
             continue
         key = _path_key(name)
         if store.get_file(space_id, key) is not None:
+            try:
+                _remember_excerpt(
+                    client, store, space_id, generation, name,
+                    str((change.payload or {}).get("content_id") or ""))
+            except (LibraryError, OSError):
+                return RemoteSync(added, _merge_conflicts(pending, conflicts))
             continue
         written = store.write_file(
             generation,
@@ -212,6 +261,12 @@ def sync_remote(client, store, space_id: str) -> RemoteSync:
         )
         if written == "written":
             added.append(name)
+            try:
+                _remember_excerpt(
+                    client, store, space_id, generation, name,
+                    str(change.payload.get("content_id") or ""))
+            except (LibraryError, OSError):
+                return RemoteSync(added, _merge_conflicts(pending, conflicts))
     merged = _merge_conflicts(pending, conflicts)
     try:
         save_pending_conflicts(merged)
@@ -220,6 +275,204 @@ def sync_remote(client, store, space_id: str) -> RemoteSync:
     if last != since:
         save_cursor(last)
     return RemoteSync(added, merged)
+
+
+def _apply_excerpt_revision(client, store, space_id: str, generation: int, change) -> None:
+    content_id = str((change.payload or {}).get("content_id") or "")
+    if not content_id:
+        return
+    try:
+        node = client._json("GET", "/nodes/" + urllib.parse.quote(change.node_id, safe=""))
+    except LibraryError as exc:
+        if " -> 404 " in str(exc) or " -> 400 " in str(exc):
+            return
+        raise
+    synthetic = type(change)(
+        change.rev,
+        change.node_id,
+        "upsert",
+        {
+            "kind": "file",
+            "name": node.get("name"),
+            "parent_id": node.get("parent_id") or "",
+            "content_id": content_id,
+        },
+    )
+    name = _remote_rel_path(client, synthetic)
+    if name is None:
+        return
+    row = store.get_file(space_id, _path_key(name))
+    if row is None or row["content_sha256"] != content_id:
+        return
+    _remember_excerpt(client, store, space_id, generation, name, content_id)
+
+
+def _remember_excerpt(client, store, space_id: str, generation: int, name: str, content_id: str) -> None:
+    if not content_id:
+        return
+    row = store.get_file(space_id, _path_key(name))
+    if row is None or row["content_sha256"] != content_id:
+        return
+    chunks = client.fetch_excerpt(content_id)
+    text_chunks = _text_chunks(chunks)
+    if not text_chunks:
+        return
+    from index_content import CONTENT_PARSER_VERSION
+
+    written = store.replace_text(
+        generation,
+        space_id,
+        row["file_id"],
+        content_id,
+        CONTENT_PARSER_VERSION,
+        "complete",
+        "",
+        text_chunks,
+    )
+    if written != "written":
+        return
+    store.set_index_state(
+        space_id, _path_key(name), "content", datetime.now().isoformat(timespec="seconds"))
+
+
+def _text_chunks(chunks: list) -> list:
+    from index_content import TextChunk
+
+    found = []
+    for item in chunks:
+        if not isinstance(item, dict):
+            continue
+        text = item.get("text")
+        location = item.get("location")
+        position = item.get("position")
+        if not isinstance(text, str) or not isinstance(location, str):
+            continue
+        if isinstance(position, bool) or not isinstance(position, int):
+            continue
+        found.append(TextChunk(position, location, text))
+    return found
+
+
+def _excerpt_chunks(extracted) -> list[dict] | None:
+    if extracted.status not in _EXTRACTED or not extracted.chunks:
+        return None
+    chunks: list[dict] = []
+    total = 0
+    for chunk in extracted.chunks:
+        room = 80000 - total
+        if room <= 0 or len(chunks) >= 100:
+            break
+        text = str(chunk.text)[:room]
+        chunks.append({
+            "position": int(chunk.position),
+            "location": str(chunk.location)[:80],
+            "text": text,
+        })
+        total += len(text)
+    return chunks or None
+
+
+def upload_local(
+    path: str,
+    *,
+    root: str,
+    space_id: str,
+    store,
+    client,
+    protected: bool = False,
+    organize_busy: bool = False,
+) -> bool:
+    """把正文和摘录交给资料库。本地文件留在原地。"""
+    if not archive_allowed(path, root, protected=protected, organize_busy=organize_busy):
+        return False
+    posix = _posix_rel(root, path)
+    if posix is None or not os.path.isfile(path) or os.path.islink(path):
+        return False
+    extracted = extract_document(path, root)
+    try:
+        client.upload_file(
+            path,
+            node_id=directory_node_id(posix),
+            name=posix,
+            excerpt=_excerpt_chunks(extracted),
+        )
+    except (LibraryError, OSError):
+        return False
+    return os.path.exists(path)
+
+
+def online_paths(store, space_id: str, root: str) -> list[str]:
+    rows = store.conn.execute(
+        "SELECT rel_path FROM files "
+        "WHERE space_id = ? AND availability = 'online' AND present = 1",
+        (space_id,),
+    ).fetchall()
+    paths: list[str] = []
+    for row in rows:
+        rel = row["rel_path"]
+        if not isinstance(rel, str) or not rel:
+            continue
+        path = os.path.join(root, *rel.replace("\\", "/").split("/"))
+        if _posix_rel(root, path) is None:
+            continue
+        if os.path.isfile(path) and not os.path.islink(path):
+            paths.append(path)
+    return paths
+
+
+def upload_space(root: str, space_id: str, store, client, organize_busy: bool = False) -> list[str] | None:
+    """连不上时返回 None，不删除本地文件。"""
+    try:
+        online = bool(client.probe())
+    except (LibraryError, OSError):
+        online = False
+    if not online:
+        return None
+    done: list[str] = []
+    for path in online_paths(store, space_id, root):
+        if upload_local(
+            path, root=root, space_id=space_id, store=store, client=client,
+            organize_busy=organize_busy,
+        ):
+            done.append(path)
+    return done
+
+
+def consume_watch(
+    watch,
+    *,
+    root: str,
+    space_id: str,
+    store,
+    client,
+    now: float | None = None,
+    organize_busy: bool = False,
+) -> list[str]:
+    """变化满 10 秒后上传。删除不撤掉资料库里的正文。"""
+    events, reconcile = watch.due(now)
+    done: list[str] = []
+    seen: set[str] = set()
+    for path, kind in events:
+        if kind != "changed" or path in seen:
+            continue
+        if upload_local(
+            path, root=root, space_id=space_id, store=store, client=client,
+            organize_busy=organize_busy,
+        ):
+            done.append(path)
+            seen.add(path)
+    if not reconcile:
+        return done
+    uploaded = upload_space(
+        root, space_id, store, client, organize_busy=organize_busy)
+    if uploaded is None:
+        return done
+    watch.mark_reconciled(now)
+    for path in uploaded:
+        if path not in seen:
+            done.append(path)
+            seen.add(path)
+    return done
 
 
 def _conflict_item(change) -> dict | None:
@@ -335,6 +588,10 @@ def main(argv: list[str] | None = None) -> int:
     pull = commands.add_parser("pull")
     pull.add_argument("--space-id", required=True)
 
+    upload = commands.add_parser("upload")
+    upload.add_argument("--root", required=True)
+    upload.add_argument("--space-id", required=True)
+
     archive = commands.add_parser("archive")
     archive.add_argument("paths", nargs="+")
     archive.add_argument("--root", required=True)
@@ -365,6 +622,8 @@ def main(argv: list[str] | None = None) -> int:
         return directory_main(["status", "--state", library_dir()])
     if args.command == "pull":
         return _cli_pull(args.space_id)
+    if args.command == "upload":
+        return _cli_upload(args.root, args.space_id)
     if args.command == "archive":
         return _cli_archive(args.paths, args.root, args.space_id, yes=args.yes)
     return _cli_open(args.path, args.root, args.space_id)
@@ -386,6 +645,27 @@ def _cli_pull(space_id: str) -> int:
     for name in added:
         print(name)
     return 0
+
+
+def _cli_upload(root: str, space_id: str) -> int:
+    from index_store import IndexStore
+
+    try:
+        client = agent_client()
+    except LibraryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    store = IndexStore()
+    try:
+        done = upload_space(root, space_id, store, client)
+    finally:
+        store.close()
+    if done is None:
+        print("资料库暂时连不上。本地文件保持原样，不会删除。", file=sys.stderr)
+        return 3
+    for path in done:
+        print(path)
+    return 0 if done else 2
 
 
 def _cli_archive(paths: list[str], root: str, space_id: str, *, yes: bool) -> int:

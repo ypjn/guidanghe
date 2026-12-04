@@ -98,6 +98,10 @@ class Catalog:
                 size INTEGER NOT NULL,
                 mtime_ns INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS excerpts (
+                content_id TEXT PRIMARY KEY,
+                body TEXT NOT NULL
+            );
             """
         )
         self.conn.commit()
@@ -155,6 +159,19 @@ class Catalog:
             "blocks": [{"digest": item["digest"], "size": item["size"]} for item in blocks],
         }
 
+    def excerpt(self, content_id: str) -> list[dict] | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT body FROM excerpts WHERE content_id = ?",
+                (content_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        found = json.loads(row["body"])
+        if not isinstance(found, list):
+            return None
+        return found
+
     def inbox_seen(self, rel_path: str) -> tuple[int, int] | None:
         with self._lock:
             row = self.conn.execute(
@@ -191,6 +208,7 @@ class Catalog:
         whole_sha256: str,
         blocks: tuple[tuple[str, int], ...],
         mode: str,
+        excerpt: list | None = None,
     ) -> CommitResult:
         if mode not in _MODES:
             raise LibraryError("未知的提交方式")
@@ -199,6 +217,11 @@ class Catalog:
             try:
                 self._require_device(device_id)
                 self._store_content(whole_sha256, size, blocks)
+                excerpt_changed = False
+                if excerpt is not None:
+                    normalized = _normalize_excerpt(excerpt)
+                    if normalized:
+                        excerpt_changed = self._write_excerpt(whole_sha256, normalized)
                 self.conn.execute(
                     "INSERT OR IGNORE INTO node_contents(node_id, content_id) VALUES (?, ?)",
                     (node_id, whole_sha256),
@@ -222,7 +245,11 @@ class Catalog:
                     return CommitResult(rev, False, whole_sha256, True)
                 incumbent = current["content_id"]
                 if incumbent == whole_sha256:
-                    rev = self._latest_rev(node_id)
+                    if excerpt_changed:
+                        rev = self._add_revision(
+                            node_id, "excerpt", {"content_id": whole_sha256})
+                    else:
+                        rev = self._latest_rev(node_id)
                     self.conn.commit()
                     return CommitResult(rev, False, incumbent, False)
                 if mode == "client":
@@ -356,6 +383,22 @@ class Catalog:
         if row is None:
             raise LibraryError("设备未注册")
 
+    def _write_excerpt(self, content_id: str, chunks: list[dict]) -> bool:
+        """调用方已持有写事务。正文变了才返回真。"""
+        encoded = json.dumps(chunks, ensure_ascii=False, separators=(",", ":"))
+        row = self.conn.execute(
+            "SELECT body FROM excerpts WHERE content_id = ?",
+            (content_id,),
+        ).fetchone()
+        if row is not None and row["body"] == encoded:
+            return False
+        self.conn.execute(
+            "INSERT INTO excerpts(content_id, body) VALUES (?, ?) "
+            "ON CONFLICT(content_id) DO UPDATE SET body = excluded.body",
+            (content_id, encoded),
+        )
+        return True
+
     def _store_content(self, content_id: str, size: int, blocks: tuple[tuple[str, int], ...]) -> None:
         self.conn.execute(
             "INSERT OR IGNORE INTO contents(content_id, size) VALUES (?, ?)",
@@ -386,6 +429,32 @@ class Catalog:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+_EXCERPT_MAX_CHUNKS = 100
+_EXCERPT_MAX_CHARS = 80000
+
+
+def _normalize_excerpt(excerpt: list) -> list[dict]:
+    if not isinstance(excerpt, list) or len(excerpt) > _EXCERPT_MAX_CHUNKS:
+        raise LibraryError("摘录无效")
+    chunks: list[dict] = []
+    total = 0
+    for item in excerpt:
+        if not isinstance(item, dict):
+            raise LibraryError("摘录无效")
+        position = item.get("position")
+        location = item.get("location")
+        text = item.get("text")
+        if isinstance(position, bool) or not isinstance(position, int) or position < 0:
+            raise LibraryError("摘录无效")
+        if not isinstance(location, str) or len(location) > 80 or not isinstance(text, str):
+            raise LibraryError("摘录无效")
+        total += len(text)
+        if total > _EXCERPT_MAX_CHARS:
+            raise LibraryError("摘录无效")
+        chunks.append({"position": position, "location": location, "text": text})
+    return chunks
 
 
 def _file_payload(parent_id: str, name: str, size: int, mtime_ns: int, content_id: str) -> dict:
