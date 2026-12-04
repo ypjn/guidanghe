@@ -255,29 +255,23 @@ def retrieve_into(
         os.makedirs(parent, exist_ok=True)
     if not _destination_inside(root, path):
         return "refused"
-    staging = os.path.join(parent, f".archivebox-{uuid.uuid4().hex}.download")
-    published = False
     try:
-        client.download_content(chosen, staging)
-        if sha256_file(staging) != chosen:
-            return "failed"
-        if os.path.lexists(path) or not _destination_inside(root, path):
-            return "kept" if os.path.lexists(path) else "refused"
-        _publish_exclusive(staging, path)
-        published = True
+        client.download_content(chosen, path)
     except FileExistsError:
         return "kept"
-    except DestinationRefused:
-        return "refused"
-    except (LibraryError, OSError):
+    except (LibraryError, OSError) as exc:
+        text = str(exc)
+        if "未覆盖" in text:
+            return "kept"
+        if "另选目的地" in text:
+            return "refused"
         return "failed"
-    finally:
-        if os.path.lexists(staging) and not _same_path(staging, path):
-            try:
-                os.remove(staging)
-            except OSError:
-                pass
-    if not published:
+    if not os.path.isfile(path):
+        return "failed"
+    try:
+        if sha256_file(path) != chosen:
+            return "failed"
+    except OSError:
         return "failed"
     return _finish_receipt(
         path, node_id=node_id, content_id=chosen, key=key,

@@ -87,6 +87,55 @@ class ClientTests(unittest.TestCase):
         client.download_content(result.content_id, str(dest))
         self.assertEqual(dest.read_bytes(), b"hello")
 
+    def test_download_keeps_existing_partial_and_a_colliding_temp_name(self) -> None:
+        import uuid
+        from unittest.mock import patch
+
+        httpd = self._server()
+        client = self._client(httpd)
+        path = self.tmp / "body.txt"
+        path.write_bytes(b"hello")
+        result = client.upload_file(str(path), node_id="n1")
+        dest = self.tmp / "out.txt"
+        partial = pathlib.Path(str(dest) + ".partial")
+        partial.write_bytes(b"keep-partial")
+        fixed = uuid.UUID("12345678123456781234567812345678")
+        collided = self.tmp / f".archivebox-{fixed.hex}.partial"
+        collided.write_bytes(b"keep-temp")
+        values = iter((fixed, uuid.uuid4()))
+
+        def next_uuid():
+            return next(values)
+
+        with patch("资料库.client.uuid.uuid4", side_effect=next_uuid):
+            client.download_content(result.content_id, str(dest))
+        self.assertEqual(dest.read_bytes(), b"hello")
+        self.assertEqual(partial.read_bytes(), b"keep-partial")
+        self.assertEqual(collided.read_bytes(), b"keep-temp")
+        dest.write_bytes(b"old")
+        with self.assertRaises(LibraryError):
+            client.download_content(result.content_id, str(dest))
+        self.assertEqual(dest.read_bytes(), b"old")
+        self.assertEqual(partial.read_bytes(), b"keep-partial")
+        self.assertEqual(collided.read_bytes(), b"keep-temp")
+
+    def test_two_downloads_do_not_clobber_one_dest(self) -> None:
+        httpd = self._server()
+        client = self._client(httpd)
+        path = self.tmp / "body.txt"
+        path.write_bytes(b"hello")
+        result = client.upload_file(str(path), node_id="n1")
+        dest = self.tmp / "out.txt"
+        dest.write_bytes(b"old")
+        partial = pathlib.Path(str(dest) + ".partial")
+        partial.write_bytes(b"keep")
+        with self.assertRaises(LibraryError):
+            client.download_content(result.content_id, str(dest))
+        with self.assertRaises(LibraryError):
+            client.download_content(result.content_id, str(dest))
+        self.assertEqual(dest.read_bytes(), b"old")
+        self.assertEqual(partial.read_bytes(), b"keep")
+
     def test_archive_refuses_when_local_hash_changes(self) -> None:
         httpd = self._server()
         client = self._client(httpd)

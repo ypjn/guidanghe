@@ -433,6 +433,34 @@ class Stage4LibraryTests(unittest.TestCase):
         node = self._node(client, "笔记.txt", "dataset-a")
         self.assertTrue(node and node.get("content_id"))
 
+    def test_retrieve_does_not_delete_a_preexisting_download_name(self):
+        import pathlib
+        import uuid
+        from unittest.mock import patch
+
+        from library_agent import archive_file, retrieve_into
+        from 资料库.hashing import sha256_file
+
+        root, spec, store = self._indexed("空间", {"冷文件.txt": "冷归档摘录还在\n"})
+        path = os.path.join(root, "冷文件.txt")
+        original = sha256_file(path)
+        client = self._library()
+        self.assertTrue(archive_file(
+            path, root=root, space_id=spec.space_id, store=store, client=client))
+        fixed = uuid.UUID("12345678123456781234567812345678")
+        decoy = os.path.join(root, f".archivebox-{fixed.hex}.download")
+        with open(decoy, "wb") as handle:
+            handle.write(b"keep-name")
+        with patch("library_agent.uuid.uuid4", return_value=fixed):
+            status = retrieve_into(
+                path, root=root, space_id=spec.space_id, store=store, client=client,
+                opened_at="2026-12-04T22:40:00")
+        self.assertIn(status, {"saved", "pending"})
+        with open(decoy, "rb") as handle:
+            self.assertEqual(handle.read(), b"keep-name")
+        self.assertEqual(sha256_file(path), original)
+        self.assertEqual(pathlib.Path(path).read_text(encoding="utf-8"), "冷归档摘录还在\n")
+
 
 if __name__ == "__main__":
     unittest.main()
