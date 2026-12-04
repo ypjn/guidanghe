@@ -2480,6 +2480,9 @@ class MainWindow(QMainWindow):
 
         # V1.2: 统一任务状态来源（_working/_plan_working 是它的属性）
         self.task = TaskContext()
+        self._guide_auto = False
+        self._guide_organize_done = False
+        self._first_run_guide = None
 
         self.scan_result: ScanResult | None = None
         self.current_plan: OrganizePlan | None = None
@@ -2614,13 +2617,32 @@ class MainWindow(QMainWindow):
         act_about.triggered.connect(self._show_about)
 
     def _show_first_run_guide(self):
-        """帮助菜单入口：不受「不再提示」影响，直接显示分步引导。"""
+        """帮助菜单入口：和自动引导共用一个实例，不受「已经看过」影响。"""
         from onboarding_guide import show_first_run_guide
-        current = getattr(self, "_first_run_guide", None)
-        if current is not None and not current.finished:
-            current.raise_()
+        self._first_run_guide = show_first_run_guide(self, force=True)
+
+    def guide_scan_reads_body(self) -> str:
+        """按当前开关说明扫描会读什么。生成计划时仍会再确认才会移动文件。"""
+        if getattr(self, "_ocr_supported", False) and self.ocr_check.isChecked():
+            image = "当前已开启图片文字识别，扫描还会读取图片中的文字。"
+        elif getattr(self, "_ocr_supported", False):
+            image = "当前未开启图片文字识别，扫描不读取图片中的文字。"
+        else:
+            image = "当前环境不能识别图片文字，扫描不读取图片中的文字。"
+        return (
+            "扫描会读取文件名、大小、修改时间，以及可提取的正文摘录。"
+            + image
+            + "这一步不会移动文件。"
+        )
+
+    def _sync_contextual_guide(self) -> None:
+        if not getattr(self, "_guide_auto", False):
             return
-        self._first_run_guide = show_first_run_guide(self)
+        try:
+            from onboarding_guide import sync_contextual_guide
+            sync_contextual_guide(self)
+        except Exception:
+            pass
 
     def _show_about(self):
         from app_metadata import about_html
@@ -4070,6 +4092,7 @@ class MainWindow(QMainWindow):
             self._warn_unsafe_root(root)
             return False
         self._accepted_root = os.path.abspath(root)
+        self._guide_organize_done = False
         # 换整理空间：跳过记录不得串用到另一个空间
         self._carry_skipped_rels = []
         self._carry_unchecked_rels = []
@@ -7911,6 +7934,7 @@ class MainWindow(QMainWindow):
             self._sync_intake_label()
             self._refresh_plan_hint()
             self._update_inspector()
+            self._sync_contextual_guide()
             return
 
         # 历史页面是只读视图，有数据库即可查看；
@@ -7990,6 +8014,7 @@ class MainWindow(QMainWindow):
         self._sync_intake_label()
         self._refresh_plan_hint()
         self._update_inspector()
+        self._sync_contextual_guide()
 
     def _empty_plan_text(self) -> str:
         scan = self.scan_result
@@ -8375,6 +8400,8 @@ class MainWindow(QMainWindow):
         if self._storage is not None:
             self._import_learning_feedback(self._storage.display_root)
         self._discard_plan("整理已结束，本次预览已失效；如需再次整理请重新扫描生成预览")
+        if getattr(result, "moved", 0):
+            self._guide_organize_done = True
         # 刷新按钮状态（撤销现在应该可用）
         self._update_button_states()
 

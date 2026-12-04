@@ -1,11 +1,12 @@
 """
-归档盒 — 首次打开引导。
+归档盒 — 随当前状态出现的首次引导。
 
-在真实主窗口上逐步高亮：选择文件夹 → 扫描 → 核对预览 → 开始整理。
-每一步旁边是一张说明卡片，可以「跳过」或「下一步」。
-卡片里的「不再提示」只在点击「跳过」或「完成」时生效：勾选后写入
-product_prefs（guide_dont_show=True），以后启动不再自动弹出。
-没勾选则每次启动都会再显示。帮助菜单里的「重新查看引导」不受该设置影响。
+只讲用户眼前这一步：还没选目录时只讲怎么选，选好后才讲扫描，
+有真实预览才讲核对，整理成功后才给出历史和撤销。
+空面板不会被当成已经生成的预览。自动弹出和「帮助 → 重新查看引导」
+共用同一个实例。点「知道了」记住这一步，点「跳过」或按 Esc 以后不再自动出现。
+旧的 guide_dont_show 仍然有效。关闭后把焦点还给原来的控件。
+有模态窗口或后台任务时先躲开，稍后再出现。
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QTimer, Qt
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -28,78 +28,172 @@ from PySide6.QtWidgets import (
 )
 
 import product_prefs
+from ui_theme import PREVIEW_ACCENT, PREVIEW_INK, PREVIEW_LINE, PREVIEW_MUTED
 
 log = logging.getLogger(__name__)
 
 _HOLE_PAD = 6
 _CARD_WIDTH = 380
 _GAP = 14
-_DIM = QColor(15, 23, 42, 150)
+_DIM = QColor(23, 42, 37, 140)
+_PHASES = ("choose", "scan", "review", "done")
 
 
 @dataclass(frozen=True)
 class GuideStep:
+    phase: str
     title: str
     body: str
     target: Callable[[], Optional[QWidget]]
+    actions: tuple[tuple[str, str], ...] = ()
 
 
-def _first_visible(host: QWidget, names: tuple[str, ...]) -> Callable[[], Optional[QWidget]]:
-    """目标按顺序取第一个当前可见的控件。主界面里很多控件只在有数据后才显示，
-    所以每一步都给出可见的备选，避免高亮落空。"""
-
-    def pick() -> Optional[QWidget]:
-        for name in names:
-            widget = getattr(host, name, None)
-            if widget is not None and widget.isVisible():
-                return widget
+def _widget(host: QWidget, name: str) -> Optional[QWidget]:
+    widget = getattr(host, name, None)
+    if widget is None or not widget.isVisible():
         return None
+    return widget
 
-    return pick
+
+def guide_blocked(host: QWidget) -> bool:
+    """模态确认或后台任务进行时，引导不要盖住实际操作。"""
+    if getattr(host, "_closing", False) or getattr(host, "_close_pending", False):
+        return True
+    if getattr(host, "_execute_confirming", False):
+        return True
+    task = getattr(host, "task", None)
+    if task is not None and bool(getattr(task, "busy", False)):
+        return True
+    if getattr(host, "_working", False) or getattr(host, "_plan_working", False):
+        return True
+    modal = QApplication.activeModalWidget()
+    if modal is not None and modal is not host:
+        return True
+    return False
 
 
-def default_steps(host: QWidget) -> list[GuideStep]:
-    """引导步骤，目标控件取自主窗口的已有属性。缺失的控件会退化为居中提示。"""
-    return [
-        GuideStep(
-            "选择文件夹",
-            "在这里粘贴要整理的文件夹路径，或点「选择文件夹」选中它。"
-            "磁盘、主目录和系统目录不能选。",
-            _first_visible(host, ("command_strip", "path_edit")),
-        ),
-        GuideStep(
-            "扫描",
-            "选好文件夹后会出现「扫描」按钮，点它开始扫描。"
-            "扫描只读取文件名和位置，不会移动任何文件。",
-            _first_visible(host, ("btn_scan", "path_edit")),
-        ),
-        GuideStep(
-            "核对预览",
-            "扫描后，每一行是一个文件的去向。勾选的文件会被移动；"
-            "「待定」的文件默认不勾选，需要的话自己勾上。",
-            _first_visible(host, ("table", "home_empty")),
-        ),
-        GuideStep(
-            "开始整理",
-            "确认无误后点「开始整理」。弹出确认框后，还要再点一次"
-            "「确认开始整理」才会真正移动文件。",
-            _first_visible(host, ("btn_execute", "step_execute")),
-        ),
-    ]
+def _folder_ready(host: QWidget) -> bool:
+    path = getattr(host, "path_edit", None)
+    text = path.text().strip() if path is not None else ""
+    if not text:
+        return False
+    scan = getattr(host, "btn_scan", None)
+    return scan is not None and scan.isVisible() and scan.isEnabled()
+
+
+def _real_preview(host: QWidget) -> bool:
+    """有真实文件行才算预览。空状态面板不能当高亮目标。"""
+    plan = getattr(host, "current_plan", None)
+    valid = bool(getattr(host, "_plan_valid", False))
+    total = int(getattr(plan, "total", 0) or 0) if plan is not None else 0
+    if not valid or total <= 0:
+        return False
+    table = getattr(host, "table", None)
+    if table is None or not table.isVisible():
+        return False
+    empty = getattr(host, "home_empty", None)
+    if empty is not None and empty.isVisible():
+        return False
+    return True
+
+
+def current_phase(host: QWidget) -> str:
+    if _real_preview(host):
+        return "review"
+    if getattr(host, "_guide_organize_done", False) and _widget(host, "btn_history"):
+        return "done"
+    if getattr(host, "_guide_organize_done", False):
+        return "done"
+    if _folder_ready(host):
+        return "scan"
+    return "choose"
+
+
+def _scan_body(host: QWidget) -> str:
+    reader = getattr(host, "guide_scan_reads_body", None)
+    if callable(reader):
+        try:
+            text = str(reader())
+        except Exception:
+            log.exception("读取扫描说明失败")
+            text = ""
+        if text.strip():
+            return text.strip()
+    return (
+        "扫描会读取文件名、大小和修改时间。"
+        "正文是否读取取决于当前设置。这一步不会移动文件。"
+    )
+
+
+def step_for(host: QWidget, phase: str | None = None) -> GuideStep:
+    phase = phase or current_phase(host)
+    if phase == "scan":
+        return GuideStep(
+            "scan",
+            "扫描这个文件夹",
+            _scan_body(host),
+            lambda: _widget(host, "btn_scan") or _widget(host, "path_edit"),
+        )
+    if phase == "review":
+        return GuideStep(
+            "review",
+            "核对去向和待定项",
+            "每一行是一个文件的去向。请核对目标位置，待定项默认不会移动。"
+            "只有你最后确认的项目才会进入执行。",
+            lambda: _widget(host, "table"),
+        )
+    if phase == "done":
+        return GuideStep(
+            "done",
+            "整理已完成",
+            "可以查看这一次的历史，或撤销本次整理。撤销仍会先确认，并处理同名冲突。",
+            lambda: _widget(host, "btn_history") or _widget(host, "btn_undo"),
+            (("查看历史", "on_history"), ("撤销本次整理", "on_undo")),
+        )
+    return GuideStep(
+        "choose",
+        "先选一个文件夹",
+        "选择一个低风险的样本目录。可以直接在路径框里输入，或点「选择文件夹」。"
+        "先不要选磁盘、主目录或系统目录。",
+        lambda: _widget(host, "path_edit") or _widget(host, "btn_browse"),
+    )
+
+
+def phase_seen(phase: str) -> bool:
+    try:
+        prefs = product_prefs.load_prefs()
+    except Exception:
+        log.exception("读取引导设置失败，按未看过处理")
+        return False
+    if prefs.guide_dont_show:
+        return True
+    return phase in _seen_set(prefs.guide_seen)
+
+
+def _seen_set(raw: str) -> set[str]:
+    return {part for part in str(raw or "").split(",") if part in _PHASES}
+
+
+def should_auto_show(phase: str | None = None) -> bool:
+    """旧的「不再提示」或这一步已经看过，就不再自动出现。"""
+    if phase is None:
+        try:
+            return not product_prefs.load_prefs().guide_dont_show
+        except Exception:
+            return True
+    return not phase_seen(phase)
 
 
 class FirstRunGuide(QWidget):
-    """覆盖在主窗口上的引导层。只负责展示和导航，不修改任何业务状态。"""
+    """盖在主窗口上的单张提示。只展示当前状态，不把用户点进还没发生的步骤。"""
 
-    def __init__(self, host: QWidget, steps: list[GuideStep]) -> None:
+    def __init__(self, host: QWidget, step: GuideStep | None = None) -> None:
         super().__init__(host)
-        if not steps:
-            raise ValueError("引导至少需要一步")
         self._host = host
-        self._steps = list(steps)
-        self._index = 0
+        self._step = step or step_for(host)
         self._finished = False
         self._pressed: Optional[QWidget] = None
+        self._return_focus = QApplication.focusWidget()
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -108,21 +202,16 @@ class FirstRunGuide(QWidget):
         self._card.setObjectName("guideCard")
         self._card.setFixedWidth(_CARD_WIDTH)
         self._card.setStyleSheet(
-            "QFrame#guideCard { background: #FFFFFF; border: 1px solid #CBD5E1;"
-            " border-radius: 10px; }"
-            "QLabel#guideTitle { color: #0F172A; font-size: 15px; font-weight: 600; }"
-            "QLabel#guideBody { color: #334155; font-size: 13px; }"
-            "QLabel#guideCounter { color: #64748B; font-size: 12px; }"
-            "QCheckBox { color: #475569; font-size: 12px; }"
+            "QFrame#guideCard { background: #FFFFFF; "
+            f"border: 1px solid {PREVIEW_LINE}; border-radius: 8px; }}"
+            f"QLabel#guideTitle {{ color: {PREVIEW_INK}; font-size: 15px; font-weight: 650; }}"
+            f"QLabel#guideBody {{ color: {PREVIEW_MUTED}; font-size: 13px; }}"
+            "QPushButton { min-height: 30px; padding: 0 12px; }"
         )
 
         layout = QVBoxLayout(self._card)
         layout.setContentsMargins(18, 16, 18, 14)
         layout.setSpacing(8)
-
-        self._counter = QLabel(self._card)
-        self._counter.setObjectName("guideCounter")
-        layout.addWidget(self._counter)
 
         self._title = QLabel(self._card)
         self._title.setObjectName("guideTitle")
@@ -134,32 +223,23 @@ class FirstRunGuide(QWidget):
         self._body.setWordWrap(True)
         layout.addWidget(self._body)
 
-        layout.addSpacing(6)
-        self._dont_show = QCheckBox("不再提示", self._card)
-        self._dont_show.setToolTip(
-            "勾选后点「跳过」或「完成」，以后打开归档盒不再自动显示引导。"
-            "可在「帮助」菜单里重新查看。"
-        )
-        layout.addWidget(self._dont_show)
+        self._actions = QHBoxLayout()
+        self._actions.setSpacing(8)
+        layout.addLayout(self._actions)
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         self._btn_skip = QPushButton("跳过", self._card)
-        self._btn_prev = QPushButton("上一步", self._card)
-        self._btn_next = QPushButton("下一步", self._card)
-        self._btn_next.setDefault(True)
-        for btn in (self._btn_skip, self._btn_prev, self._btn_next):
-            btn.setMinimumHeight(30)
-            btn.setMinimumWidth(80)
+        self._btn_ok = QPushButton("知道了", self._card)
+        self._btn_ok.setDefault(True)
+        self._btn_ok.setProperty("role", "primary")
         buttons.addWidget(self._btn_skip)
         buttons.addStretch(1)
-        buttons.addWidget(self._btn_prev)
-        buttons.addWidget(self._btn_next)
+        buttons.addWidget(self._btn_ok)
         layout.addLayout(buttons)
 
         self._btn_skip.clicked.connect(self._skip)
-        self._btn_prev.clicked.connect(self._go_prev)
-        self._btn_next.clicked.connect(self._go_next)
+        self._btn_ok.clicked.connect(self._acknowledge)
 
         host.installEventFilter(self)
         self.setGeometry(host.rect())
@@ -168,111 +248,157 @@ class FirstRunGuide(QWidget):
         self.raise_()
         self.setFocus()
 
-        # 目标控件可能在布局稳定后移动、或因数据出现而显示/隐藏，定时同步高亮位置
         self._last_key: object = None
         self._timer = QTimer(self)
         self._timer.setInterval(150)
-        self._timer.timeout.connect(self._sync)
+        self._timer.timeout.connect(self.sync_from_host)
         self._timer.start()
 
-    # ----- 状态 -----
+    @property
+    def phase(self) -> str:
+        return self._step.phase
 
     @property
     def index(self) -> int:
-        return self._index
+        try:
+            return _PHASES.index(self._step.phase)
+        except ValueError:
+            return 0
 
     @property
     def finished(self) -> bool:
         return self._finished
 
-    def set_dont_show_checked(self, checked: bool) -> None:
-        self._dont_show.setChecked(bool(checked))
-
-    def _current_target(self) -> Optional[QWidget]:
-        target = self._steps[self._index].target()
-        if target is None or not target.isVisible():
-            return None
-        return target
-
-    # ----- 导航 -----
-
-    def _go_prev(self) -> None:
-        if self._index > 0:
-            self._index -= 1
+    def sync_from_host(self) -> None:
+        if self._finished:
+            return
+        if guide_blocked(self._host):
+            self.hide()
+            return
+        if not self.isVisible():
+            self.show()
+            self.raise_()
+        step = step_for(self._host)
+        changed = step.phase != self._step.phase or step.body != self._step.body
+        self._step = step
+        key = self._geometry_key()
+        if changed or key != self._last_key:
             self._refresh()
 
-    def _go_next(self) -> None:
-        if self._index < len(self._steps) - 1:
-            self._index += 1
+    def _acknowledge(self) -> None:
+        phase = self._step.phase
+        try:
+            product_prefs.mark_guide_seen(phase)
+        except OSError:
+            log.exception("保存引导进度失败")
+        nxt = current_phase(self._host)
+        if nxt != phase and not phase_seen(nxt):
+            self._step = step_for(self._host, nxt)
             self._refresh()
-        else:
-            self._finish()
+            return
+        self._close_overlay()
 
     def _skip(self) -> None:
-        self._finish()
+        try:
+            product_prefs.set_guide_dont_show(True)
+        except OSError:
+            log.exception("保存「不再提示」失败")
+        self._close_overlay()
 
-    def _finish(self) -> None:
+    def _close_overlay(self) -> None:
         if self._finished:
             return
         self._finished = True
         self._timer.stop()
-        if self._dont_show.isChecked():
-            try:
-                product_prefs.set_guide_dont_show(True)
-            except OSError:
-                log.exception("保存「不再提示」失败")
         self._host.removeEventFilter(self)
         self.hide()
+        target = self._return_focus
         self.deleteLater()
+        if target is not None:
+            try:
+                target.setFocus()
+            except RuntimeError:
+                pass
+
+    def _go_next(self) -> None:
+        """测试和键盘仍能往下走，但只切到已经真实出现的下一步。"""
+        order = list(_PHASES)
+        start = self.index
+        for phase in order[start + 1:]:
+            if phase == "scan" and not _folder_ready(self._host):
+                continue
+            if phase == "review" and not _real_preview(self._host):
+                continue
+            if phase == "done" and not getattr(self._host, "_guide_organize_done", False):
+                continue
+            self._step = step_for(self._host, phase)
+            self._refresh()
+            return
+        self._acknowledge()
+
+    def _go_prev(self) -> None:
+        order = list(_PHASES)
+        for phase in reversed(order[:self.index]):
+            self._step = step_for(self._host, phase)
+            self._refresh()
+            return
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
             self._skip()
             return
-        if event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self._go_next()
-            return
-        if event.key() == Qt.Key.Key_Left:
-            self._go_prev()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._acknowledge()
             return
         super().keyPressEvent(event)
 
-    # ----- 绘制与布局 -----
-
     def _refresh(self) -> None:
-        step = self._steps[self._index]
-        self._counter.setText(f"{self._index + 1} / {len(self._steps)}")
-        self._title.setText(step.title)
-        self._body.setText(step.body)
-        self._btn_prev.setEnabled(self._index > 0)
-        last = self._index == len(self._steps) - 1
-        self._btn_next.setText("完成" if last else "下一步")
+        self._title.setText(self._step.title)
+        self._body.setText(self._step.body)
+        while self._actions.count():
+            item = self._actions.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for label, method_name in self._step.actions:
+            button = QPushButton(label, self._card)
+            button.clicked.connect(
+                lambda _checked=False, name=method_name: self._call_host(name))
+            self._actions.addWidget(button)
+        if self._step.actions:
+            self._actions.addStretch(1)
         self._layout_card()
         self.update()
         self._last_key = self._geometry_key()
+
+    def _call_host(self, method_name: str) -> None:
+        method = getattr(self._host, method_name, None)
+        if not callable(method):
+            return
+        self._close_overlay()
+        method()
+
+    def _current_target(self) -> Optional[QWidget]:
+        target = self._step.target()
+        if target is None or not target.isVisible():
+            return None
+        if target is getattr(self._host, "home_empty", None):
+            return None
+        return target
 
     def _geometry_key(self) -> tuple:
         target = self._current_target()
         hole = None
         if target is not None:
-            r = self._hole_rect(target)
-            hole = (r.x(), r.y(), r.width(), r.height())
-        return (self._index, self.width(), self.height(), hole)
-
-    def _sync(self) -> None:
-        if self._finished:
-            return
-        key = self._geometry_key()
-        if key != self._last_key:
-            self._last_key = key
-            self._layout_card()
-            self.update()
+            rect = self._hole_rect(target)
+            hole = (rect.x(), rect.y(), rect.width(), rect.height())
+        return (self._step.phase, self._step.body, self.width(), self.height(), hole)
 
     def _layout_card(self) -> None:
         self._card.adjustSize()
         size = self._card.sizeHint()
         width = _CARD_WIDTH
-        height = size.height()
+        height = max(size.height(), self._card.sizeHint().height())
         bounds = self.rect()
         target = self._current_target()
         if target is None:
@@ -286,7 +412,6 @@ class FirstRunGuide(QWidget):
                 y = below
             else:
                 y = hole.top() - _GAP - height
-            # 放不下时（例如目标在窗口底部）退回到窗口中央，避免遮挡目标
             if y < bounds.top():
                 y = bounds.center().y() - height // 2
         x = max(bounds.left() + 8, min(x, bounds.right() - width - 8))
@@ -294,11 +419,6 @@ class FirstRunGuide(QWidget):
         self._card.setGeometry(x, y, width, height)
 
     def _to_overlay(self, target: QWidget, local: QPoint) -> QPoint:
-        """把目标控件内的坐标换算到遮罩坐标。
-
-        注意：QWidget.mapTo(parent) 要求 parent 是目标的祖先，遮罩不是，
-        所以必须经过全局坐标中转。
-        """
         return self.mapFromGlobal(target.mapToGlobal(local))
 
     def _hole_rect(self, target: QWidget) -> QRect:
@@ -316,7 +436,6 @@ class FirstRunGuide(QWidget):
                 painter.fillRect(full, _DIM)
                 return
             hole = self._hole_rect(target).intersected(full)
-            # 用四块矩形围出挖空区域，不依赖合成模式，行为在不同显卡上一致
             painter.fillRect(QRect(full.left(), full.top(), full.width(),
                                    hole.top() - full.top()), _DIM)
             painter.fillRect(QRect(full.left(), hole.bottom() + 1, full.width(),
@@ -325,13 +444,12 @@ class FirstRunGuide(QWidget):
                                    hole.height()), _DIM)
             painter.fillRect(QRect(hole.right() + 1, hole.top(),
                                    full.right() - hole.right(), hole.height()), _DIM)
-            painter.setPen(QColor("#1E88E5"))
+            painter.setPen(QColor(PREVIEW_ACCENT))
             painter.drawRect(hole.adjusted(0, 0, -1, -1))
         finally:
             painter.end()
 
     def _click_receiver(self, event) -> Optional[QWidget]:
-        """挖空区域内的点击转发给高亮控件；遮罩其余部分的点击被吞掉。"""
         target = self._current_target()
         if target is None:
             return None
@@ -375,35 +493,57 @@ class FirstRunGuide(QWidget):
         return False
 
 
-def show_first_run_guide(host: QWidget) -> FirstRunGuide:
-    """立即显示引导（帮助菜单用），不读取「不再提示」设置。"""
-    guide = FirstRunGuide(host, default_steps(host))
-    guide.raise_()
+def show_first_run_guide(host: QWidget, *, force: bool = True) -> Optional[FirstRunGuide]:
+    """帮助菜单和自动引导都从这里进来，已经打开时只抬到最前。"""
+    current = getattr(host, "_first_run_guide", None)
+    if current is not None and not current.finished:
+        current.sync_from_host()
+        if not current.finished:
+            current.raise_()
+            return current
+    if not force and (guide_blocked(host) or phase_seen(current_phase(host))):
+        return None
+    if guide_blocked(host):
+        return None
+    guide = FirstRunGuide(host)
+    host._first_run_guide = guide
     return guide
 
 
-def should_auto_show() -> bool:
-    """启动时是否自动显示引导：只有用户勾选过「不再提示」才不显示。读取失败时按显示处理。"""
-    try:
-        return not product_prefs.load_prefs().guide_dont_show
-    except Exception:
-        log.exception("读取引导设置失败，按显示处理")
-        return True
+def sync_contextual_guide(host: QWidget) -> Optional[FirstRunGuide]:
+    """主窗口状态变化时调用。没打开自动引导时什么也不做。"""
+    if not getattr(host, "_guide_auto", False):
+        return None
+    current = getattr(host, "_first_run_guide", None)
+    if current is not None and not current.finished:
+        current.sync_from_host()
+        return None if current.finished else current
+    if guide_blocked(host):
+        return None
+    phase = current_phase(host)
+    if phase_seen(phase):
+        return None
+    return show_first_run_guide(host, force=False)
 
 
 def schedule_first_run_guide(host: QWidget, delay_ms: int = 400,
                              on_created: Optional[Callable[[FirstRunGuide], None]] = None) -> None:
-    """启动时调用：若用户未勾选「不再提示」，等窗口布局稳定后显示引导。"""
+    """启动后等布局稳定。若当时有对话框或后台任务，过一会儿再试。"""
+    host._guide_auto = True
 
     def _run() -> None:
-        if not should_auto_show():
+        if not getattr(host, "_guide_auto", False):
             return
         try:
-            guide = show_first_run_guide(host)
-        except Exception:  # 引导失败不应阻止主程序使用
+            guide = sync_contextual_guide(host)
+        except Exception:
             log.exception("首次引导显示失败")
             return
-        if on_created is not None:
+        if guide is not None and on_created is not None:
             on_created(guide)
+            return
+        phase = current_phase(host)
+        if guide_blocked(host) and not phase_seen(phase):
+            QTimer.singleShot(delay_ms, _run)
 
     QTimer.singleShot(delay_ms, _run)
