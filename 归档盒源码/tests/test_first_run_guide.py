@@ -187,5 +187,41 @@ class GuideFlowTests(_IsolatedAppDir):
         self.assertTrue(guide.finished)
 
 
+class OpenBundledDocumentTests(unittest.TestCase):
+    """帮助菜单打开说明文件时，Mac 用 open，不能走 xdg-open。"""
+
+    def _main(self):
+        import main
+        return main
+
+    def test_mac_uses_open(self):
+        from unittest.mock import patch
+        main = self._main()
+        with patch.object(main.sys, "platform", "darwin"), \
+             patch.object(main.subprocess, "Popen") as popen:
+            main.open_bundled_document("/tmp/使用说明.txt")
+        popen.assert_called_once_with(["open", "/tmp/使用说明.txt"])
+
+    def test_windows_uses_startfile(self):
+        from unittest.mock import patch
+        main = self._main()
+        with patch.object(main.sys, "platform", "win32"), \
+             patch.object(main.os, "name", "nt"), \
+             patch.object(main.os, "startfile", create=True) as startfile, \
+             patch.object(main.subprocess, "Popen") as popen:
+            main.open_bundled_document(r"C:\使用说明.txt")
+        startfile.assert_called_once_with(r"C:\使用说明.txt")
+        popen.assert_not_called()
+
+    def test_linux_uses_xdg_open(self):
+        from unittest.mock import patch
+        main = self._main()
+        with patch.object(main.sys, "platform", "linux"), \
+             patch.object(main.os, "name", "posix"), \
+             patch.object(main.subprocess, "Popen") as popen:
+            main.open_bundled_document("/tmp/使用说明.txt")
+        popen.assert_called_once_with(["xdg-open", "/tmp/使用说明.txt"])
+
+
 if __name__ == "__main__":
     unittest.main()
