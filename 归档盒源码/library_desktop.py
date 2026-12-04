@@ -210,6 +210,7 @@ class LibraryDialog(QDialog):
         layout.addWidget(QLabel("资料库文件"))
         self.cold_files = QListWidget()
         self.cold_files.setTextElideMode(Qt.ElideMiddle)
+        self.cold_files.currentItemChanged.connect(lambda *_args: self._sync_primary_action())
         layout.addWidget(self.cold_files, stretch=1)
         layout.addWidget(QLabel("这次的记录"))
         self.events = QListWidget()
@@ -511,7 +512,7 @@ class LibraryDialog(QDialog):
                 excerpt = "摘录：" + chunk["text"].strip().replace("\n", " ")[:80]
                 break
         return (
-            f"{title}：设备未随这一版单独记下；修改时间见详情里的摘要；"
+            f"{title}：设备和修改时间未随这一版单独记下；"
             f"{size}；{excerpt}"
         )
 
@@ -564,12 +565,23 @@ class LibraryDialog(QDialog):
         self.btn_upload.setEnabled(online and not busy and trial and bound)
         self.btn_archive.setEnabled(online and not busy and trial and bound)
         self.btn_restore.setEnabled(online and trial and bound and not self._transfer_busy)
-        if self.cold_files.currentItem() is not None and trial and bound:
+        self._sync_primary_action()
+
+    def _sync_primary_action(self) -> None:
+        from library_state import load_binding
+
+        trial = library_trial_enabled()
+        bound = self._binding_matches(load_binding())
+        selected = self.cold_files.currentItem() is not None
+        if (
+            selected and trial and bound and not self._transfer_busy
+            and self.btn_restore.isEnabled()
+        ):
             self.btn_restore.setDefault(True)
             self.btn_upload.setDefault(False)
-        else:
-            self.btn_upload.setDefault(True)
-            self.btn_restore.setDefault(False)
+            return
+        self.btn_upload.setDefault(True)
+        self.btn_restore.setDefault(False)
 
     def _busy(self) -> bool:
         parent = self.parent()

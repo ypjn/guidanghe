@@ -461,6 +461,71 @@ class Stage4LibraryTests(unittest.TestCase):
         self.assertEqual(sha256_file(path), original)
         self.assertEqual(pathlib.Path(path).read_text(encoding="utf-8"), "冷归档摘录还在\n")
 
+    def test_version_brief_does_not_point_at_a_missing_mtime(self):
+        from PySide6.QtWidgets import QApplication
+
+        from library_desktop import LibraryDialog
+
+        QApplication.instance() or QApplication([])
+
+        root, spec, _store = self._indexed("空间", {"笔记.txt": "正文\n"})
+
+        class Offline:
+            def probe(self):
+                return False
+
+        dialog = LibraryDialog(root, spec.space_id, client_factory=lambda: Offline())
+        self.addCleanup(dialog.close)
+
+        class Brief:
+            def _json(self, method, url, payload=None):
+                return {"size": 12}
+
+            def fetch_excerpt(self, content_id):
+                return [{"text": "摘录句子"}]
+
+        text = dialog._version_brief(Brief(), "现在的版本", "a" * 64)
+        self.assertIn("设备和修改时间未随这一版单独记下", text)
+        self.assertNotIn("见详情里的摘要", text)
+
+    def test_selecting_a_cold_row_makes_restore_the_default(self):
+        from PySide6.QtWidgets import QApplication
+
+        from library_desktop import LibraryDialog
+
+        QApplication.instance() or QApplication([])
+        from library_state import save_binding
+
+        os.environ["ARCHIVEBOX_LIBRARY_TRIAL"] = "1"
+        self.addCleanup(os.environ.pop, "ARCHIVEBOX_LIBRARY_TRIAL", None)
+        root, spec, _store = self._indexed("空间", {"笔记.txt": "正文\n"})
+        save_binding(spec.space_id, root, "dataset-a", "我的资料库")
+        client = self._library()
+        dialog = LibraryDialog(root, spec.space_id, client_factory=lambda: client)
+        self.addCleanup(dialog.close)
+        dialog.cold_files.addItem("笔记.txt")
+        dialog.cold_files.setCurrentRow(dialog.cold_files.count() - 1)
+        self.assertTrue(dialog.btn_restore.isEnabled())
+        self.assertTrue(dialog.btn_restore.isDefault())
+        self.assertFalse(dialog.btn_upload.isDefault())
+
+    def test_restore_stays_disabled_when_trial_is_off(self):
+        from PySide6.QtWidgets import QApplication
+
+        from library_desktop import LibraryDialog
+
+        QApplication.instance() or QApplication([])
+
+        os.environ.pop("ARCHIVEBOX_LIBRARY_TRIAL", None)
+        root, spec, _store = self._indexed("空间", {"笔记.txt": "正文\n"})
+        client = self._library()
+        dialog = LibraryDialog(root, spec.space_id, client_factory=lambda: client)
+        self.addCleanup(dialog.close)
+        dialog.cold_files.addItem("笔记.txt")
+        dialog.cold_files.setCurrentRow(dialog.cold_files.count() - 1)
+        self.assertFalse(dialog.btn_restore.isEnabled())
+        self.assertFalse(dialog.btn_restore.isDefault())
+
 
 if __name__ == "__main__":
     unittest.main()
