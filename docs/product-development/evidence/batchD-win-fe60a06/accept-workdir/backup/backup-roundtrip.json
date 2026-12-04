@@ -1,0 +1,53 @@
+{
+  "command": "backup-roundtrip",
+  "ok": true,
+  "executable": "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 41f38bb4\\归档盒-windows\\runtime\\pythonw.exe",
+  "frozen": false,
+  "checks": [
+    {
+      "name": "启动日志不在应用包内",
+      "ok": true,
+      "detail": "日志=C:\\Users\\Lenovo\\Desktop\\归档盒-Windows-免安装\\guidanghe\\docs\\product-development\\evidence\\batchD-win-fe60a06\\accept-workdir\\backup\\logs\\启动日志.txt\n应用包=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 41f38bb4\\归档盒-windows"
+    },
+    {
+      "name": "第一版备份可恢复",
+      "ok": true,
+      "detail": "errors=[]"
+    },
+    {
+      "name": "第二版备份可恢复且不同于第一版",
+      "ok": true,
+      "detail": "errors=[]"
+    },
+    {
+      "name": "第一版校验通过",
+      "ok": true,
+      "detail": "errors=[]"
+    },
+    {
+      "name": "第一版恢复到新空目录",
+      "ok": true,
+      "detail": "ok=True restored=1 errors=[]"
+    },
+    {
+      "name": "第二版校验通过",
+      "ok": true,
+      "detail": "errors=[]"
+    },
+    {
+      "name": "第二版恢复到新空目录",
+      "ok": true,
+      "detail": "ok=True restored=1 errors=[]"
+    },
+    {
+      "name": "范围外哨兵未变",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "恢复没有改回来源",
+      "ok": true,
+      "detail": "第二版内容\n"
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "state": "complete",
+  "version_id": "000002",
+  "source_root": "C:\\Users\\Lenovo\\Desktop\\归档盒-Windows-免安装\\guidanghe\\docs\\product-development\\evidence\\batchD-win-fe60a06\\accept-workdir\\backup\\source",
+  "source_identity": {
+    "dev": 5938211923962375315,
+    "ino": 281474978456815
+  },
+  "created_at": "2026-12-04T13:04:42+00:00",
+  "note": "v2",
+  "metadata_support": {
+    "content": true,
+    "rel_path": true,
+    "size": true,
+    "sha256": true,
+    "mtime_ns": true,
+    "unix_mode": false,
+    "symlink_target": true,
+    "xattrs": false,
+    "acl": false,
+    "owner": false,
+    "creation_time": false,
+    "windows_attrs": false,
+    "note": "备份文件内容与可记录的路径、修改时间；不保证扩展属性、ACL、所有者或 Windows 创建时间。"
+  },
+  "file_count": 1,
+  "total_bytes": 17,
+  "new_bytes": 17,
+  "files": [
+    {
+      "rel_path": "docs/甲.txt",
+      "size": 17,
+      "sha256": "c99212129207402cef83d308ce1183aa524d794eb0efc0eb6978650c2251240c",
+      "mtime_ns": 1796389482339221000,
+      "mode": 438,
+      "object_ref": "c9/c99212129207402cef83d308ce1183aa524d794eb0efc0eb6978650c2251240c",
+      "is_symlink": false,
+      "link_target": ""
+    }
+  ],
+  "excluded": [],
+  "errors": []
+}
