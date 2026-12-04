@@ -9,6 +9,7 @@ import shutil
 import sys
 import unicodedata
 import urllib.parse
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -22,14 +23,19 @@ if _REPO not in sys.path:
 from index_content import extract_document
 from index_service import _file_id, _path_key
 from library_state import (
+    cursor_for_dataset,
+    drop_receipt,
     load_cursor,
     load_pending_conflicts,
     opens_db_path,
+    pending_receipt,
     record_open,
+    remember_receipt,
     save_cursor,
+    save_dataset_cursor,
     save_pending_conflicts,
 )
-from scanner import classify_type
+from scanner import _is_junction, classify_type
 from scheme_store import app_data_dir
 from 资料库.blocks import LibraryError
 from 资料库.client import LibraryClient
@@ -88,34 +94,81 @@ def archive_file(
     return True
 
 
+class DestinationRefused(OSError):
+    """目标卷不能在不覆盖已有文件的前提下完成提交。"""
+
+
 def place_file(src: str, dest: str) -> None:
-    """把已校验的临时文件放到目标路径。跨盘时先复制到目标所在的盘，再改名。"""
+    """把已校验的临时文件独占提交到目标路径。已有目标或已有临时文件都保持原字节。"""
+    if os.path.lexists(dest):
+        raise FileExistsError(dest)
+    parent = os.path.dirname(os.path.abspath(dest)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, staging = _exclusive_staging(parent)
+    published = False
     try:
-        os.replace(src, dest)
-        return
-    except OSError as exc:
-        if not _different_device(exc):
-            raise
-    partial = dest + ".partial"
-    try:
-        shutil.copyfile(src, partial)
-        with open(partial, "rb+") as handle:
+        with os.fdopen(fd, "wb") as handle:
+            with open(src, "rb") as incoming:
+                shutil.copyfileobj(incoming, handle)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(partial, dest)
-    except Exception:
-        if os.path.exists(partial):
+        if os.path.lexists(dest):
+            raise FileExistsError(dest)
+        _publish_exclusive(staging, dest)
+        published = not os.path.lexists(staging) or os.path.samefile(staging, dest) or os.path.lexists(dest)
+    finally:
+        if os.path.lexists(staging) and not _same_path(staging, dest):
             try:
-                os.remove(partial)
+                os.remove(staging)
             except OSError:
                 pass
-        raise
-    if os.path.exists(partial):
-        try:
-            os.remove(partial)
-        except OSError:
-            pass
+    if not published or not os.path.lexists(dest):
+        raise OSError("没有把文件交到目标路径")
     os.remove(src)
+
+
+def _same_path(left: str, right: str) -> bool:
+    if not os.path.lexists(left) or not os.path.lexists(right):
+        return False
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return os.path.abspath(left) == os.path.abspath(right)
+
+
+def _exclusive_staging(directory: str) -> tuple[int, str]:
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    for _ in range(8):
+        path = os.path.join(directory, f".archivebox-{uuid.uuid4().hex}.partial")
+        try:
+            return os.open(path, flags, 0o600), path
+        except FileExistsError:
+            continue
+    raise OSError("不能在目标文件夹建立独占的临时文件")
+
+
+def _publish_exclusive(staging: str, dest: str) -> None:
+    """禁止覆盖。POSIX 用硬链接，失败时不改名盖掉目标。Windows 的 rename 本身不覆盖。"""
+    if os.path.lexists(dest):
+        raise FileExistsError(dest)
+    if os.name == "nt":
+        os.rename(staging, dest)
+        return
+    try:
+        os.link(staging, dest)
+    except OSError as exc:
+        if getattr(exc, "errno", None) == errno.EEXIST:
+            raise FileExistsError(dest) from exc
+        if getattr(exc, "errno", None) in {
+            errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", 45),
+        }:
+            raise DestinationRefused(
+                "这个卷不能在不覆盖的前提下提交文件，请另选目的地") from exc
+        raise
+    try:
+        os.remove(staging)
+    except OSError:
+        pass
 
 
 def _different_device(exc: OSError) -> bool:
@@ -132,47 +185,200 @@ def open_cold(
     store,
     client,
     opened_at: str,
+    content_id: str | None = None,
+    dataset_id: str | None = None,
 ) -> bool:
+    return retrieve_into(
+        path, root=root, space_id=space_id, store=store, client=client,
+        opened_at=opened_at, content_id=content_id, dataset_id=dataset_id,
+    ) in {"saved", "pending"}
+
+
+def retrieve_into(
+    path: str,
+    *,
+    root: str,
+    space_id: str,
+    store,
+    client,
+    opened_at: str,
+    content_id: str | None = None,
+    dataset_id: str | None = None,
+    cancel: list | None = None,
+) -> str:
+    """把确认过的版本写到目标路径。返回 saved、pending、kept、refused、offline、failed。"""
+    if not _destination_inside(root, path):
+        return "refused"
     posix = _posix_rel(root, path)
     spec = store.get_space(space_id)
     if posix is None or spec is None or os.path.realpath(spec.root) != os.path.realpath(root):
-        return False
-    node_id = directory_node_id(posix)
-    key = _path_key(posix)
-    temp_dir = os.path.dirname(opens_db_path())
-    os.makedirs(temp_dir, exist_ok=True)
-    temp = os.path.join(temp_dir, node_id + ".download")
+        return "failed"
     try:
-        node = client._json("GET", "/nodes/" + urllib.parse.quote(node_id, safe=""))
-        content_id = node.get("content_id")
-        if not isinstance(content_id, str) or content_id == "":
-            return False
-        client.download_content(content_id, temp)
-        if os.path.lexists(path):
-            if os.path.islink(path) or not os.path.isfile(path) or sha256_file(path) != content_id:
-                return False
-        else:
-            parent = os.path.dirname(path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            place_file(temp, path)
+        online = bool(client.probe())
+    except (LibraryError, OSError):
+        online = False
+    if not online:
+        return "offline"
+    key = _path_key(posix)
+    node_id = directory_node_id(posix, dataset_id)
+    chosen = content_id
+    if not chosen:
+        try:
+            node_id, chosen = _lookup_retrieval_target(
+                client, store, space_id, key, posix, dataset_id)
+        except (LibraryError, OSError):
+            return "failed"
+    if not isinstance(chosen, str) or chosen == "":
+        return "failed"
+    if os.path.lexists(path):
+        if os.path.islink(path) or _is_junction(path) or not os.path.isfile(path):
+            return "kept"
+        try:
+            same = sha256_file(path) == chosen
+        except OSError:
+            return "failed"
+        if not same:
+            return "kept"
+        return _finish_receipt(
+            path, node_id=node_id, content_id=chosen, key=key,
+            space_id=space_id, store=store, client=client, opened_at=opened_at)
+    if pending_receipt(path, chosen) and os.path.isfile(path):
+        return _finish_receipt(
+            path, node_id=node_id, content_id=chosen, key=key,
+            space_id=space_id, store=store, client=client, opened_at=opened_at)
+    if cancel and cancel[0]:
+        return "cancelled"
+    if not _destination_inside(root, path):
+        return "refused"
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    if not _destination_inside(root, path):
+        return "refused"
+    staging = os.path.join(parent, f".archivebox-{uuid.uuid4().hex}.download")
+    published = False
+    try:
+        client.download_content(chosen, staging)
+        if sha256_file(staging) != chosen:
+            return "failed"
+        if os.path.lexists(path) or not _destination_inside(root, path):
+            return "kept" if os.path.lexists(path) else "refused"
+        _publish_exclusive(staging, path)
+        published = True
+    except FileExistsError:
+        return "kept"
+    except DestinationRefused:
+        return "refused"
+    except (LibraryError, OSError):
+        return "failed"
+    finally:
+        if os.path.lexists(staging) and not _same_path(staging, path):
+            try:
+                os.remove(staging)
+            except OSError:
+                pass
+    if not published:
+        return "failed"
+    return _finish_receipt(
+        path, node_id=node_id, content_id=chosen, key=key,
+        space_id=space_id, store=store, client=client, opened_at=opened_at)
+
+
+def _lookup_retrieval_target(client, store, space_id: str, key: str, posix: str,
+                              dataset_id: str | None) -> tuple[str, str]:
+    """先找本数据集的版本。只有本空间索引里的旧摘要对得上时，才回退到旧标识。"""
+    primary = directory_node_id(posix, dataset_id)
+
+    def _read(node_id: str) -> dict | None:
+        try:
+            return client._json("GET", "/nodes/" + urllib.parse.quote(node_id, safe=""))
+        except LibraryError as exc:
+            if _node_is_gone(exc):
+                return None
+            raise
+
+    node = _read(primary)
+    content = str((node or {}).get("content_id") or "")
+    if content:
+        return primary, content
+    if not dataset_id:
+        return primary, ""
+    row = store.get_file(space_id, key)
+    expected = str(row["content_sha256"] or "") if row is not None else ""
+    if not expected:
+        return primary, ""
+    legacy_id = directory_node_id(posix)
+    legacy = _read(legacy_id)
+    if str((legacy or {}).get("content_id") or "") == expected:
+        return legacy_id, expected
+    return primary, ""
+
+
+def _finish_receipt(
+    path: str,
+    *,
+    node_id: str,
+    content_id: str,
+    key: str,
+    space_id: str,
+    store,
+    client,
+    opened_at: str,
+) -> str:
+    try:
+        if sha256_file(path) != content_id:
+            return "failed"
+    except OSError:
+        return "failed"
+    try:
         client._json(
             "POST",
             "/placements",
             {"device_id": client.device_id, "node_id": node_id, "state": "hot"},
         )
+    except (LibraryError, OSError):
+        try:
+            remember_receipt(path, content_id, node_id)
+        except OSError:
+            pass
+        return "pending"
+    try:
         store.set_availability(
             space_id, key, "online", datetime.now().isoformat(timespec="seconds"))
         record_open(node_id, opened_at)
-        return True
-    except (LibraryError, OSError):
+        drop_receipt(path, content_id)
+    except OSError:
+        try:
+            remember_receipt(path, content_id, node_id)
+        except OSError:
+            pass
+        return "pending"
+    return "saved"
+
+
+def _destination_inside(root: str, path: str) -> bool:
+    """写之前再看真实目录。中间某级被换成空间外的链接时拒绝。"""
+    try:
+        if os.path.islink(root) or _is_junction(root) or not os.path.isdir(root):
+            return False
+        real_root = os.path.realpath(root)
+        if os.path.islink(path) or _is_junction(path):
+            return False
+        cursor = os.path.dirname(os.path.abspath(path)) or real_root
+        while cursor and not os.path.exists(cursor):
+            parent = os.path.dirname(cursor)
+            if parent == cursor:
+                return False
+            cursor = parent
+        if os.path.islink(cursor) or _is_junction(cursor):
+            return False
+        real_cursor = os.path.realpath(cursor)
+        if os.path.commonpath([real_root, real_cursor]) != real_root:
+            return False
+        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    except (OSError, ValueError):
         return False
-    finally:
-        if os.path.exists(temp):
-            try:
-                os.remove(temp)
-            except OSError:
-                pass
+    return rel not in {".", ".."} and not rel.startswith(".." + os.sep)
 
 
 @dataclass
@@ -193,9 +399,10 @@ def _merge_conflicts(saved: list[dict], fresh: list[dict]) -> list[dict]:
     return list(by_node.values())
 
 
-def sync_remote(client, store, space_id: str) -> RemoteSync:
-    """记下新增路径，并带回尚未选择的内容冲突。连不上时不改游标。"""
-    since = load_cursor()
+def sync_remote(client, store, space_id: str, *, dataset_id: str | None = None,
+                cancel: list | None = None) -> RemoteSync:
+    """记下新增路径，并带回尚未选择的内容冲突。连不上或没应用完时不推进游标。"""
+    since = cursor_for_dataset(dataset_id) if dataset_id else load_cursor()
     pending = load_pending_conflicts()
     try:
         changes = client.pull(since)
@@ -207,36 +414,157 @@ def sync_remote(client, store, space_id: str) -> RemoteSync:
     generation = store.generation(space_id)
     added: list[str] = []
     conflicts: list[dict] = []
-    last = since
-    for change in changes:
-        last = max(last, int(change.rev))
-        if change.op == "conflict":
-            item = _conflict_item(change)
-            if item is not None:
-                conflicts.append(item)
-            continue
-        if change.op == "excerpt":
-            try:
-                _apply_excerpt_revision(client, store, space_id, generation, change)
-            except (LibraryError, OSError):
-                return RemoteSync(added, _merge_conflicts(pending, conflicts))
-            continue
+    applied = since
+
+    def _finish(stop: bool) -> RemoteSync:
+        merged = _merge_conflicts(pending, conflicts)
         try:
+            save_pending_conflicts(merged)
+        except OSError:
+            return RemoteSync(added, merged)
+        if not stop and applied != since:
+            if dataset_id:
+                save_dataset_cursor(
+                    dataset_id, applied, space_id=space_id, root=spec.root)
+            else:
+                save_cursor(applied)
+        elif stop and applied != since:
+            if dataset_id:
+                save_dataset_cursor(
+                    dataset_id, applied, space_id=space_id, root=spec.root)
+            else:
+                save_cursor(applied)
+        return RemoteSync(added, merged)
+
+    for change in changes:
+        if cancel and cancel[0]:
+            return _finish(True)
+        try:
+            if dataset_id and not _node_owned(client, change.node_id, dataset_id):
+                applied = max(applied, int(change.rev))
+                continue
+            if change.op == "conflict":
+                item = _conflict_item(change)
+                if item is not None:
+                    conflicts.append(item)
+                applied = max(applied, int(change.rev))
+                continue
+            if change.op == "choose":
+                _apply_chosen_version(client, store, space_id, generation, change)
+                applied = max(applied, int(change.rev))
+                continue
+            if change.op == "excerpt":
+                _apply_excerpt_revision(client, store, space_id, generation, change)
+                applied = max(applied, int(change.rev))
+                continue
             name = _remote_rel_path(client, change)
+            if name is None:
+                applied = max(applied, int(change.rev))
+                continue
+            if dataset_id and directory_node_id(name, dataset_id) != change.node_id:
+                applied = max(applied, int(change.rev))
+                continue
+            _remember_remote_file(client, store, space_id, generation, name, change, added)
+            applied = max(applied, int(change.rev))
         except (LibraryError, OSError):
-            return RemoteSync(added, _merge_conflicts(pending, conflicts))
-        if name is None:
-            continue
-        key = _path_key(name)
-        if store.get_file(space_id, key) is not None:
-            try:
-                _remember_excerpt(
-                    client, store, space_id, generation, name,
-                    str((change.payload or {}).get("content_id") or ""))
-            except (LibraryError, OSError):
-                return RemoteSync(added, _merge_conflicts(pending, conflicts))
-            continue
-        written = store.write_file(
+            return _finish(True)
+    return _finish(False)
+
+
+def _node_owned(client, node_id: str, dataset_id: str) -> bool:
+    name = _rel_from_node(client, node_id)
+    if name is None:
+        return False
+    return directory_node_id(name, dataset_id) == node_id
+
+
+def _rel_from_node(client, node_id: str) -> str | None:
+    current = node_id
+    parts: list[str] = []
+    seen: set[str] = set()
+    first = True
+    while current:
+        if current in seen or len(parts) > 16:
+            return None
+        seen.add(current)
+        try:
+            node = client._json(
+                "GET", "/nodes/" + urllib.parse.quote(current, safe=""))
+        except LibraryError as exc:
+            if _node_is_gone(exc):
+                return None
+            raise
+        parent = str(node.get("parent_id") or "")
+        if first and not parent:
+            return _safe_rel_name(node.get("name"))
+        first = False
+        segment = _one_segment(node.get("name"))
+        if segment is None:
+            return None
+        parts.append(segment)
+        current = parent
+    parts.reverse()
+    return "/".join(parts) if parts else None
+
+
+def _apply_chosen_version(client, store, space_id: str, generation: int, change) -> None:
+    content_id = str((change.payload or {}).get("content_id") or "")
+    if not content_id:
+        return
+    name = _rel_from_node(client, change.node_id)
+    if name is None:
+        return
+    _point_index_at_version(client, store, space_id, generation, name, content_id, change)
+
+
+def _remember_remote_file(client, store, space_id, generation, name, change, added) -> None:
+    key = _path_key(name)
+    content_id = str((change.payload or {}).get("content_id") or "")
+    row = store.get_file(space_id, key)
+    if row is not None:
+        if content_id and row["content_sha256"] != content_id:
+            _point_index_at_version(
+                client, store, space_id, generation, name, content_id, change)
+        elif content_id:
+            _remember_excerpt(client, store, space_id, generation, name, content_id)
+        return
+    now = datetime.now().isoformat(timespec="seconds")
+    written = store.write_file(
+        generation,
+        {
+            "file_id": _file_id(space_id, key),
+            "space_id": space_id,
+            "rel_path": name.replace("/", os.sep),
+            "path_key": key,
+            "name": name,
+            "file_type": classify_type(name),
+            "size": int((change.payload or {}).get("size") or 0),
+            "mtime_ns": int((change.payload or {}).get("mtime_ns") or 0),
+            "ctime_ns": 0,
+            "dev": 0,
+            "ino": 0,
+            "content_sha256": content_id,
+            "availability": "cold",
+            "index_state": "metadata",
+            "parser_version": 0,
+            "indexed_at": now,
+            "exclude_reason": "",
+            "present": 1,
+        },
+    )
+    if written == "written":
+        added.append(name)
+        if content_id:
+            _install_excerpt(client, store, space_id, generation, name, content_id)
+
+
+def _point_index_at_version(client, store, space_id, generation, name, content_id, change) -> None:
+    """搜索和取回改挂到同一内容标识。不下载、不覆盖本机已有正文。"""
+    key = _path_key(name)
+    row = store.get_file(space_id, key)
+    now = datetime.now().isoformat(timespec="seconds")
+    if row is None:
+        store.write_file(
             generation,
             {
                 "file_id": _file_id(space_id, key),
@@ -245,36 +573,45 @@ def sync_remote(client, store, space_id: str) -> RemoteSync:
                 "path_key": key,
                 "name": name,
                 "file_type": classify_type(name),
-                "size": int(change.payload.get("size") or 0),
-                "mtime_ns": int(change.payload.get("mtime_ns") or 0),
+                "size": int((getattr(change, "payload", {}) or {}).get("size") or 0),
+                "mtime_ns": int((getattr(change, "payload", {}) or {}).get("mtime_ns") or 0),
                 "ctime_ns": 0,
                 "dev": 0,
                 "ino": 0,
-                "content_sha256": str(change.payload.get("content_id") or ""),
+                "content_sha256": content_id,
                 "availability": "cold",
                 "index_state": "metadata",
                 "parser_version": 0,
-                "indexed_at": datetime.now().isoformat(timespec="seconds"),
+                "indexed_at": now,
                 "exclude_reason": "",
                 "present": 1,
             },
         )
-        if written == "written":
-            added.append(name)
-            try:
-                _remember_excerpt(
-                    client, store, space_id, generation, name,
-                    str(change.payload.get("content_id") or ""))
-            except (LibraryError, OSError):
-                return RemoteSync(added, _merge_conflicts(pending, conflicts))
-    merged = _merge_conflicts(pending, conflicts)
-    try:
-        save_pending_conflicts(merged)
-    except OSError:
-        return RemoteSync(added, merged)
-    if last != since:
-        save_cursor(last)
-    return RemoteSync(added, merged)
+    else:
+        store.set_content_sha(space_id, key, content_id, now)
+    _install_excerpt(client, store, space_id, generation, name, content_id)
+
+
+def _install_excerpt(client, store, space_id, generation, name, content_id) -> None:
+    row = store.get_file(space_id, _path_key(name))
+    if row is None:
+        return
+    chunks = client.fetch_excerpt(content_id)
+    text_chunks = _text_chunks(chunks)
+    from index_content import CONTENT_PARSER_VERSION
+
+    now = datetime.now().isoformat(timespec="seconds")
+    if not text_chunks:
+        store.replace_text(
+            generation, space_id, row["file_id"], content_id,
+            CONTENT_PARSER_VERSION, "missing", "无摘录", [])
+        store.set_index_state(space_id, _path_key(name), "pending", now)
+        return
+    written = store.replace_text(
+        generation, space_id, row["file_id"], content_id,
+        CONTENT_PARSER_VERSION, "complete", "", text_chunks)
+    if written == "written":
+        store.set_index_state(space_id, _path_key(name), "content", now)
 
 
 def _apply_excerpt_revision(client, store, space_id: str, generation: int, change) -> None:
@@ -381,18 +718,21 @@ def upload_local(
     client,
     protected: bool = False,
     organize_busy: bool = False,
+    dataset_id: str | None = None,
 ) -> bool:
     """把正文和摘录交给资料库。本地文件留在原地。"""
     if not archive_allowed(path, root, protected=protected, organize_busy=organize_busy):
         return False
+    if os.path.islink(path) or _is_junction(path):
+        return False
     posix = _posix_rel(root, path)
-    if posix is None or not os.path.isfile(path) or os.path.islink(path):
+    if posix is None or not os.path.isfile(path):
         return False
     extracted = extract_document(path, root)
     try:
         client.upload_file(
             path,
-            node_id=directory_node_id(posix),
+            node_id=directory_node_id(posix, dataset_id),
             name=posix,
             excerpt=_excerpt_chunks(extracted),
         )
@@ -448,31 +788,12 @@ def consume_watch(
     now: float | None = None,
     organize_busy: bool = False,
 ) -> list[str]:
-    """变化满 10 秒后上传。删除不撤掉资料库里的正文。"""
-    events, reconcile = watch.due(now)
-    done: list[str] = []
-    seen: set[str] = set()
-    for path, kind in events:
-        if kind != "changed" or path in seen:
-            continue
-        if upload_local(
-            path, root=root, space_id=space_id, store=store, client=client,
-            organize_busy=organize_busy,
-        ):
-            done.append(path)
-            seen.add(path)
-    if not reconcile:
-        return done
-    uploaded = upload_space(
-        root, space_id, store, client, organize_busy=organize_busy)
-    if uploaded is None:
-        return done
-    watch.mark_reconciled(now)
-    for path in uploaded:
-        if path not in seen:
-            done.append(path)
-            seen.add(path)
-    return done
+    """监视只清掉本地队列。打开、变化和重连都不会上传正文、摘录或文件清单。"""
+    del root, space_id, store, client, organize_busy
+    _events, reconcile = watch.due(now)
+    if reconcile:
+        watch.mark_reconciled(now)
+    return []
 
 
 def _conflict_item(change) -> dict | None:

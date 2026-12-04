@@ -683,7 +683,7 @@ class LibraryAgentTests(unittest.TestCase):
         hits = search_files(other, SearchQuery(text="跨设备正文标记", scope="body")).hits
         self.assertEqual([hit.rel_path for hit in hits], ["笔记.txt"])
 
-    def test_watch_uploads_after_10_seconds_and_a_delete_leaves_the_library(self) -> None:
+    def test_watch_does_not_upload_after_a_change_or_delete(self) -> None:
         import urllib.parse
 
         from library_agent import consume_watch
@@ -702,19 +702,17 @@ class LibraryAgentTests(unittest.TestCase):
         self.assertTrue(os.path.exists(path))
         done = consume_watch(
             watch, root=root, space_id=spec.space_id, store=store, client=client, now=15.0)
-        self.assertEqual(done, [path])
+        self.assertEqual(done, [])
         self.assertEqual(open(path, encoding="utf-8").read(), "监视上传摘录\n")
         node_id = directory_node_id("笔记.txt")
-        node = client._json("GET", "/nodes/" + urllib.parse.quote(node_id, safe=""))
-        chunks = client.fetch_excerpt(node["content_id"])
-        self.assertTrue(any("监视上传摘录" in item["text"] for item in chunks))
+        from 资料库.blocks import LibraryError
+        with self.assertRaises(LibraryError):
+            client._json("GET", "/nodes/" + urllib.parse.quote(node_id, safe=""))
         os.remove(path)
         watch.note(path, "deleted")
         self.assertEqual(consume_watch(
             watch, root=root, space_id=spec.space_id, store=store, client=client, now=80.0), [])
         self.assertFalse(os.path.exists(path))
-        again = client._json("GET", "/nodes/" + urllib.parse.quote(node_id, safe=""))
-        self.assertEqual(again["content_id"], node["content_id"])
 
     def test_place_file_copies_onto_another_drive(self) -> None:
         import errno

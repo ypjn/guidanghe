@@ -5944,6 +5944,7 @@ class MainWindow(QMainWindow):
             except OSError:
                 same = False
             if same:
+                existing._protected = list(self.manual_protect)
                 existing._refresh_status()
                 existing.raise_()
                 existing.activateWindow()
@@ -5951,7 +5952,8 @@ class MainWindow(QMainWindow):
             existing.close()
             self._library_dialog = None
         dlg = LibraryDialog(
-            root, spec.space_id, self, organize_busy=self.task.busy)
+            root, spec.space_id, self, organize_busy=self.task.busy,
+            protected=list(self.manual_protect))
         dlg.finished.connect(lambda _=0: setattr(self, "_library_dialog", None))
         self._library_dialog = dlg
         dlg.show()
@@ -9256,6 +9258,13 @@ class MainWindow(QMainWindow):
             getter = getattr(consult_dialog, "running_workers", None)
             if callable(getter):
                 candidates.extend(getter())
+        library_dialog = getattr(self, "_library_dialog", None)
+        if library_dialog is not None:
+            getter = getattr(library_dialog, "running_workers", None)
+            if callable(getter):
+                candidates.extend(getter())
+            else:
+                candidates.append(getattr(library_dialog, "_worker", None))
         backup_dialog = getattr(self, "_backup_dialog", None)
         if backup_dialog is not None:
             getter = getattr(backup_dialog, "running_workers", None)
