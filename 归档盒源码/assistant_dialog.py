@@ -105,6 +105,15 @@ class AssistantDialog(QDialog):
         lay.addWidget(self.status)
         self.refresh_status()
 
+    def closeEvent(self, event):
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            worker.cancel_event.set()
+            worker.setParent(None)
+            worker.finished.connect(worker.deleteLater)
+            self._worker = None
+        super().closeEvent(event)
+
     def refresh_status(self) -> None:
         import time
         from task_status import render_status
