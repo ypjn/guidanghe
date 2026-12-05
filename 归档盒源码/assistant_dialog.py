@@ -11,10 +11,11 @@ from PySide6.QtWidgets import (
     QTextBrowser, QVBoxLayout,
 )
 
-from ai_fallback import AiStop, chat_completion
+from ai_fallback import AiStop, chat_completion, is_local_ollama
 from assistant_core import (
     AssistantReply, TurnGate, classify_intent, handle_turn, parse_suggestions,
 )
+from local_model import JOB_HTTP_TIMEOUT_S
 
 
 class _CloudWorker(QThread):
@@ -33,11 +34,13 @@ class _CloudWorker(QThread):
             self.failed.emit(self.token, "已取消这次提问")
             return
         try:
+            # 本机模型第一次载入显卡时，整段生成结束前可能几十秒没有字节。
+            wait = JOB_HTTP_TIMEOUT_S if is_local_ollama(self.settings) else 20
             text = chat_completion(
                 self.settings,
                 [{"role": "user", "content": json.dumps(self.payload, ensure_ascii=False)}],
                 temperature=0,
-                timeout=20,
+                timeout=wait,
             )
         except AiStop as exc:
             self.failed.emit(self.token, str(exc))

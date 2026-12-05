@@ -32,9 +32,12 @@ from ai_fallback import AiSettings  # noqa: E402
 from assistant_core import (  # noqa: E402
     find_in_space, handle_turn, parse_suggestions,
 )
+import local_model  # noqa: E402
 from local_model import (  # noqa: E402
-    MachineProbe, OllamaState, next_action, pull_model, recommend, trial_model,
+    JOB_HTTP_TIMEOUT_S, MachineProbe, OllamaState, PROBE_HTTP_TIMEOUT_S,
+    next_action, pull_model, recommend, trial_model,
 )
+from local_model_dialog import LocalModelDialog  # noqa: E402
 from main import MainWindow, TaskContext, _FnWorker  # noqa: E402
 from task_status import TaskLedger, diagnostic_summary, render_status  # noqa: E402
 from utils import sha256_file  # noqa: E402
@@ -212,6 +215,7 @@ def test_local_model():
     offline = OllamaState(False, error="连不上")
     rec = recommend(_probe(), offline)
     check("no runtime", next_action(offline, rec) == "install" and rec.candidate.tag == "qwen3:1.7b")
+    check("reason punctuation", "。。" not in rec.reason, rec.reason)
     present = OllamaState(True, version="test", models=["qwen3:4b"])
     reused = recommend(_probe(), present)
     check("reuse", reused.reuse and reused.candidate.tag == "qwen3:4b" and next_action(present, reused) == "trial")
@@ -236,6 +240,89 @@ def test_local_model():
     dropped = _Transport(drop=True)
     state = pull_model("qwen3:1.7b", dropped, confirmed=True)
     check("process exit", state.success is False and "中断" in state.error, state.error)
+    seen = []
+
+    class _Body:
+        def read(self):
+            return b'{"version":"1"}'
+
+        def __iter__(self):
+            yield b'{"response":"ok"}\n'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout=None):
+        seen.append((request.full_url, timeout))
+        if request.full_url.endswith("/api/tags"):
+            class _Tags(_Body):
+                def read(self):
+                    return b'{"models":[]}'
+            return _Tags()
+        return _Body()
+
+    original = local_model.urllib.request.urlopen
+    local_model.urllib.request.urlopen = fake_urlopen
+    try:
+        transport = local_model.HttpTransport(
+            timeout=PROBE_HTTP_TIMEOUT_S, long_timeout=JOB_HTTP_TIMEOUT_S)
+        local_model.probe_ollama(transport)
+        list(transport.post_lines(local_model.OLLAMA_GENERATE, {"model": "qwen3:1.7b"}))
+    finally:
+        local_model.urllib.request.urlopen = original
+    probe_waits = [item[1] for item in seen if "/api/generate" not in item[0]]
+    job_waits = [item[1] for item in seen if item[0].endswith("/api/generate")]
+    check("probe stays short", probe_waits == [PROBE_HTTP_TIMEOUT_S, PROBE_HTTP_TIMEOUT_S], str(seen))
+    check("generate waits for cold start", job_waits == [JOB_HTTP_TIMEOUT_S], str(seen))
+
+
+def test_trial_status_survives_refresh():
+    dialog = LocalModelDialog(
+        AiSettings(),
+        transport=_Transport(),
+        probe=(_probe(), OllamaState(True, version="test", models=["qwen3:1.7b"])),
+    )
+    dialog.detect()
+    dialog._on_job({"kind": "trial", "ok": True, "text": "本地试跑成功", "tag": "qwen3:1.7b"})
+    check("ready stays", dialog.status.text() == "本地 AI 已就绪。", dialog.status.text())
+    check("use after ready", dialog.btn_use.isEnabled())
+    dialog.btn_use.setEnabled(False)
+    dialog._on_job({"kind": "trial", "ok": False, "text": "已下载，试跑失败", "tag": "qwen3:1.7b"})
+    check("trial fail stays", dialog.status.text() == "已下载，试跑失败", dialog.status.text())
+    dialog._on_job_failed("试跑没有连上本机服务：timed out")
+    check("disconnect stays", dialog.status.text() == "试跑没有连上本机服务：timed out", dialog.status.text())
+    bare = LocalModelDialog(AiSettings())
+    check(
+        "dialog splits timeouts",
+        bare._transport.timeout == PROBE_HTTP_TIMEOUT_S
+        and bare._transport.long_timeout == JOB_HTTP_TIMEOUT_S,
+    )
+    seen_timeout = []
+
+    def capture(settings, messages, temperature=0, timeout=20):
+        seen_timeout.append(timeout)
+        return "ok"
+
+    original_chat = assistant_dialog.chat_completion
+    assistant_dialog.chat_completion = capture
+    try:
+        local = AiSettings(
+            provider_id="ollama", base_url="http://127.0.0.1:11434/v1",
+            model="qwen3:1.7b", enabled=True)
+        cloud = AiSettings(
+            base_url="https://api.deepseek.com/v1", model="deepseek-chat",
+            api_key="sk-test", enabled=True)
+        assistant_dialog._CloudWorker(local, {"q": "试跑"}, 1).run()
+        assistant_dialog._CloudWorker(cloud, {"q": "进度"}, 2).run()
+    finally:
+        assistant_dialog.chat_completion = original_chat
+    check("local chat waits", seen_timeout[:1] == [JOB_HTTP_TIMEOUT_S], str(seen_timeout))
+    check("cloud chat stays short", seen_timeout[1:] == [20], str(seen_timeout))
+    dialog.deleteLater()
+    bare.deleteLater()
 
 
 def test_consult_does_not_auto_scan():
@@ -310,6 +397,7 @@ def main():
     test_hash_cancel_and_progress()
     test_assistant_core()
     test_local_model()
+    test_trial_status_survives_refresh()
     test_consult_does_not_auto_scan()
     test_window_status_while_blocked()
     test_settings_loopback_without_key()

@@ -37,6 +37,11 @@ INSTALL_ENTRY = {
 
 TRIAL_PROMPT = "请用一句话回答：本地试跑成功。"
 PROBE_TTL_S = 30.0
+# 版本和模型列表应很快返回。Ollama 没开时不要让「检测这台电脑」空等。
+PROBE_HTTP_TIMEOUT_S = 8.0
+# 下载流和试跑生成。第一次把模型载入显卡时，整段生成结束前可能几十秒没有字节；
+# 2026-12-05 在拯救者上大约 48 秒才返回。短超时会在出字前断开。
+JOB_HTTP_TIMEOUT_S = 120.0
 
 
 @dataclass(frozen=True)
@@ -185,10 +190,14 @@ def probe_machine(disk_path: str = "") -> MachineProbe:
 
 
 class HttpTransport:
-    """测试可替换。默认只访问调用方给出的 URL。"""
+    """测试可替换。默认只访问调用方给出的 URL。
 
-    def __init__(self, timeout: float = 5.0):
+    timeout 用于探测。long_timeout 只用于下载和试跑；不传时与 timeout 相同。
+    """
+
+    def __init__(self, timeout: float = 5.0, long_timeout: float | None = None):
         self.timeout = timeout
+        self.long_timeout = timeout if long_timeout is None else long_timeout
         self.calls: list[tuple[str, str]] = []
 
     def get_json(self, url: str) -> dict:
@@ -206,7 +215,7 @@ class HttpTransport:
         request = urllib.request.Request(url, data=body, method="POST")
         request.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=self.long_timeout) as response:
                 for line in response:
                     text = line.decode("utf-8").strip()
                     if text:
@@ -274,9 +283,10 @@ def recommend(probe: MachineProbe, ollama: OllamaState, *, prefer: str = "") -> 
         reasons.append("本机已经有这个模型，先复用，不重复下载")
     if blocked:
         reasons.append(blocked)
+    parts = [item.strip().rstrip("。") for item in reasons if item and item.strip()]
     return Recommendation(
         candidate=chosen,
-        reason="。".join(reasons),
+        reason="。".join(parts),
         reuse=reuse,
         blocked=blocked,
         disk_free_bytes=probe.disk_free_bytes,

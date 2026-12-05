@@ -13,8 +13,9 @@ from PySide6.QtWidgets import (
 
 from ai_fallback import AiSettings, apply_provider_defaults, save_settings
 from local_model import (
-    LOOPBACK_CHAT, ProbeCache, HttpTransport, install_url, next_action,
-    probe_machine, probe_ollama, pull_model, recommend, trial_model,
+    JOB_HTTP_TIMEOUT_S, LOOPBACK_CHAT, PROBE_HTTP_TIMEOUT_S, ProbeCache,
+    HttpTransport, install_url, next_action, probe_machine, probe_ollama,
+    pull_model, recommend, trial_model,
 )
 
 
@@ -41,7 +42,10 @@ class LocalModelDialog(QDialog):
         self.setModal(False)
         self.resize(520, 460)
         self._settings = settings
-        self._transport = transport or HttpTransport(timeout=8)
+        self._transport = transport or HttpTransport(
+            timeout=PROBE_HTTP_TIMEOUT_S,
+            long_timeout=JOB_HTTP_TIMEOUT_S,
+        )
         self._probe_override = probe
         self._cache = ProbeCache()
         self._rec = None
@@ -192,23 +196,22 @@ class LocalModelDialog(QDialog):
         self.status.setText("正在进行。退出这个窗口只结束本次等待，共享下载由 Ollama 自己负责。")
 
     def _on_job(self, result: dict) -> None:
+        # 刷新会按当前步骤重写状态行，所以最终结果必须写在刷新之后。
+        self._render()
         text = result.get("text") or ""
         if result.get("ok"):
             self._downloaded = True
             self.btn_use.setEnabled(True)
             self.status.setText("本地 AI 已就绪。" if result.get("kind") == "trial" else text)
-            if result.get("kind") == "trial" and result.get("ok"):
-                self.status.setText("本地 AI 已就绪。")
         else:
             self.status.setText(text or "已下载，试跑失败")
             if result.get("kind") == "pull" and result.get("state") is not None and result["state"].success:
                 self._downloaded = True
                 self.status.setText("已下载，试跑失败")
-        self._render()
 
     def _on_job_failed(self, message: str) -> None:
-        self.status.setText(message)
         self._render()
+        self.status.setText(message)
 
     def _host_busy(self) -> bool:
         host = self.parent()
