@@ -41,7 +41,8 @@ class LocalModelDialog(QDialog):
         self.setModal(False)
         self.resize(520, 460)
         self._settings = settings
-        self._transport = transport or HttpTransport(timeout=8)
+        # 本机显卡进程冷启动可能超过数秒。8 秒会在第一句生成返回前断开。
+        self._transport = transport or HttpTransport(timeout=120)
         self._probe_override = probe
         self._cache = ProbeCache()
         self._rec = None
@@ -192,23 +193,28 @@ class LocalModelDialog(QDialog):
         self.status.setText("正在进行。退出这个窗口只结束本次等待，共享下载由 Ollama 自己负责。")
 
     def _on_job(self, result: dict) -> None:
+        self._render()
         text = result.get("text") or ""
         if result.get("ok"):
             self._downloaded = True
             self.btn_use.setEnabled(True)
-            self.status.setText("本地 AI 已就绪。" if result.get("kind") == "trial" else text)
-            if result.get("kind") == "trial" and result.get("ok"):
+            if result.get("kind") == "trial":
                 self.status.setText("本地 AI 已就绪。")
+            else:
+                self.status.setText(text)
+        elif (
+            result.get("kind") == "pull"
+            and result.get("state") is not None
+            and result["state"].success
+        ):
+            self._downloaded = True
+            self.status.setText("已下载，试跑失败")
         else:
             self.status.setText(text or "已下载，试跑失败")
-            if result.get("kind") == "pull" and result.get("state") is not None and result["state"].success:
-                self._downloaded = True
-                self.status.setText("已下载，试跑失败")
-        self._render()
 
     def _on_job_failed(self, message: str) -> None:
-        self.status.setText(message)
         self._render()
+        self.status.setText(message)
 
     def _host_busy(self) -> bool:
         host = self.parent()
