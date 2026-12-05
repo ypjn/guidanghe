@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QVBoxLayout,
+    QWidget,
 )
 
 from operation_feedback import install
@@ -107,7 +108,15 @@ class AiSettingsDialog(QDialog):
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText("你自己的 API Key")
-        form.addRow("API Key", self.key_edit)
+        key_row = QWidget()
+        key_lay = QHBoxLayout(key_row)
+        key_lay.setContentsMargins(0, 0, 0, 0)
+        key_lay.addWidget(self.key_edit, 1)
+        self.btn_key_help = QPushButton("填写帮助")
+        self.btn_key_help.setAutoDefault(False)
+        self.btn_key_help.clicked.connect(self._open_guide)
+        key_lay.addWidget(self.btn_key_help)
+        form.addRow("API Key", key_row)
 
         self.enabled_check = QCheckBox("启用「待定或识别失败时问 AI」")
         form.addRow("", self.enabled_check)
@@ -205,6 +214,10 @@ class AiSettingsDialog(QDialog):
                 f"设置没能保存到磁盘：\n{exc}")
             return
         self.accept()
+
+    def _open_guide(self) -> None:
+        from ai_guide import AiGuideDialog
+        AiGuideDialog(self).exec()
 
     def _open_local_model(self) -> None:
         from local_model_dialog import LocalModelDialog

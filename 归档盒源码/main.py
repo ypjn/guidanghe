@@ -2682,6 +2682,8 @@ class MainWindow(QMainWindow):
         self._current_scan_seq = 0
         self._ocr_supported = ocr_supported()
         self._ai_settings = load_settings()
+        from assistant_jobs import AssistantJobHost
+        self._assistant_jobs = AssistantJobHost(self)
         self.setAcceptDrops(True)
 
         # V1.2: 操作历史窗口（非模态；同一时间只保留当前根目录的实例）
@@ -2711,6 +2713,8 @@ class MainWindow(QMainWindow):
         settings_menu = self.menuBar().addMenu("设置")
         act_ai = settings_menu.addAction("配置 AI 接口…")
         act_ai.triggered.connect(self.on_ai_settings)
+        act_guide = settings_menu.addAction("API 配置引导…")
+        act_guide.triggered.connect(self.on_ai_guide)
         settings_menu.addSeparator()
         self._act_folder_watch = settings_menu.addAction("文件夹监视（默认关）")
         self._act_folder_watch.setCheckable(True)
@@ -2980,8 +2984,8 @@ class MainWindow(QMainWindow):
         self.btn_global_ai.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_global_ai.setAccessibleName("AI 助手")
         self.btn_global_ai.setToolTip(
-            "问进度、操作说明、当前空间里的文件，或对已选文件给出分类建议。"
-            "没有文件夹也可以问操作说明。")
+            "打开 AI 文件工作台。可以问进度、查找当前空间，或对引用的文件做草案。"
+            "打开时不请求模型。没有文件夹也可以看操作说明。")
         self.btn_global_ai.clicked.connect(self.on_global_assistant)
         title.addWidget(self.btn_global_ai)
         self.btn_ai_assist = QPushButton("根目录总管家")
@@ -3437,6 +3441,12 @@ class MainWindow(QMainWindow):
         self.pending_check.setToolTip("只看还没定分类的文件")
         self.pending_check.stateChanged.connect(self._apply_plan_filters)
         filters.addWidget(self.pending_check)
+        self.btn_ai_review_pending = QPushButton("让 AI 复核待定项")
+        self.btn_ai_review_pending.setToolTip(
+            "把当前待定文件放进 AI 工作台做草案。证据不足先留在原位，不会直接移动。")
+        self.btn_ai_review_pending.setAccessibleName("让 AI 复核待定项")
+        self.btn_ai_review_pending.clicked.connect(self.on_ai_review_pending)
+        filters.addWidget(self.btn_ai_review_pending)
         self.conflict_check = QCheckBox("将改名")
         self.conflict_check.setToolTip("只看因为重名而会改名的文件")
         self.conflict_check.stateChanged.connect(self._apply_plan_filters)
@@ -3517,7 +3527,12 @@ class MainWindow(QMainWindow):
             f"color:{PREVIEW_INK};font-weight:650;font-size:13px;")
         self.btn_task_cancel_inline = QPushButton("请求取消")
         self.btn_task_cancel_inline.clicked.connect(self.on_cancel_execute)
+        self.btn_task_ai = QPushButton("AI 工作台")
+        self.btn_task_ai.setToolTip("打开 AI 文件工作台，不请求模型。")
+        self.btn_task_ai.setAccessibleName("从任务状态打开 AI 工作台")
+        self.btn_task_ai.clicked.connect(self.on_global_assistant)
         task_head.addWidget(self.task_headline, 1)
+        task_head.addWidget(self.btn_task_ai)
         task_head.addWidget(self.btn_task_cancel_inline)
         self.task_detail = QLabel("")
         self.task_detail.setWordWrap(True)
@@ -6088,6 +6103,7 @@ class MainWindow(QMainWindow):
     def _bump_assistant_config(self):
         self._assistant_config_version = int(
             getattr(self, "_assistant_config_version", 0)) + 1
+        self._notify_assistant_stale("配置或空间已经变化，之前的确认不能继续用。")
 
     def _await_worker(self, fn, kind: str, phase: str, root: str):
         """把一次磁盘读写放到后台，并用局部事件循环保持窗口可刷新。"""
@@ -6625,6 +6641,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         self._ai_settings = dlg.result_settings()
+        self._bump_assistant_config()
         self._ai_consent_given = False
         self._refresh_ai_presence()
         self.on_plan_param_changed()
@@ -7507,6 +7524,7 @@ class MainWindow(QMainWindow):
         """改选/跳过后，之前的确认不再代表最终批次。"""
         self._plan_revision += 1
         self._confirmed_revision = None
+        self._notify_assistant_stale("预览已经更新，之前的发送确认和草案不能继续用。")
 
     def _after_plan_mutation(self, message: str):
         self._invalidate_confirmation()
@@ -8631,9 +8649,49 @@ class MainWindow(QMainWindow):
 
     def assistant_scan_names(self):
         result = getattr(self, "scan_result", None)
-        if result is None:
+        if result is not None:
+            return [entry.rel_path for entry in getattr(result, "files", []) or []]
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None:
             return []
-        return [entry.rel_path for entry in getattr(result, "files", []) or []]
+        return [item.file.rel_path for item in plan.items]
+
+    def assistant_binding(self) -> dict:
+        from assistant_core import connection_id
+        return {
+            "space_id": self.assistant_space_id(),
+            "plan_seq": int(self._current_plan_seq if self._plan_valid else 0),
+            "plan_revision": int(getattr(self, "_plan_revision", 0) or 0),
+            "config_version": self.assistant_config_version(),
+            "connection_id": connection_id(getattr(self, "_ai_settings", None)),
+        }
+
+    def assistant_space_label(self) -> str:
+        root = self.path_edit.text().strip() if hasattr(self, "path_edit") else ""
+        if not root:
+            return "未选择"
+        return os.path.basename(os.path.normpath(root)) or root
+
+    def assistant_connection_label(self) -> str:
+        from assistant_core import connection_label
+        return connection_label(getattr(self, "_ai_settings", None))
+
+    def _assistant_record(self, item) -> dict:
+        return {
+            "file_id": item.file.rel_path,
+            "rel_path": item.file.rel_path,
+            "name": item.file.filename,
+            "size": int(item.file.size or 0),
+            "mtime_ns": int(getattr(item.file, "mtime_ns", 0) or 0),
+            "target": item.target_rel_path,
+            "space_id": self.assistant_space_id(),
+            "direction": item.direction or "",
+            "semester": item.semester or "",
+            "category": item.category or "",
+            "inner_path": item.inner_path or "",
+            "rule": item.rule_applied or "",
+            "excerpt": (getattr(item, "content_text", "") or "")[:400],
+        }
 
     def assistant_files(self):
         plan = self.current_plan if getattr(self, "_plan_valid", False) else None
@@ -8645,15 +8703,154 @@ class MainWindow(QMainWindow):
         for row in rows:
             if row >= len(plan.items):
                 continue
-            item = plan.items[row]
-            files.append({
-                "file_id": item.file.rel_path,
-                "rel_path": item.file.rel_path,
-                "name": item.file.filename,
-                "size": item.file.size,
-                "target": item.target_rel_path,
-            })
+            files.append(self._assistant_record(plan.items[row]))
         return files
+
+    def assistant_candidate_files(self) -> list:
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None:
+            return []
+        return [self._assistant_record(item) for item in plan.items]
+
+    def assistant_pending_files(self) -> list:
+        pending = []
+        for item in self.assistant_candidate_files():
+            target = item.get("target") or ""
+            if item.get("direction") == "待定" or "待定" in target:
+                pending.append(item)
+        return pending
+
+    def assistant_catalog(self) -> list:
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None:
+            return []
+        names = []
+        for item in plan.items:
+            for value in (item.category, item.course):
+                text = (value or "").strip()
+                if text and text != "待定" and text not in names:
+                    names.append(text)
+        return names
+
+    def _assistant_inside(self, rel_path: str) -> str:
+        root = self.path_edit.text().strip() if hasattr(self, "path_edit") else ""
+        if not root or not rel_path or rel_path.startswith(("/", "\\")) or ".." in rel_path.replace("\\", "/").split("/"):
+            return ""
+        root_real = os.path.realpath(root)
+        path = os.path.realpath(os.path.join(root_real, rel_path))
+        try:
+            if os.path.commonpath([root_real, path]) != root_real:
+                return ""
+        except ValueError:
+            return ""
+        return path
+
+    def assistant_excerpts(self, files: list) -> list:
+        excerpts = []
+        for item in files or []:
+            rel = item.get("rel_path") or item.get("file_id") or ""
+            file_id = item.get("file_id") or rel
+            excerpt = (item.get("excerpt") or "")[:400]
+            status = "预览里有摘录" if excerpt else ""
+            note = ""
+            path = self._assistant_inside(rel) if rel else ""
+            if not path and rel:
+                note = "路径不在当前空间，没有读取。"
+                status = "拒绝读取"
+            elif path and not excerpt:
+                if not os.path.isfile(path):
+                    note = "当前空间里找不到这个文件。"
+                    status = "找不到文件"
+                else:
+                    ext = os.path.splitext(path)[1].lower()
+                    if ext not in {".txt", ".md", ".csv", ".log"}:
+                        note = "这个格式没有在本地抽出正文。不能把它当成已经读过。"
+                        status = "无法解析正文"
+                    else:
+                        try:
+                            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                                excerpt = handle.read(400)
+                            status = "本地摘录"
+                        except OSError:
+                            note = "文件无法读取。"
+                            status = "无法读取"
+            if not status:
+                status = "没有正文证据"
+                note = note or "索引里没有这段的位置。"
+            excerpts.append({
+                "file_id": file_id,
+                "excerpt": excerpt,
+                "location": "正文开头" if excerpt else "",
+                "status": status,
+                "note": note,
+            })
+        return excerpts
+
+    def assistant_preview_texts(self) -> list:
+        """当前预览里已经能读到的短正文。只服务本空间，不代替索引。"""
+        rows = []
+        for item in self.assistant_candidate_files():
+            excerpt = item.get("excerpt") or ""
+            rel = item.get("rel_path") or ""
+            if not excerpt:
+                path = self._assistant_inside(rel)
+                ext = os.path.splitext(path)[1].lower() if path else ""
+                if path and ext in {".txt", ".md", ".csv", ".log"} and os.path.isfile(path):
+                    try:
+                        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                            excerpt = handle.read(800)
+                    except OSError:
+                        excerpt = ""
+            if excerpt:
+                rows.append({
+                    "rel_path": rel,
+                    "name": item.get("name") or rel,
+                    "text": excerpt,
+                    "space_id": item.get("space_id") or "",
+                })
+            if len(rows) >= 40:
+                break
+        return rows
+
+    def assistant_reveal(self, rel_path: str) -> str:
+        path = self._assistant_inside(rel_path)
+        if not path:
+            return "没有打开。这份路径不在当前空间里。"
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is not None and hasattr(self, "table"):
+            for row, item in enumerate(plan.items):
+                if item.file.rel_path == rel_path:
+                    self.table.selectRow(row)
+                    self.table.scrollTo(self.table.model().index(row, 0))
+                    break
+        if not os.path.isfile(path):
+            return "当前空间里找不到这个文件，没有打开别的位置。"
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        self.raise_()
+        return f"已定位当前空间里的 {rel_path}"
+
+    def assistant_show_preview(self) -> str:
+        self.raise_()
+        self.activateWindow()
+        if hasattr(self, "table"):
+            self.table.setFocus()
+        return "已回到绿色预览。移动文件仍要在这里单独确认。"
+
+    def on_ai_review_pending(self):
+        dialog = self.on_global_assistant()
+        if hasattr(dialog, "start_review_pending"):
+            dialog.start_review_pending()
+
+    def on_ai_guide(self):
+        from ai_guide import AiGuideDialog
+        AiGuideDialog(self).exec()
+
+    def _notify_assistant_stale(self, reason: str) -> None:
+        dialog = getattr(self, "_assistant_dialog", None)
+        if dialog is not None and hasattr(dialog, "invalidate_pending"):
+            dialog.invalidate_pending(reason)
 
     def assistant_navigate(self, action: str):
         if action == "focus_mode" and hasattr(self, "mode_combo"):
@@ -8663,31 +8860,68 @@ class MainWindow(QMainWindow):
         elif action == "focus_scan" and hasattr(self, "btn_scan"):
             self.btn_scan.setFocus()
 
-    def assistant_adopt(self, suggestions: list) -> str:
-        from plan_patch import OverrideParams, OverrideValidationError, apply_override_to_plan
+    def assistant_adopt(self, suggestions: list, binding: dict | None = None) -> str:
+        from plan_patch import (
+            OverrideParams, OverrideValidationError, apply_override_to_plan,
+            validate_override_params,
+        )
+        if not isinstance(binding, dict):
+            return "没有这次预览的确认信息，没有写入。"
+        current = self.assistant_binding()
+        for key in ("space_id", "plan_seq", "plan_revision", "config_version", "connection_id"):
+            if binding.get(key) != current.get(key):
+                return "范围或连接已经变了，旧建议不能采纳。请重新生成草案。"
         plan = self.current_plan
         if plan is None or not self._plan_valid:
             return "当前没有可编辑的预览。"
         if plan.mode != MODE_BY_DIRECTION_SEMESTER:
             return "这次建议只在推荐模式的预览里采纳。"
-        allowed = {item.file.rel_path for item in plan.items}
-        if any(item.get("file_id") not in allowed for item in suggestions):
-            return "建议里有当前预览没有的文件，已整批拒绝。"
-        changed = 0
-        for item in suggestions:
+        stamps = {item.get("file_id"): item for item in binding.get("files") or []}
+        by_rel = {item.file.rel_path: item for item in plan.items}
+        prepared = []
+        for suggestion in suggestions:
+            file_id = suggestion.get("file_id")
+            stamp = stamps.get(file_id)
+            if stamp is None:
+                return "建议里有这次没有确认的文件，已整批拒绝。"
+            if stamp.get("space_id") != current["space_id"]:
+                return "建议属于另一个整理空间，已整批拒绝。"
+            rel = stamp.get("rel_path") or file_id
+            plan_item = by_rel.get(rel)
+            if plan_item is None:
+                return "不能用同名路径代替原来的文件，已整批拒绝。"
+            if int(plan_item.file.size or 0) != int(stamp.get("size") or 0):
+                return "原文件大小已经变了，旧建议不能采纳。"
+            if int(getattr(plan_item.file, "mtime_ns", 0) or 0) != int(stamp.get("mtime_ns") or 0):
+                return "原文件已经变了，旧建议不能采纳。"
+            if suggestion.get("direction") in {"", "待定"}:
+                continue
             params = OverrideParams(
-                direction=item.get("direction") or "",
-                semester=item.get("semester") or "",
-                category=item.get("category") or "",
-                inner_path=item.get("inner_path") or "",
-                override_note=item.get("reason") or "",
+                direction=suggestion.get("direction") or "",
+                semester=suggestion.get("semester") or "",
+                category=suggestion.get("category") or "",
+                inner_path=suggestion.get("inner_path") or "",
+                override_note=suggestion.get("reason") or "",
             )
             try:
-                apply_override_to_plan(plan, item["file_id"], params)
+                params = validate_override_params(plan.mode, params)
             except OverrideValidationError as exc:
                 return f"建议没有写入预览：{exc}"
+            prepared.append((plan_item.file.rel_path, params))
+        if not prepared:
+            return "这些项保持原位，预览没有改动。"
+        changed = 0
+        for rel, params in prepared:
+            try:
+                apply_override_to_plan(plan, rel, params)
+            except OverrideValidationError as exc:
+                return f"建议没有全部写入预览：{exc}"
             changed += 1
         self._populate_table(plan)
+        self._plan_revision = int(self._plan_revision) + 1
+        self._confirmed_revision = None
+        self._update_plan_counts()
+        self._update_button_states()
         return f"已把 {changed} 条建议写进本次预览。执行前仍要单独确认。不会写入长期偏好。"
 
     def _set_working(self, working: bool, msg: str = ""):
@@ -9735,6 +9969,9 @@ class MainWindow(QMainWindow):
                 candidates.extend(getter())
             else:
                 candidates.append(getattr(backup_dialog, "_worker", None))
+        jobs = getattr(self, "_assistant_jobs", None)
+        if jobs is not None:
+            candidates.extend(jobs.running_workers())
         candidates.extend(getattr(self, "_plan_workers", []) or [])
         candidates.extend(getattr(self, "_rule_preview_workers", []) or [])
         out, seen = [], set()
@@ -9818,7 +10055,8 @@ class MainWindow(QMainWindow):
         for attr in ("_history_dialog", "_intake_dialog", "_tree_dialog",
                      "_duplicate_dialog", "_recent_dialog", "_agent_dialog",
                      "_consult_dialog", "_folder_consult_dialog",
-                     "_index_dialog", "_search_dialog", "_backup_dialog"):
+                     "_index_dialog", "_search_dialog", "_backup_dialog",
+                     "_assistant_dialog", "_task_status_dialog"):
             dlg = getattr(self, attr, None)
             if dlg is None:
                 continue
