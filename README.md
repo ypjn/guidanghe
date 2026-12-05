@@ -10,19 +10,19 @@
 
 | 平台 | 形态 | 获取 |
 | --- | --- | --- |
-| **Windows x64** | 免安装 ZIP（解压后双击 `归档盒.exe`） | [归档盒-1.8.3-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.3/guidanghe-1.8.3-windows-x64.zip) |
-| **macOS Apple 芯片** | `.app` + 只读 DMG | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3/guidanghe-1.8.3-macos-arm64.dmg) |
+| **Windows x64** | 免安装 ZIP（解压后双击 `归档盒.exe`） | [归档盒-1.8.3-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-windows-x64.zip) |
+| **macOS Apple 芯片** | `.app` + 只读 DMG | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-macos-arm64.dmg) |
 
-发布页：[v1.8.3](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3)。两个包都从提交 `45eb2b4` 构建。
+发布页：[v1.8.3-20261205](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3-20261205)。Mac 安装镜像和 Windows 免安装包都从提交 `2bc8967` 构建。Windows 包在 Mac 上交叉组装，还没有在 Windows 上做原生点击验收。
 
 **SHA-256**
 
 ```
-58504af4d6531360dbae4f70fb51eec8ec52a8ab92d8b66e77f054d62c4dbe12  guidanghe-1.8.3-windows-x64.zip
-ab2809e37da30fa2ac21a712831b1176a3317470da62e21eaf33b9c3b71fa017  guidanghe-1.8.3-macos-arm64.dmg
+a4c8744085f9019aca4c6b6dceee355b8151f34c3e5831feeda47bd8aed03b48  guidanghe-1.8.3-20261205-windows-x64.zip
+d322c123c2a9e1ccf4f2e4c1adb73144157e51cb2eddff6328fa1fcce2e9a433  guidanghe-1.8.3-20261205-macos-arm64.dmg
 ```
 
-Windows 包约 91 MB，未签名，SmartScreen 可能提示未知发布者，请先对照哈希。Mac 包约 152 MB，是本机 ad-hoc 签名，没有 Apple 公证。
+Windows 包约 92 MB，未签名，SmartScreen 可能提示未知发布者，请先对照哈希。Mac 包约 152 MB，是本机 ad-hoc 签名，没有 Apple 公证。
 
 Windows 标准 ZIP 只带界面和 PDF 文字提取（PySide6 6.12.0、pypdf 6.4.0）。文件夹监视、扫描版 PDF 渲染和 RapidOCR 不在这个 ZIP 里。Mac 包包含这些组件，监视和扫描识别默认都不开。
 
