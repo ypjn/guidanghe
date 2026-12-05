@@ -276,6 +276,7 @@ class ClassificationConfigDialog(QDialog):
         self._preview_seq = 0
         self._worker: Optional[PreviewWorker] = None
         self._previewing = False
+        self._saving = False
         self._closed = False
 
         self._build_ui()
@@ -716,8 +717,21 @@ class ClassificationConfigDialog(QDialog):
         self._load_config(default_config(), using_defaults=True)
         self.preview_label.setText("草稿已恢复默认，保存后生效")
 
+    def _lock_save_ui(self, locked: bool) -> None:
+        """保存进行时锁住会改草稿或再写一次的控件，查看任务状态仍可打开。"""
+        self.tabs.setEnabled(not locked)
+        self.btn_restore.setEnabled(not locked)
+        self.btn_preview.setEnabled(not locked)
+        save_btn = self.buttons.button(QDialogButtonBox.Save)
+        cancel_btn = self.buttons.button(QDialogButtonBox.Cancel)
+        if save_btn is not None:
+            save_btn.setEnabled(not locked)
+        if cancel_btn is not None:
+            cancel_btn.setEnabled(not locked)
+        self.btn_task_status.setEnabled(True)
+
     def _on_save(self):
-        if self._previewing:
+        if self._previewing or self._saving:
             return
         cfg = self._validated()
         if cfg is None:
@@ -737,6 +751,16 @@ class ClassificationConfigDialog(QDialog):
                     "请修正以下长期偏好后再保存：\n\n"
                     + "\n".join(f"· {e}" for e in errors))
                 return
+        self._saving = True
+        self._lock_save_ui(True)
+        try:
+            self._write_save(cfg, prefs)
+        finally:
+            self._saving = False
+            if self.isVisible():
+                self._lock_save_ui(False)
+
+    def _write_save(self, cfg, prefs) -> None:
         if self.save_all_callback is not None and prefs is not None:
             # 配置 JSON 与偏好库一起原子提交：任一步失败都不会留下
             # “报错但新目标已写进 JSON / 空间库”的半成品。

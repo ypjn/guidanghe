@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import platform
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QPushButton, QTextEdit, QVBoxLayout,
@@ -40,6 +40,9 @@ class TaskStatusDialog(QDialog):
         lay.addWidget(self.detail)
         lay.addWidget(self.body, 1)
         lay.addLayout(row)
+        self._timer = QTimer(self)
+        self._timer.setInterval(400)
+        self._timer.timeout.connect(self.refresh)
 
     def refresh(self) -> None:
         import time
@@ -57,9 +60,15 @@ class TaskStatusDialog(QDialog):
         ))
 
     def _copy(self) -> None:
+        self.refresh()
         QGuiApplication.clipboard().setText(self.body.toPlainText())
         self.detail.setText("已复制诊断摘要。里面没有路径、正文和密钥。")
 
     def showEvent(self, event):
         self.refresh()
+        self._timer.start()
         super().showEvent(event)
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)

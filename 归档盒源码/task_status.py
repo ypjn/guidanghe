@@ -366,8 +366,6 @@ def render_status(view: TaskView, now: float, *, stale_after: float = STALE_AFTE
     stage = view.stage_label or kind
     if view.outcome == "failed":
         headline = f"失败 · 最后阶段：{stage}"
-        if view.error:
-            headline += f" · {redact(view.error)[:160]}"
         return headline, "可以重试。失败不会把未保存的草稿写成已生效配置"
     if view.outcome == "cancelled":
         return f"已取消 · 最后阶段：{stage}", "可以重新开始。已经取消的结果不会拿去执行"
@@ -377,6 +375,13 @@ def render_status(view: TaskView, now: float, *, stale_after: float = STALE_AFTE
     elif view.current:
         count = f" · {view.current:,} {view.unit or '项'}"
     return f"已完成 · {stage}{count}", "最近一次任务已结束"
+
+
+def safe_error_phrase(error: str) -> str:
+    """诊断只留固定短语。不回显路径、文件名、正文或密钥。"""
+    if not (error or "").strip():
+        return "无"
+    return "处理失败"
 
 
 def diagnostic_summary(view: TaskView, *, commit: str, system: str, now: float) -> str:
@@ -399,6 +404,6 @@ def diagnostic_summary(view: TaskView, *, commit: str, system: str, now: float) 
         f"最近进度秒 {age}",
         f"等待 {view.wait_reason or '无'}",
         f"取消 {view.cancel_state or '无'}",
-        f"错误 {redact(view.error) or '无'}",
+        f"错误 {safe_error_phrase(view.error)}",
     ]
     return "\n".join(lines)
