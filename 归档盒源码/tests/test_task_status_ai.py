@@ -286,6 +286,9 @@ def test_trial_status_survives_refresh():
         probe=(_probe(), OllamaState(True, version="test", models=["qwen3:1.7b"])),
     )
     dialog.detect()
+    if dialog._job is not None:
+        dialog._job.wait(3000)
+    app.processEvents()
     dialog._on_job({"kind": "trial", "ok": True, "text": "本地试跑成功", "tag": "qwen3:1.7b"})
     check("ready stays", dialog.status.text() == "本地 AI 已就绪。", dialog.status.text())
     check("use after ready", dialog.btn_use.isEnabled())

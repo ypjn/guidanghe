@@ -2852,7 +2852,11 @@ class MainWindow(QMainWindow):
     def _tick_folder_watch(self) -> None:
         watch = getattr(self, "_folder_watch", None)
         action = getattr(self, "_act_folder_watch", None)
-        if watch is None or action is None or not action.isChecked():
+        try:
+            checked = action is not None and action.isChecked()
+        except RuntimeError:
+            checked = False
+        if watch is None or action is None or not checked:
             if watch is not None and watch.root:
                 watch.stop()
             return
@@ -6074,6 +6078,7 @@ class MainWindow(QMainWindow):
 
     def _apply_persisted_config(self, root: str):
         """保存已经落盘之后，再在界面线程换成新配置。失败的保存不会走到这里。"""
+        self._assert_config_target(root)
         self._load_root_config(root)
         self._preferences_available = True
         self._preference_note = ""
@@ -6626,6 +6631,7 @@ class MainWindow(QMainWindow):
             return
         self._ai_settings = dlg.result_settings()
         self._ai_consent_given = False
+        self._bump_assistant_config()
         self._refresh_ai_presence()
         self.on_plan_param_changed()
         self.statusBar().showMessage(self._ai_settings.status_text())
@@ -8536,6 +8542,12 @@ class MainWindow(QMainWindow):
         self.task_headline.setText(head)
         self.task_detail.setText(detail)
         self.task_banner.setVisible(view.has_task)
+        status_dlg = getattr(self, "_task_status_dialog", None)
+        if status_dlg is not None and status_dlg.isVisible():
+            status_dlg.refresh()
+        assistant = getattr(self, "_assistant_dialog", None)
+        if assistant is not None and assistant.isVisible():
+            assistant.refresh_status()
         show_cancel = bool(view.running and view.cancelable and not self._close_pending)
         self.btn_task_cancel_inline.setVisible(show_cancel)
         if view.cancel_state == "requested":
@@ -8607,6 +8619,39 @@ class MainWindow(QMainWindow):
     def assistant_config_version(self) -> int:
         return int(getattr(self, "_assistant_config_version", 0))
 
+    def assistant_plan_token(self) -> str:
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None:
+            return ""
+        token = str(getattr(plan, "assistant_token", "") or "")
+        if token:
+            return token
+        token = f"plan-{id(plan)}"
+        try:
+            plan.assistant_token = token
+        except (AttributeError, TypeError):
+            return token
+        return token
+
+    def retain_assistant_worker(self, worker) -> None:
+        """助手窗口关闭后，请求线程改由主窗口持有，直到它自己结束。"""
+        workers = getattr(self, "_assistant_workers", None)
+        if workers is None:
+            workers = []
+            self._assistant_workers = workers
+        if worker in workers:
+            return
+        worker.setParent(self)
+        workers.append(worker)
+
+        def _drop():
+            current = getattr(self, "_assistant_workers", [])
+            if worker in current:
+                current.remove(worker)
+            worker.deleteLater()
+
+        worker.finished.connect(_drop)
+
     def assistant_settings(self):
         return getattr(self, "_ai_settings", None)
 
@@ -8663,14 +8708,41 @@ class MainWindow(QMainWindow):
         elif action == "focus_scan" and hasattr(self, "btn_scan"):
             self.btn_scan.setFocus()
 
-    def assistant_adopt(self, suggestions: list) -> str:
+    def assistant_reveal(self, rel_path: str) -> str:
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None or not hasattr(self, "table"):
+            return "当前预览里没有这个文件。"
+        for row, item in enumerate(plan.items):
+            if item.file.rel_path != rel_path:
+                continue
+            self.table.selectRow(row)
+            cell = self.table.item(row, 1)
+            if cell is not None:
+                self.table.scrollToItem(cell)
+            return "已在当前预览里定位这个文件。"
+        return "当前预览里没有这个文件。"
+
+    def assistant_adopt(self, suggestions: list, binding: dict | None = None,
+                        confirmed_ids: set | None = None) -> str:
         from plan_patch import OverrideParams, OverrideValidationError, apply_override_to_plan
+        if binding:
+            if binding.get("space_id") != self.assistant_space_id():
+                return "这条建议属于另一个空间，没有写入当前预览。"
+            if binding.get("plan_token") != self.assistant_plan_token():
+                return "预览已经换过，旧建议没有写入。"
+            if int(binding.get("config_version", -1)) != self.assistant_config_version():
+                return "配置已经变了，旧建议没有写入。"
+            from assistant_core import connection_id
+            if binding.get("connection_id") != connection_id(self._ai_settings):
+                return "模型连接已经变了，旧建议没有写入。"
         plan = self.current_plan
         if plan is None or not self._plan_valid:
             return "当前没有可编辑的预览。"
         if plan.mode != MODE_BY_DIRECTION_SEMESTER:
             return "这次建议只在推荐模式的预览里采纳。"
         allowed = {item.file.rel_path for item in plan.items}
+        if confirmed_ids is not None and any(item.get("file_id") not in confirmed_ids for item in suggestions):
+            return "建议里有这次没有确认的文件，已整批拒绝。"
         if any(item.get("file_id") not in allowed for item in suggestions):
             return "建议里有当前预览没有的文件，已整批拒绝。"
         changed = 0
@@ -9728,6 +9800,12 @@ class MainWindow(QMainWindow):
                 candidates.extend(getter())
             else:
                 candidates.append(getattr(library_dialog, "_worker", None))
+        assistant = getattr(self, "_assistant_dialog", None)
+        if assistant is not None:
+            getter = getattr(assistant, "running_workers", None)
+            if callable(getter):
+                candidates.extend(getter())
+        candidates.extend(getattr(self, "_assistant_workers", []))
         backup_dialog = getattr(self, "_backup_dialog", None)
         if backup_dialog is not None:
             getter = getattr(backup_dialog, "running_workers", None)
@@ -9818,7 +9896,8 @@ class MainWindow(QMainWindow):
         for attr in ("_history_dialog", "_intake_dialog", "_tree_dialog",
                      "_duplicate_dialog", "_recent_dialog", "_agent_dialog",
                      "_consult_dialog", "_folder_consult_dialog",
-                     "_index_dialog", "_search_dialog", "_backup_dialog"):
+                     "_index_dialog", "_search_dialog", "_backup_dialog",
+                     "_assistant_dialog", "_task_status_dialog"):
             dlg = getattr(self, attr, None)
             if dlg is None:
                 continue

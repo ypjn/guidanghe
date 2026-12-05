@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -82,6 +83,8 @@ class MachineProbe:
     disk_free_bytes: int | None
     disk_path_note: str
     apple_unified: bool
+    ram_available_bytes: int | None = None
+    model_dir: str = ""
 
 
 @dataclass
@@ -124,9 +127,9 @@ def _sysctl_int(name: str) -> int | None:
         return None
 
 
-def _windows_ram() -> int | None:
+def _windows_memory() -> tuple[int | None, int | None]:
     if platform.system() != "Windows":
-        return None
+        return None, None
     try:
         import ctypes
         class MEMORYSTATUSEX(ctypes.Structure):
@@ -144,38 +147,93 @@ def _windows_ram() -> int | None:
         stat = MEMORYSTATUSEX()
         stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-            return None
-        return int(stat.ullTotalPhys)
+            return None, None
+        return int(stat.ullTotalPhys), int(stat.ullAvailPhys)
     except (AttributeError, OSError, ValueError):
+        return None, None
+
+
+def _darwin_available() -> int | None:
+    page = _sysctl_int("hw.pagesize") or 4096
+    try:
+        out = subprocess.check_output(["vm_stat"], text=True, timeout=2, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
         return None
+    pages = 0
+    seen = False
+    for line in out.splitlines():
+        if not any(name in line for name in ("Pages free", "Pages inactive", "Pages speculative")):
+            continue
+        number = line.split(":")[-1].strip().strip(".")
+        try:
+            pages += int(number)
+            seen = True
+        except ValueError:
+            return None
+    if not seen:
+        return None
+    return pages * page
+
+
+def _linux_memory() -> tuple[int | None, int | None]:
+    total = available = None
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    total = int(line.split()[1]) * 1024
+                elif line.startswith("MemAvailable:"):
+                    available = int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return None, None
+    return total, available
+
+
+def resolve_model_dir() -> tuple[str, str]:
+    """只接受环境变量或本机已存在的 Ollama 目录。找不到就保持未知。"""
+    env = os.environ.get("OLLAMA_MODELS", "").strip()
+    if env:
+        if os.path.isdir(env):
+            return os.path.abspath(env), "环境变量 OLLAMA_MODELS"
+        return "", "模型目录未知"
+    home = os.path.expanduser("~")
+    default = os.path.join(home, ".ollama", "models")
+    if os.path.isdir(default):
+        return default, "本机默认模型目录"
+    parent = os.path.join(home, ".ollama")
+    if os.path.isdir(parent):
+        return parent, "本机 Ollama 目录"
+    return "", "模型目录未知"
 
 
 def probe_machine(disk_path: str = "") -> MachineProbe:
-    """只读系统、架构、内存和目标盘剩余空间。读不到就标未知。"""
+    """只读系统、架构、内存和模型目录所在卷。读不到就标未知，不用当前文件夹代替。"""
     system = platform.system() or "未知"
     arch = platform.machine() or "未知"
     ram = None
+    available = None
     apple = system == "Darwin"
     if apple:
         ram = _sysctl_int("hw.memsize")
+        available = _darwin_available()
     elif system == "Windows":
-        ram = _windows_ram()
+        ram, available = _windows_memory()
     elif system == "Linux":
+        ram, available = _linux_memory()
+    if disk_path:
+        model_dir = disk_path if os.path.isdir(disk_path) else ""
+        disk_note = "指定的模型目录" if model_dir else "模型目录未知"
+    else:
+        model_dir, disk_note = resolve_model_dir()
+    free = None
+    if model_dir:
         try:
-            with open("/proc/meminfo", encoding="utf-8") as handle:
-                for line in handle:
-                    if line.startswith("MemTotal:"):
-                        ram = int(line.split()[1]) * 1024
-                        break
-        except (OSError, ValueError, IndexError):
-            ram = None
-    path = disk_path or "."
-    try:
-        free = shutil.disk_usage(path).free
-        disk_note = "目标磁盘剩余空间"
-    except OSError:
-        free = None
-        disk_note = "目标磁盘剩余空间读不到"
+            free = shutil.disk_usage(model_dir).free
+        except OSError:
+            free = None
+            disk_note = "模型目录剩余空间读不到"
+    elif disk_note == "模型目录未知":
+        disk_note = "模型目录未知，不能用当前文件夹的剩余空间代替"
     return MachineProbe(
         system=system,
         arch=arch,
@@ -186,6 +244,8 @@ def probe_machine(disk_path: str = "") -> MachineProbe:
         disk_free_bytes=free,
         disk_path_note=disk_note,
         apple_unified=apple,
+        ram_available_bytes=available,
+        model_dir=model_dir,
     )
 
 
@@ -248,10 +308,12 @@ def _fits(candidate: ModelCandidate, probe: MachineProbe) -> str:
         return "磁盘剩余空间未知，不能开始下载"
     if probe.disk_free_bytes < int(candidate.reference_bytes * 1.2):
         return "磁盘剩余空间不足以下载这个参考体积"
-    if probe.ram_bytes is None:
-        return ""
-    if probe.ram_bytes < candidate.min_ram_bytes:
+    available = probe.ram_available_bytes
+    total = probe.ram_bytes
+    if available is not None and available < candidate.min_ram_bytes:
         return "可用内存低于这个模型的参考要求"
+    if available is None and total is not None and total < candidate.min_ram_bytes:
+        return "总内存低于这个模型的参考要求"
     return ""
 
 
@@ -277,8 +339,14 @@ def recommend(probe: MachineProbe, ollama: OllamaState, *, prefer: str = "") -> 
         reasons.append(probe.vram_note + "，所以优先更轻的候选")
     if probe.gpu_count and probe.gpu_count > 1 and probe.vram_bytes is None:
         reasons.append(f"识别到 {probe.gpu_count} 块显卡，但显存未知")
+    if probe.ram_available_bytes is None:
+        reasons.append("可用内存读不到，只按总内存作保守判断")
     if probe.ram_bytes is None:
-        reasons.append("内存读不到，不能按显存档位升级推荐")
+        reasons.append("总内存读不到，不能按显存档位升级推荐")
+    if probe.model_dir:
+        reasons.append("按模型目录所在磁盘的剩余空间判断")
+    else:
+        reasons.append("模型目录未知，不能用当前文件夹的剩余空间代替")
     if reuse:
         reasons.append("本机已经有这个模型，先复用，不重复下载")
     if blocked:
@@ -332,19 +400,36 @@ def consume_pull_line(state: PullState, line: str) -> PullState:
     return state
 
 
-def pull_model(tag: str, transport: HttpTransport, *, confirmed: bool) -> PullState:
+def model_installed(models: list[str], tag: str) -> bool:
+    for name in models:
+        if name == tag or name.startswith(tag + "-"):
+            return True
+    return False
+
+
+def pull_model(tag: str, transport: HttpTransport, *, confirmed: bool, on_progress=None) -> PullState:
     if not confirmed:
         raise PermissionError("还没有确认，不会开始下载")
     state = PullState(status="starting")
     try:
         for line in transport.post_lines(OLLAMA_PULL, {"name": tag, "stream": True}):
             consume_pull_line(state, line)
+            if on_progress is not None:
+                on_progress(state)
             if state.error:
                 break
     except (ConnectionError, OSError) as exc:
         state.error = f"下载过程中连接中断：{exc}"
         state.status = "error"
     return state
+
+
+def format_pull(state: PullState) -> str:
+    if state.total > 0:
+        return f"下载模型 · 已收到 {state.completed:,} / {state.total:,} 字节"
+    if state.completed:
+        return f"下载模型 · 已收到 {state.completed:,} 字节，总量未知"
+    return f"下载模型 · {state.status or '正在接收'}"
 
 
 def trial_model(tag: str, transport: HttpTransport) -> tuple[bool, str]:

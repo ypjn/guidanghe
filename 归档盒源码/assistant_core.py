@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -72,29 +73,167 @@ class AssistantReply:
     hits: list[dict] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class SendSnapshot:
+    """一次分类发送的不可变清单。界面变化不会改写已经生成的这份。"""
+
+    space_id: str
+    plan_token: str
+    question: str
+    connection_id: str
+    include_diagnostic: bool
+    diagnostic: str
+    files: tuple
+
+
 @dataclass
 class TurnGate:
     token: int = 0
     space_id: str = ""
     config_version: int = 0
+    plan_token: str = ""
+    connection_id: str = ""
 
-    def begin(self, space_id: str, config_version: int) -> int:
+    def begin(
+        self,
+        space_id: str,
+        config_version: int,
+        plan_token: str = "",
+        connection_id: str = "",
+    ) -> int:
         self.token += 1
         self.space_id = space_id or ""
         self.config_version = int(config_version)
+        self.plan_token = plan_token or ""
+        self.connection_id = connection_id or ""
         return self.token
 
-    def accept(self, token: int, space_id: str, config_version: int) -> bool:
+    def accept(
+        self,
+        token: int,
+        space_id: str,
+        config_version: int,
+        plan_token: str = "",
+        connection_id: str = "",
+    ) -> bool:
         return (
             token == self.token
             and (space_id or "") == self.space_id
             and int(config_version) == self.config_version
+            and (plan_token or "") == self.plan_token
+            and (connection_id or "") == self.connection_id
         )
+
+    def binding(self) -> dict:
+        return {
+            "space_id": self.space_id,
+            "config_version": self.config_version,
+            "plan_token": self.plan_token,
+            "connection_id": self.connection_id,
+        }
+
+
+def connection_id(settings) -> str:
+    """标识当前模型连接。不含密钥正文。"""
+    if settings is None:
+        return ""
+    key = str(getattr(settings, "api_key", "") or "")
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12] if key else ""
+    return "|".join((
+        str(getattr(settings, "provider_id", "") or ""),
+        str(getattr(settings, "base_url", "") or "").strip(),
+        str(getattr(settings, "model", "") or "").strip(),
+        "1" if getattr(settings, "enabled", False) else "0",
+        digest,
+    ))
+
+
+def connection_label(settings) -> str:
+    if settings is None:
+        return "还没有配置模型"
+    provider = str(getattr(settings, "provider_id", "") or "未命名")
+    model = str(getattr(settings, "model", "") or "未选择模型")
+    base = str(getattr(settings, "base_url", "") or "").strip()
+    return f"{provider} · {model} · {base or '未填写地址'}"
+
+
+def _file_record(item: dict) -> tuple:
+    return (
+        str(item.get("file_id") or item.get("rel_path") or ""),
+        str(item.get("rel_path") or item.get("file_id") or ""),
+        str(item.get("name") or ""),
+        int(item.get("size") or 0),
+        str(item.get("target") or ""),
+    )
+
+
+def make_send_snapshot(
+    *,
+    space_id: str,
+    plan_token: str,
+    question: str,
+    settings,
+    include_diagnostic: bool,
+    diagnostic: str,
+    files: list[dict],
+) -> SendSnapshot:
+    return SendSnapshot(
+        space_id=space_id or "",
+        plan_token=plan_token or "",
+        question=(question or "").strip(),
+        connection_id=connection_id(settings),
+        include_diagnostic=bool(include_diagnostic),
+        diagnostic=diagnostic if include_diagnostic else "",
+        files=tuple(_file_record(item) for item in files),
+    )
+
+
+def describe_snapshot(snapshot: SendSnapshot, *, label: str) -> str:
+    lines = [
+        "这次如果确认，只会发送下面这份清单。",
+        f"发送目标：{label}",
+        f"问题：{snapshot.question}",
+        "字段只有相对路径、文件名、大小和当前目标。",
+    ]
+    if not snapshot.files:
+        lines.append("还没有选中文件。")
+    for file_id, rel_path, name, size, target in snapshot.files[:8]:
+        lines.append(
+            f"· {name or file_id}（{rel_path}，{size} 字节）→ {target or '保持原位'}"
+        )
+    if len(snapshot.files) > 8:
+        lines.append(f"… 另有 {len(snapshot.files) - 8} 个")
+    if snapshot.include_diagnostic:
+        lines.append("将附带这份诊断摘要：")
+        lines.append(snapshot.diagnostic or "（空）")
+    else:
+        lines.append("不附带诊断。")
+    lines.append("点「确认发送」才会发出。再次输入问题不会代替确认。")
+    return "\n".join(lines)
+
+
+def snapshot_payload(snapshot: SendSnapshot) -> dict:
+    files = [
+        {
+            "file_id": file_id,
+            "rel_path": rel_path,
+            "name": name,
+            "size": size,
+            "target": target,
+        }
+        for file_id, rel_path, name, size, target in snapshot.files
+    ]
+    payload = {"question": snapshot.question, "files": files}
+    if snapshot.include_diagnostic and snapshot.diagnostic:
+        payload["diagnostic"] = snapshot.diagnostic
+    return payload
 
 
 def classify_intent(text: str) -> str:
     raw = (text or "").strip()
-    if any(word in raw for word in ("卡了", "进度", "做到哪", "等多久", "什么阶段", "取消了吗")):
+    if any(word in raw for word in (
+        "卡了", "卡住", "卡死", "没反应", "进度", "做到哪", "等多久", "什么阶段", "取消了吗",
+    )):
         return "status"
     if any(word in raw for word in ("怎么", "如何", "撤销", "帮助")):
         return "help"

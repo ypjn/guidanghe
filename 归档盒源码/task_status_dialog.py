@@ -57,6 +57,7 @@ class TaskStatusDialog(QDialog):
         ))
 
     def _copy(self) -> None:
+        self.refresh()
         QGuiApplication.clipboard().setText(self.body.toPlainText())
         self.detail.setText("已复制诊断摘要。里面没有路径、正文和密钥。")
 

@@ -717,8 +717,27 @@ class ClassificationConfigDialog(QDialog):
         self.preview_label.setText("草稿已恢复默认，保存后生效")
 
     def _on_save(self):
-        if self._previewing:
+        if self._previewing or getattr(self, "_saving", False):
             return
+        self._saving = True
+        self._set_saving(True)
+        try:
+            self._save_body()
+        finally:
+            self._saving = False
+            if self.result_config is None:
+                self._set_saving(False)
+
+    def _set_saving(self, value: bool) -> None:
+        self.tabs.setEnabled(not value)
+        self.btn_restore.setEnabled(not value)
+        self.btn_preview.setEnabled(not value)
+        self.buttons.button(QDialogButtonBox.Save).setEnabled(not value)
+        self.buttons.button(QDialogButtonBox.Cancel).setEnabled(not value)
+        if hasattr(self, "btn_task_status"):
+            self.btn_task_status.setEnabled(True)
+
+    def _save_body(self):
         cfg = self._validated()
         if cfg is None:
             return

@@ -97,6 +97,23 @@ def redact(text: str) -> str:
     return cleaned.strip()
 
 
+def safe_error_code(error: str) -> str:
+    """诊断只保留固定说法。原始报错留在本地日志，不进摘要，也不外发。"""
+    text = (error or "").strip()
+    if not text:
+        return "无"
+    lowered = text.lower()
+    if "permission" in lowered or "access is denied" in lowered or "权限" in text:
+        return "没有权限"
+    if "no space" in lowered or "磁盘空间" in text:
+        return "磁盘空间不足"
+    if "cancel" in lowered or "取消" in text:
+        return "已取消"
+    if "timeout" in lowered or "timed out" in lowered or "超时" in text:
+        return "等待超时"
+    return "任务失败"
+
+
 def format_elapsed(seconds: float) -> str:
     whole = max(0, int(seconds))
     if whole < 60:
@@ -365,9 +382,7 @@ def render_status(view: TaskView, now: float, *, stale_after: float = STALE_AFTE
 
     stage = view.stage_label or kind
     if view.outcome == "failed":
-        headline = f"失败 · 最后阶段：{stage}"
-        if view.error:
-            headline += f" · {redact(view.error)[:160]}"
+        headline = f"失败 · 最后阶段：{stage} · {safe_error_code(view.error)}"
         return headline, "可以重试。失败不会把未保存的草稿写成已生效配置"
     if view.outcome == "cancelled":
         return f"已取消 · 最后阶段：{stage}", "可以重新开始。已经取消的结果不会拿去执行"
@@ -399,6 +414,6 @@ def diagnostic_summary(view: TaskView, *, commit: str, system: str, now: float) 
         f"最近进度秒 {age}",
         f"等待 {view.wait_reason or '无'}",
         f"取消 {view.cancel_state or '无'}",
-        f"错误 {redact(view.error) or '无'}",
+        f"错误码 {safe_error_code(view.error)}",
     ]
     return "\n".join(lines)
