@@ -136,8 +136,11 @@ class AiSettings:
     setup_dismissed: bool = False
 
     def ready(self) -> bool:
-        return bool(self.api_key.strip() and self.base_url.strip()
-                    and self.model.strip())
+        if not (self.base_url.strip() and self.model.strip()):
+            return False
+        if is_local_ollama(self):
+            return True
+        return bool(self.api_key.strip())
 
     def provider(self) -> ProviderSpec:
         return _PROVIDER_BY_ID.get(self.provider_id) or _PROVIDER_BY_ID["custom"]
@@ -149,6 +152,10 @@ class AiSettings:
         return self.provider().name
 
     def status_text(self) -> str:
+        if is_local_ollama(self):
+            if self.enabled:
+                return f"本地模型已开启 · {self.model}"
+            return f"本地模型已就绪 · {self.model}"
         if not self.api_key.strip():
             return "AI 未配置"
         label = self.provider_label()
@@ -174,6 +181,19 @@ def provider_choices() -> list[tuple[str, str]]:
 
 def get_provider(provider_id: str) -> ProviderSpec:
     return _PROVIDER_BY_ID.get(provider_id) or _PROVIDER_BY_ID["custom"]
+
+
+def loopback_host(url: str) -> bool:
+    host = (urllib.parse.urlparse((url or "").strip()).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def is_local_ollama(settings) -> bool:
+    return (
+        getattr(settings, "provider_id", "") == "ollama"
+        and loopback_host(getattr(settings, "base_url", ""))
+        and bool(str(getattr(settings, "model", "") or "").strip())
+    )
 
 
 def normalize_base_url(url: str) -> str:
@@ -347,7 +367,8 @@ def load_settings() -> AiSettings:
             base_url = spec.base_url or DEEPSEEK_BASE
         if not model:
             model = spec.model or DEEPSEEK_MODEL
-    enabled = bool(data.get("enabled")) and bool(key) and bool(base_url)
+    local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
+    enabled = bool(data.get("enabled")) and bool(base_url) and (bool(key) or local)
     return AiSettings(
         base_url=base_url or DEEPSEEK_BASE,
         model=model or DEEPSEEK_MODEL,
@@ -710,7 +731,7 @@ def chat_completion(settings: AiSettings, messages, *,
     }, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(url, data=body, method="POST")
     request.add_header("Content-Type", "application/json")
-    if settings.api_key.strip():
+    if settings.api_key.strip() and not is_local_ollama(settings):
         request.add_header("Authorization", "Bearer " + settings.api_key.strip())
     wait = _REQUEST_TIMEOUT if timeout is None else float(timeout)
     try:

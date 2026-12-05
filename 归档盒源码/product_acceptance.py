@@ -154,6 +154,7 @@ def cmd_imports(report: Report, workdir: str, extra: list[str]) -> None:
         "ai_consult", "ai_consult_dialog", "consult_chat_format",
         "relation_graph", "index_service",
         "content_search", "ui_theme", "media_hints",
+        "task_status", "assistant_core", "local_model",
     ):
         try:
             __import__(name)

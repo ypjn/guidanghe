@@ -24,6 +24,8 @@ from ai_fallback import (
     apply_provider_defaults,
     detect_from_paste,
     get_provider,
+    is_local_ollama,
+    loopback_host,
     normalize_base_url,
     provider_choices,
     save_settings,
@@ -71,6 +73,12 @@ class AiSettingsDialog(QDialog):
         self.btn_detect.setProperty("role", "primary")
         self.btn_detect.clicked.connect(self._on_detect)
         paste_row.addWidget(self.btn_detect, alignment=Qt.AlignmentFlag.AlignTop)
+        self.btn_local = QPushButton("本地模型…")
+        self.btn_local.clicked.connect(self._open_local_model)
+        paste_row.addWidget(self.btn_local, alignment=Qt.AlignmentFlag.AlignTop)
+        self.btn_task = QPushButton("查看任务状态")
+        self.btn_task.clicked.connect(self._open_task_status)
+        paste_row.addWidget(self.btn_task, alignment=Qt.AlignmentFlag.AlignTop)
         root.addLayout(paste_row)
 
         self.detect_label = QLabel("")
@@ -168,8 +176,9 @@ class AiSettingsDialog(QDialog):
         model = self.model_edit.text().strip()
         api_key = self.key_edit.text().strip()
         enabled = bool(self.enabled_check.isChecked())
-        if enabled and not api_key:
-            self.feedback.reflect("要启用联网 AI，请先填写 API Key。")
+        local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
+        if enabled and not api_key and not local:
+            self.feedback.reflect("要启用联网 AI，请先填写 API Key。本机回环上的 Ollama 不需要密钥。")
             QMessageBox.warning(self, "配置 AI 接口", "要启用联网 AI，请先填写 API Key。")
             return
         if enabled and not base_url:
@@ -180,11 +189,12 @@ class AiSettingsDialog(QDialog):
             apply_provider_defaults(self._settings, provider_id)
             base_url = base_url or self._settings.base_url
             model = model or self._settings.model
+            local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
         self._settings.provider_id = provider_id
         self._settings.base_url = base_url
         self._settings.model = model
         self._settings.api_key = api_key
-        self._settings.enabled = bool(enabled and api_key and base_url)
+        self._settings.enabled = bool(enabled and base_url and (api_key or local or is_local_ollama(self._settings)))
         self._settings.setup_dismissed = True
         try:
             save_settings(self._settings)
@@ -195,6 +205,19 @@ class AiSettingsDialog(QDialog):
                 f"设置没能保存到磁盘：\n{exc}")
             return
         self.accept()
+
+    def _open_local_model(self) -> None:
+        from local_model_dialog import LocalModelDialog
+        host = self.parent() or self
+        dlg = LocalModelDialog(self._settings, host)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _open_task_status(self) -> None:
+        host = self.parent()
+        if host is not None and hasattr(host, "on_show_task_status"):
+            host.on_show_task_status()
 
     def result_settings(self) -> AiSettings:
         return self._settings
