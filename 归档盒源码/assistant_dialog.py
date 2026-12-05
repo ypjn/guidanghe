@@ -10,8 +10,8 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-    QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout,
-    QWidget, QPlainTextEdit,
+    QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser,
+    QVBoxLayout, QWidget, QPlainTextEdit,
 )
 
 from ai_fallback import AiStop, chat_completion, is_local_ollama
@@ -19,7 +19,10 @@ from assistant_core import (
     AssistantReply, TurnGate, classify_intent, connection_label, handle_turn,
     payload_from_snapshot, same_scope,
 )
-from assistant_tasks import WorkbenchStore, blank_task, sanitize_text
+from assistant_tasks import (
+    BUILTIN_TEMPLATES, WorkbenchStore, blank_task, blank_template, repeat_candidates,
+    sanitize_text, usage_summary, usage_text,
+)
 from local_model import JOB_HTTP_TIMEOUT_S
 from ui_theme import MUTE, PREVIEW_ACCENT, PREVIEW_INK, PREVIEW_LINE, PREVIEW_PAPER, PREVIEW_TINT
 
@@ -89,7 +92,10 @@ class AssistantDialog(QDialog):
         self.setMinimumSize(480, 460)
         self.gate = TurnGate()
         self.store = WorkbenchStore()
-        self.tasks = self.store.load()
+        bundle = self.store.read()
+        self.tasks = bundle["tasks"]
+        self.templates = bundle["templates"]
+        self._repeat = None
         self._memory: dict[str, str] = {}
         self._current_id = ""
         self._refs: list[dict] = []
@@ -105,6 +111,8 @@ class AssistantDialog(QDialog):
         self._last_question = ""
         self._build_ui()
         self._reload_tasks()
+        self._refresh_templates()
+        self._refresh_usage()
         self.refresh_context()
 
     def _build_ui(self) -> None:
@@ -144,6 +152,8 @@ class AssistantDialog(QDialog):
         self.splitter = QSplitter()
         self.task_panel = QFrame()
         self.task_panel.setObjectName("taskPane")
+        self.task_panel.setMinimumWidth(200)
+        self.task_panel.setMaximumWidth(280)
         task_lay = QVBoxLayout(self.task_panel)
         task_lay.setContentsMargins(8, 8, 8, 8)
         self.btn_new = self._button("新任务", self.new_task)
@@ -151,8 +161,33 @@ class AssistantDialog(QDialog):
         task_lay.addWidget(QLabel("最近任务"))
         self.task_list = QListWidget()
         self.task_list.setAccessibleName("最近任务")
+        self.task_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.task_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.task_list.currentItemChanged.connect(self._on_task_changed)
         task_lay.addWidget(self.task_list, 1)
+        task_lay.addWidget(QLabel("常用任务"))
+        for template in BUILTIN_TEMPLATES:
+            task_lay.addWidget(self._button(
+                template["title"],
+                lambda _=False, item=template: self.run_template(item),
+            ))
+        self.template_list = QListWidget()
+        self.template_list.setAccessibleName("已存常用任务")
+        self.template_list.setMaximumHeight(96)
+        self.template_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.template_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.template_list.itemClicked.connect(self._on_template_clicked)
+        task_lay.addWidget(self.template_list)
+        self.btn_save_template = self._button("存为常用任务", self.save_current_template)
+        self.btn_save_repeat = self._button("存下重复任务", self.save_top_repeat)
+        self.btn_save_repeat.hide()
+        task_lay.addWidget(self.btn_save_template)
+        task_lay.addWidget(self.btn_save_repeat)
+        self.usage_label = QLabel("还没有可统计的任务结果。")
+        self.usage_label.setWordWrap(True)
+        self.usage_label.setAccessibleName("任务记录统计")
+        self.usage_label.setStyleSheet(f"color:{MUTE};")
+        task_lay.addWidget(self.usage_label)
         self.splitter.addWidget(self.task_panel)
 
         main = QWidget()
@@ -238,7 +273,12 @@ class AssistantDialog(QDialog):
         self.status.setWordWrap(True)
         main_lay.addWidget(self.status)
         self.splitter.addWidget(main)
+        self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([240, 720])
+        main.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.draft_table.setMinimumWidth(0)
+        self.draft_table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         root.addWidget(self.splitter, 1)
         self._apply_width()
 
@@ -260,6 +300,9 @@ class AssistantDialog(QDialog):
         self.btn_tasks.setVisible(narrow)
         self.task_panel.setVisible(not narrow or self._list_open)
         self._layout_actions(2 if narrow else 4)
+        if not narrow:
+            total = self.splitter.width() or self.width()
+            self.splitter.setSizes([240, max(1, total - 240)])
 
     def _layout_actions(self, columns: int) -> None:
         if getattr(self, "_action_columns", None) == columns:
@@ -311,6 +354,9 @@ class AssistantDialog(QDialog):
         self._clear_draft()
         self._snapshot = None
         self.btn_confirm.setEnabled(False)
+        self._refs = []
+        self._rebuild_chips()
+        self._clear_hits()
         self.task_list.setCurrentItem(None)
         self.status.setText("新任务。可以找资料、问选中文件，或生成整理草案。")
 
@@ -596,7 +642,144 @@ class AssistantDialog(QDialog):
             return [dict(item) for item in self.host.assistant_files()]
         return []
 
+    def run_template(self, template: dict) -> None:
+        """按保存的说法重跑。文件只取当前预览，不带上次清单。"""
+        request = str(template.get("request") or "").strip()
+        if not request:
+            self.status.setText("这个常用任务没有可重复的说法。")
+            return
+        self.new_task()
+        self._ensure_task(request)
+        kind = str(template.get("kind") or "draft")
+        binding = self._binding_now()
+        scope_id = str(template.get("scope_space_id") or "")
+        mismatch = bool(scope_id) and scope_id != str(binding.get("space_id") or "")
+        files = self.host.assistant_candidate_files() if hasattr(self.host, "assistant_candidate_files") else []
+        pending = self.host.assistant_pending_files() if hasattr(self.host, "assistant_pending_files") else []
+        chosen = pending if kind == "review" else files if kind == "space" else []
+        shown = [dict(item) for item in chosen[:30]]
+        self._refs = shown
+        self._rebuild_chips()
+        names = "、".join(str(item.get("name") or item.get("rel_path") or "") for item in shown[:6])
+        note = f"常用任务「{template.get('title') or '常用任务'}」适用于{template.get('scope_label') or '当前空间'}。"
+        if mismatch:
+            note += "当前空间和保存时不同，没有沿用上次的文件。"
+        note += f"这次看到 {len(files)} 个文件，待定 {len(pending)} 个。"
+        if kind in {"space", "review"} and names:
+            note += f"这次范围：{names}。"
+        extra = len(chosen) - len(shown)
+        if extra > 0:
+            note += f"另有 {extra} 个没有放进这次范围。"
+        note += "没有沿用以前的文件清单。"
+        if kind == "ask":
+            self.input.setText(request)
+            self._append("助手", note + "问文件前请先选中这次的文件。没有自动发送。")
+            self.status.setText("问文件前先选中这次的文件，再点发送。")
+            self._summary("常用任务已填好，还没有发送。")
+            return
+        if kind in {"space", "review"} and not shown:
+            self._append("助手", note + "当前没有可纳入的文件，没有发送，也没有改预览。")
+            self.status.setText("当前预览里没有能纳入这次常用任务的文件。")
+            self._summary("常用任务没有找到这次的文件。")
+            return
+        self.input.setText(request)
+        self.send()
+        self._append("助手", note)
+
+    def save_current_template(self) -> None:
+        task = self._current()
+        if task is None:
+            self.status.setText("先完成一次能说明白的任务，再存成常用任务。")
+            return
+        self._save_template(
+            title=str(task.get("title") or ""),
+            request=str(task.get("request") or ""),
+            space_id=str(task.get("space_id") or ""),
+            space_label=str(task.get("space_label") or ""),
+            state=str(task.get("state") or ""),
+        )
+
+    def save_top_repeat(self) -> None:
+        item = self._repeat
+        if not item:
+            self.status.setText("还没有重复出现、可以解释的任务。")
+            return
+        self._save_template(
+            title=str(item.get("title") or ""),
+            request=str(item.get("request") or ""),
+            space_id=str(item.get("space_id") or ""),
+            space_label=str(item.get("space_label") or ""),
+            state="succeeded",
+        )
+
+    def _save_template(self, *, title: str, request: str, space_id: str, space_label: str, state: str) -> None:
+        cleaned = sanitize_text(request)
+        if not cleaned:
+            self.status.setText("先完成一次能说明白的任务，再存成常用任务。")
+            return
+        if state not in {"succeeded", "waiting_confirm"}:
+            self.status.setText("这次还没有可解释的结果，先不保存。")
+            return
+        intent = classify_intent(cleaned)
+        if intent not in {"search", "ask", "draft", "classify"}:
+            self.status.setText("找资料、对照文件或整理草案可以存成常用任务。这句话先不保存。")
+            return
+        if "复核" in cleaned or "待定" in cleaned:
+            kind = "review"
+        elif intent in {"draft", "classify"}:
+            kind = "space"
+        elif intent == "ask":
+            kind = "ask"
+        else:
+            kind = "search"
+        for existing in self.templates:
+            if existing.get("request") == cleaned and str(existing.get("scope_space_id") or "") == space_id:
+                self.status.setText("这个空间里已经有同样的常用任务。")
+                self._refresh_usage()
+                return
+        self.templates.insert(0, blank_template(
+            title, cleaned, scope_space_id=space_id, scope_label=space_label, kind=kind,
+        ))
+        self._refresh_templates()
+        self._persist()
+        self.status.setText("已存成常用任务。下次运行会按当时的文件重新列出来。")
+
+    def _on_template_clicked(self, item) -> None:
+        template_id = item.data(Qt.ItemDataRole.UserRole)
+        for template in self.templates:
+            if template.get("id") == template_id:
+                self.run_template(template)
+                return
+
+    def _refresh_templates(self) -> None:
+        self.template_list.blockSignals(True)
+        self.template_list.clear()
+        for template in self.templates:
+            row = QListWidgetItem(template.get("title") or "常用任务")
+            row.setData(Qt.ItemDataRole.UserRole, template.get("id"))
+            row.setToolTip(template.get("scope_label") or "")
+            self.template_list.addItem(row)
+        self.template_list.blockSignals(False)
+
+    def _refresh_usage(self) -> None:
+        text = usage_text(usage_summary(self.tasks))
+        explainable = {"search", "ask", "draft", "classify"}
+        repeats = [
+            item for item in repeat_candidates(self.tasks, self.templates)
+            if classify_intent(item["request"]) in explainable
+        ]
+        self._repeat = repeats[0] if repeats else None
+        if self._repeat:
+            title = sanitize_text(self._repeat.get("title") or "", 12)
+            self.btn_save_repeat.setText(f"存下「{title}」")
+            self.btn_save_repeat.setVisible(True)
+            text += f" 「{title}」出现了 {self._repeat['count']} 次，可以存成常用任务。"
+        else:
+            self.btn_save_repeat.setVisible(False)
+        self.usage_label.setText(text)
+
     def _adopt(self) -> None:
+        self._remember_edits(self._count_draft_edits())
         snap = self._draft_snap
         if snap is None or not self._draft_rows:
             self.status.setText("没有可采纳的草案。")
@@ -640,7 +823,31 @@ class AssistantDialog(QDialog):
         self._mark("绿色预览", "succeeded", "采纳结果以预览里的实际去向为准", 0)
         self._summary(sanitize_text(note, 80))
 
+    def _count_draft_edits(self) -> int:
+        edits = 0
+        for index, row in enumerate(self._draft_rows):
+            direction = self.draft_table.cellWidget(index, 2)
+            category = self.draft_table.cellWidget(index, 3)
+            adopt = self.draft_table.cellWidget(index, 5)
+            original_direction = row.get("direction") if row.get("direction") in {"课程", "竞赛", "项目", "校园事务", "待定"} else "待定"
+            if isinstance(direction, QComboBox) and direction.currentText() != original_direction:
+                edits += 1
+            if isinstance(category, QLineEdit) and category.text().strip() != str(row.get("category") or ""):
+                edits += 1
+            if isinstance(adopt, QCheckBox) and adopt.isChecked() != bool(row.get("adopt")):
+                edits += 1
+        return edits
+
+    def _remember_edits(self, count: int) -> None:
+        task = self._current()
+        if task is None or count <= 0:
+            return
+        task["manual_edits"] = int(task.get("manual_edits") or 0) + count
+        self._persist()
+
     def _withdraw(self) -> None:
+        if self._draft_rows:
+            self._remember_edits(1)
         self._clear_draft()
         self.status.setText("草案已撤回。预览没有改动。")
         self._mark("整理草案", "cancelled", "用户撤回，没有写入预览", 0)
@@ -704,12 +911,15 @@ class AssistantDialog(QDialog):
         self.btn_adopt.setEnabled(False)
         self.btn_withdraw.setEnabled(False)
 
-    def _show_hits(self, hits: list[dict]) -> None:
+    def _clear_hits(self) -> None:
         while self.hit_row.count():
             item = self.hit_row.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+
+    def _show_hits(self, hits: list[dict]) -> None:
+        self._clear_hits()
         for hit in hits or []:
             rel = hit.get("rel_path") or ""
             label = hit.get("name") or rel
@@ -835,8 +1045,16 @@ class AssistantDialog(QDialog):
         if hasattr(self.host, "on_execute"):
             self.host.on_execute()
 
+    def note_recovery(self, text: str) -> None:
+        task = self._current()
+        if task is None:
+            return
+        task["recovery"] = sanitize_text(text, 120)
+        self._persist()
+
     def _undo(self) -> None:
         self._mark("历史及撤销", "succeeded", "打开现有撤销确认", 0)
+        self.note_recovery("已打开现有撤销确认。文件是否回到原处，以那个窗口的结果为准。")
         self.status.setText("撤销走现有历史。若批次被中断，按窗口里的提示先核对恢复。")
         if hasattr(self.host, "on_undo"):
             self.host.on_undo()
@@ -972,9 +1190,11 @@ class AssistantDialog(QDialog):
 
     def _persist(self) -> None:
         try:
-            self.store.save(self.tasks)
+            self.store.save(self.tasks, self.templates)
         except OSError:
             self.status.setText("任务记录这次没能写入本机应用数据目录。当前窗口里的内容还在。")
+            return
+        self._refresh_usage()
 
 
 def _escape(text: str) -> str:

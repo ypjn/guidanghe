@@ -34,6 +34,9 @@ from assistant_core import (  # noqa: E402
     classify_intent, explain_files, find_in_space, payload_from_snapshot,
     same_scope, stamp_files,
 )
+from assistant_tasks import (  # noqa: E402
+    BUILTIN_TEMPLATES, public_template, usage_summary, usage_text,
+)
 from assistant_core import SendSnapshot  # noqa: E402
 from classification_config import default_config  # noqa: E402
 from config_dialog import ClassificationConfigDialog  # noqa: E402
@@ -457,6 +460,127 @@ def lifecycle() -> int:
     return 0
 
 
+def test_template_record_strips_files_and_secrets():
+    saved = public_template({
+        "title": "整理",
+        "request": "归到课程 sk-abcdefg123456",
+        "kind": "space",
+        "scope_space_id": "space-a",
+        "scope_label": "课程",
+        "refs": [{"name": "过期文件.txt", "rel_path": "过期文件.txt"}],
+        "excerpt": "流水线冒险",
+    })
+    packed = json.dumps(saved, ensure_ascii=False)
+    check("template strips secret", "sk-" not in packed, packed)
+    check("template strips files", "refs" not in saved and "过期文件" not in packed and "流水线冒险" not in packed)
+    summary = usage_summary([
+        {"state": "succeeded", "manual_edits": 2, "recovery": "", "steps": [{"elapsed_ms": 40}]},
+        {"state": "failed", "manual_edits": 1, "recovery": "撤销已把文件放回原处", "steps": [{"elapsed_ms": 10}]},
+    ])
+    check(
+        "usage counts",
+        summary["finished"] == 2 and summary["succeeded"] == 1
+        and summary["manual_edits"] == 3 and summary["duration_ms"] == 50
+        and summary["recovery"] == "撤销已把文件放回原处",
+        str(summary),
+    )
+    check("usage text", "成功 1 次" in usage_text(summary) and "人工改动 3 处" in usage_text(summary))
+
+
+def test_templates_use_current_files():
+    root = tempfile.mkdtemp(prefix="wb_tpl_")
+    plan = sample_plan(root)
+    window = MainWindow()
+    window.path_edit.setText(root)
+    window.current_plan = plan
+    window._plan_valid = True
+    window._populate_table(plan)
+    calls = []
+    assistant_dialog.chat_completion = lambda *args, **kwargs: calls.append(args) or "不要移动"
+    window._ai_settings = ready_settings()
+    assistant = window.on_global_assistant()
+    app.processEvents()
+    assistant.tasks.clear()
+    assistant.templates.clear()
+    assistant._current_id = ""
+    assistant._persist()
+    assistant.new_task()
+    buttons = [button.text() for button in assistant.task_panel.findChildren(type(assistant.btn_save_template))]
+    check("builtin course", "按课程整理新增文件" in buttons, str(buttons))
+    check("builtin pending", "复核待定项" in buttons, str(buttons))
+
+    assistant.input.setText("怎么撤销")
+    assistant.send()
+    assistant.save_current_template()
+    check("help is not a template", "先不保存" in assistant.status.text(), assistant.status.text())
+
+    assistant.new_task()
+    assistant.input.setText("找出与「极限」有关的资料")
+    assistant.send()
+    assistant.new_task()
+    assistant.input.setText("找出与「极限」有关的资料")
+    assistant.send()
+    check("repeat noticed", "出现了 2 次" in assistant.usage_label.text(), assistant.usage_label.text())
+    assistant.save_top_repeat()
+    check("saved repeat", "已存成常用任务" in assistant.status.text(), assistant.status.text())
+    assistant.save_current_template()
+    check("no duplicate template", "已经有同样" in assistant.status.text(), assistant.status.text())
+    stored = json.loads(open(assistant.store.path, encoding="utf-8").read())
+    template = stored["templates"][0]
+    check("saved scope only", template["kind"] == "search" and "refs" not in template, str(template))
+    check("saved text only", "过期文件" not in json.dumps(template, ensure_ascii=False))
+
+    template_run = dict(assistant.templates[0])
+    template_run["scope_space_id"] = "other-space"
+    template_run["scope_label"] = "旧空间"
+    template_run["refs"] = [{"name": "过期文件.txt", "rel_path": "过期文件.txt"}]
+    before_calls = len(calls)
+    assistant.run_template(template_run)
+    app.processEvents()
+    text = assistant.transcript.toPlainText()
+    chips = " ".join(
+        assistant.chip_row.itemAt(index).widget().text()
+        for index in range(assistant.chip_row.count())
+        if assistant.chip_row.itemAt(index).widget() is not None
+    )
+    check("space mismatch", "当前空间和保存时不同" in text and "没有沿用" in text, text)
+    check("stale file absent", "过期文件" not in text and "过期文件" not in chips, text + chips)
+    check("rerun does not send", len(calls) == before_calls, str(calls))
+
+    assistant.run_template(BUILTIN_TEMPLATES[1])
+    app.processEvents()
+    pending = window.assistant_pending_files()
+    names = {item.get("name") for item in assistant._refs}
+    check(
+        "review uses current pending",
+        len(assistant._refs) == len(pending) and names == {item.get("name") for item in pending},
+        str(names),
+    )
+    check("review stays local", len(calls) == before_calls, str(len(calls)))
+
+    assistant.run_template(BUILTIN_TEMPLATES[0])
+    app.processEvents()
+    scope_text = assistant.transcript.toPlainText()
+    check(
+        "course lists current files",
+        "这次范围" in scope_text and "实验报告.txt" in scope_text and "极限.txt" in scope_text,
+        scope_text,
+    )
+    check("course does not send", len(calls) == before_calls)
+    assistant.draft_table.cellWidget(0, 2).setCurrentText("课程")
+    assistant.draft_table.cellWidget(0, 3).setText("实验")
+    assistant.draft_table.cellWidget(0, 5).setChecked(True)
+    assistant._remember_edits(assistant._count_draft_edits())
+    assistant.note_recovery("撤销已把文件放回原处")
+    check("manual edits recorded", int(assistant._current()["manual_edits"]) == 3, str(assistant._current()))
+    check(
+        "usage shows edits and recovery",
+        "人工改动 3 处" in assistant.usage_label.text() and "撤销已把文件放回原处" in assistant.usage_label.text(),
+        assistant.usage_label.text(),
+    )
+    window.close()
+
+
 def test_close_does_not_abort():
     env = os.environ.copy()
     env["QT_QPA_PLATFORM"] = "offscreen"
@@ -480,6 +604,8 @@ def main():
     test_guide_keeps_key()
     test_excerpts_do_not_escape()
     test_workbench_flow()
+    test_template_record_strips_files_and_secrets()
+    test_templates_use_current_files()
     test_close_does_not_abort()
     print(f"{len(FAILURES)} failed" if FAILURES else "all passed")
     return 1 if FAILURES else 0
