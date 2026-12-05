@@ -18,7 +18,7 @@ import re
 from datetime import datetime
 from typing import List, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEventLoop, QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView,
     QLabel, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
@@ -155,6 +155,21 @@ def _move_selected(table: QTableWidget, delta: int):
 
 # ======================== 影响预览结果窗口 ========================
 
+class _ConfigSaveWorker(QThread):
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+
+    def run(self):
+        try:
+            self.succeeded.emit(self._fn())
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class ImpactPreviewDialog(QDialog):
     """只读展示试运行结果（不提供任何文件操作）。"""
 
@@ -223,7 +238,8 @@ class ClassificationConfigDialog(QDialog):
                  save_callback=None, worker_registry=None, parent=None,
                  ocr_texts=None, ocr_errors=None, preferences=None,
                  preference_save_callback=None, save_all_callback=None,
-                 preference_ids=None):
+                 preference_ids=None, defer_save: bool = False,
+                 after_persist_callback=None, before_save_callback=None):
         super().__init__(parent)
         self.setWindowTitle(f"推荐模式分类配置 — {os.path.basename(root) or root}")
         self.resize(1080, 720)
@@ -234,6 +250,9 @@ class ClassificationConfigDialog(QDialog):
         self.save_callback = save_callback
         self.preference_save_callback = preference_save_callback
         self.save_all_callback = save_all_callback
+        self.defer_save = bool(defer_save)
+        self.after_persist_callback = after_persist_callback
+        self.before_save_callback = before_save_callback
         # 打开窗口时已存在的偏好 ID：只有这些被用户删除时才删除库里的行，
         # 另一个窗口在此期间新增的偏好不会因为旧快照保存而消失。
         self.loaded_preference_ids = set(preference_ids or [])
@@ -374,6 +393,12 @@ class ClassificationConfigDialog(QDialog):
         self.preview_label.setWordWrap(True)
         bottom.addWidget(self.btn_restore)
         bottom.addWidget(self.btn_preview)
+        self.btn_task_status = QPushButton("查看任务状态")
+        self.btn_task_status.clicked.connect(self._open_task_status)
+        self.btn_assistant = QPushButton("AI 助手")
+        self.btn_assistant.clicked.connect(self._open_assistant)
+        bottom.addWidget(self.btn_task_status)
+        bottom.addWidget(self.btn_assistant)
         bottom.addWidget(self.preview_label, 1)
 
         self.buttons = QDialogButtonBox(
@@ -716,9 +741,18 @@ class ClassificationConfigDialog(QDialog):
             # 配置 JSON 与偏好库一起原子提交：任一步失败都不会留下
             # “报错但新目标已写进 JSON / 空间库”的半成品。
             try:
-                saved = self.save_all_callback(
-                    cfg, prefs, sorted(self.loaded_preference_ids),
-                    self.preferences)
+                if self.defer_save:
+                    if self.before_save_callback is not None:
+                        self.before_save_callback()
+                    saved = self._await_save(lambda: self.save_all_callback(
+                        cfg, prefs, sorted(self.loaded_preference_ids),
+                        self.preferences))
+                    if self.after_persist_callback is not None:
+                        self.after_persist_callback(saved or cfg)
+                else:
+                    saved = self.save_all_callback(
+                        cfg, prefs, sorted(self.loaded_preference_ids),
+                        self.preferences)
             except (ClassificationConfigError, PreferenceError, OSError) as e:
                 QMessageBox.critical(
                     self, "保存失败",
@@ -761,6 +795,44 @@ class ClassificationConfigDialog(QDialog):
                 return
         self.result_config = cfg
         self.accept()
+
+    def _open_task_status(self):
+        host = self.parent()
+        if host is not None and hasattr(host, "on_show_task_status"):
+            host.on_show_task_status()
+
+    def _open_assistant(self):
+        host = self.parent()
+        if host is not None and hasattr(host, "on_global_assistant"):
+            host.on_global_assistant()
+
+    def _await_save(self, fn):
+        loop = QEventLoop(self)
+        holder = {}
+        worker = _ConfigSaveWorker(fn, self)
+        worker.succeeded.connect(lambda value: holder.__setitem__("value", value) or loop.quit())
+        worker.failed.connect(lambda message: holder.__setitem__("error", message) or loop.quit())
+        host = self.parent()
+        task = getattr(host, "task", None) if host is not None else None
+        if task is not None:
+            task.begin("config_save", self.root, phase="保存配置", cancelable=False)
+            if hasattr(host, "_refresh_busy_ui"):
+                host._refresh_busy_ui("保存配置")
+        worker.start()
+        loop.exec()
+        worker.wait(2000)
+        error = holder.get("error", "")
+        if task is not None:
+            if error:
+                task.mark_terminal("failed", error)
+            task.end("config_save")
+            if hasattr(host, "_refresh_task_banner"):
+                host._refresh_task_banner()
+            if hasattr(host, "_refresh_busy_ui"):
+                host._refresh_busy_ui()
+        if error:
+            raise OSError(error)
+        return holder.get("value")
 
     def _set_previewing(self, value: bool):
         self._previewing = value

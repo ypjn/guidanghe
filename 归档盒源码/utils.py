@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from typing import Optional
 
 
@@ -42,19 +43,25 @@ def strip_long_prefix(path: str) -> str:
 
 
 def sha256_file(file_path: str, follow_symlinks: bool = False,
-                cancel_event=None) -> Optional[str]:
+                cancel_event=None, progress_cb=None) -> Optional[str]:
     """
     计算文件的 SHA-256 哈希。
 
-    返回 64 位小写十六进制字符串，或 None（文件不存在/不可读）。
-    cancel_event 若被置位则返回 None（调用方按取消处理）。
+    返回 64 位小写十六进制字符串，或 None（文件不存在/不可读/已取消）。
+    progress_cb(已读字节, 文件大小) 按可验证的字节报告，约每 256 KiB 或 0.2 秒一次。
     """
     if not os.path.exists(win_long_path(file_path)):
         return None
     if os.path.islink(file_path) and not follow_symlinks:
         return None
     try:
+        size = os.path.getsize(win_long_path(file_path))
+    except OSError:
+        size = 0
+    try:
         h = hashlib.sha256()
+        read = 0
+        last_emit = 0.0
         with open(win_long_path(file_path), "rb") as f:
             # 分块读取，避免大文件占满内存；大文件中途可取消
             while True:
@@ -64,8 +71,16 @@ def sha256_file(file_path: str, follow_symlinks: bool = False,
                 if not chunk:
                     break
                 h.update(chunk)
+                read += len(chunk)
+                if progress_cb is not None:
+                    now = time.monotonic()
+                    if read == size or read % (256 * 1024) < 65536 or now - last_emit >= 0.2:
+                        last_emit = now
+                        progress_cb(read, size)
         if cancel_event is not None and cancel_event.is_set():
             return None
+        if progress_cb is not None:
+            progress_cb(read, size)
         return h.hexdigest()
     except (OSError, PermissionError):
         return None

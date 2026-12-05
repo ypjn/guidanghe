@@ -371,6 +371,7 @@ def detect_duplicates(
     progress_total: int = 0,
     known_sha: Optional[Dict[str, str]] = None,
     stats: Optional[dict] = None,
+    byte_cb=None,
 ) -> Tuple[dict, dict]:
     """
     按 (size, SHA-256) 检测内容重复组。
@@ -412,7 +413,16 @@ def detect_duplicates(
             return cached
         if stats is not None:
             stats["sha_computed"] += 1
-        return sha256_file(os.path.join(root, entry.rel_path)) or ""
+
+        def _on_bytes(done, total, rel=entry.rel_path):
+            if byte_cb is not None:
+                byte_cb(rel, done, total)
+
+        return sha256_file(
+            os.path.join(root, entry.rel_path),
+            cancel_event=cancel_event,
+            progress_cb=_on_bytes if byte_cb is not None else None,
+        ) or ""
 
     for size, bucket in size_buckets.items():
         if cancel_event and cancel_event.is_set():
@@ -1364,6 +1374,7 @@ def build_plan(
     known_sha: Optional[Dict[str, str]] = None,
     cache_stats: Optional[dict] = None,
     stage_cb=None,
+    byte_cb=None,
 ) -> OrganizePlan:
     """构造计划。compute_duplicates=False 时跳过 SHA-256（试运行/影响预览用）。
 
@@ -1385,7 +1396,7 @@ def build_plan(
         dup_groups, file_sha_map = detect_duplicates(
             scan_result, cancel_event=cancel_event, progress_cb=progress_cb,
             progress_base=0, progress_total=len(scan_result.files),
-            known_sha=known_sha, stats=stats,
+            known_sha=known_sha, stats=stats, byte_cb=byte_cb,
         )
         if cancel_event and cancel_event.is_set():
             return OrganizePlan(
@@ -1443,6 +1454,7 @@ def generate_plan(
     known_sha: Optional[Dict[str, str]] = None,
     cache_stats: Optional[dict] = None,
     stage_cb=None,
+    byte_cb=None,
 ) -> OrganizePlan:
     """生成正式计划（含 SHA-256 与内容重复检测）。
 
@@ -1456,6 +1468,7 @@ def generate_plan(
         ocr_texts=ocr_texts, ocr_errors=ocr_errors,
         content_texts=content_texts, content_errors=content_errors,
         known_sha=known_sha, cache_stats=cache_stats, stage_cb=stage_cb,
+        byte_cb=byte_cb,
     )
 
 

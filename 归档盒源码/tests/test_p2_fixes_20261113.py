@@ -549,10 +549,10 @@ def t22_gui_busy_table_and_empty_history():
     mw._storage = st
     mw.task.working = True
     mw._set_preview_controls_enabled(True)
-    busy_locked = not mw.table.isEnabled()
+    busy_locked = bool(getattr(mw, "_preview_inputs_locked", False)) and mw.table.isEnabled()
     mw.task.working = False
     mw._set_preview_controls_enabled(True)
-    idle_enabled = mw.table.isEnabled()
+    idle_enabled = mw.table.isEnabled() and not getattr(mw, "_preview_inputs_locked", True)
 
     dlg = main_mod.HistoryDialog(mw, parent=mw)
     empty_text = ""
@@ -577,7 +577,7 @@ def t22_gui_busy_table_and_empty_history():
     fits = (mw.width() <= max(avail.width(), 820)
             and mw.minimumHeight() <= 520)
     ok_ = (busy_locked and idle_enabled and empty_ok and children_closed
-           and filt and col3 == 200 and fits)
+           and filt and col3 == 152 and fits)
     ok("P2-22", "忙碌禁改表格；空历史文案；关闭子窗口；筛选标签；小屏尺寸", ok_,
        f"忙碌锁表={busy_locked} 空闲可用={idle_enabled}\n"
        f"空历史=「{empty_text}」\n子窗口已关={children_closed} "

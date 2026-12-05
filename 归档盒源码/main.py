@@ -40,7 +40,8 @@ if sys.platform == "win32":
         pass
 
 from PySide6.QtCore import (
-    Qt, QThread, Signal, QTimer, QCoreApplication, QEvent, QItemSelectionModel,
+    Qt, QThread, Signal, QTimer, QCoreApplication, QEvent, QEventLoop,
+    QItemSelectionModel,
     QRect, QPoint, QSize, QVariantAnimation, QEasingCurve,
     QIODevice, QSaveFile,
 )
@@ -121,6 +122,7 @@ from ui_theme import (
 )
 from operation_feedback import OperationFeedback, install as install_feedback
 from relation_graph import RelationGraphDialog
+from task_status import TaskLedger, diagnostic_summary, render_status, source_commit, stage_label
 APP_VERSION = APP_VERSION_LABEL
 
 # 右侧说明栏展开后的最小宽度。收起时宽度为 0，对应分隔条不可拖动。
@@ -191,10 +193,24 @@ class TaskContext:
         self.plan_working = False     # 计划生成进行中
         self.cancel_requested = False
         self.cancelable = False
-        self.phase = ""
+        self._phase = ""
         self.progress_cur = 0
         self.progress_total = 0
         self.current_file = ""
+        self.ledger = TaskLedger()
+        self._pending_outcome = ""
+        self._pending_error = ""
+
+    @property
+    def phase(self) -> str:
+        return self._phase
+
+    @phase.setter
+    def phase(self, value: str):
+        self._phase = value or ""
+        ledger = getattr(self, "ledger", None)
+        if ledger is not None:
+            ledger.note(stage_label=self._phase)
 
     # ---- 生命周期 ----
 
@@ -203,12 +219,20 @@ class TaskContext:
         """任务开始：登记类型/根目录/阶段说明。"""
         self.kind = kind
         self.root = root
-        self.phase = phase
         self.cancelable = cancelable
         self.cancel_requested = False
+        self._pending_outcome = ""
+        self._pending_error = ""
         self.progress_cur = 0
         self.progress_total = total
         self.current_file = ""
+        self._phase = phase
+        self.ledger.begin(
+            kind=kind,
+            stage_label=phase,
+            total=total,
+            cancelable=cancelable,
+        )
         if kind == "plan":
             self.plan_working = True
         else:
@@ -228,6 +252,12 @@ class TaskContext:
             self.working = False
             self.plan_working = False
         if kind is None or self.kind == kind:
+            outcome = self._pending_outcome or (
+                "cancelled" if self.cancel_requested else "completed")
+            self.ledger.finish(outcome, self._pending_error)
+            self._pending_outcome = ""
+            self._pending_error = ""
+        if kind is None or self.kind == kind:
             self.kind = None
             self.cancelable = False
             self.cancel_requested = False
@@ -241,9 +271,15 @@ class TaskContext:
         self.progress_total = total
         if fname:
             self.current_file = fname
+        self.ledger.note(current=cur, total=total if total else None)
+
+    def mark_terminal(self, outcome: str, error: str = ""):
+        self._pending_outcome = outcome
+        self._pending_error = error or ""
 
     def request_cancel(self):
         self.cancel_requested = True
+        self.ledger.request_cancel()
 
     # ---- 查询 ----
 
@@ -316,10 +352,50 @@ def _log_worker_failure(task: str, e: BaseException) -> None:
         + "".join(traceback.format_exception(type(e), e, e.__traceback__)))
 
 
+def prepare_preference_snapshot(root: str, config):
+    """在后台读取并迁移偏好。不碰界面对象。"""
+    notes = []
+    inserted = 0
+    try:
+        inserted = ensure_migrated(root, config)
+    except Exception as exc:
+        notes.append(f"本空间偏好库不可用：{exc}")
+    effective, read_note = effective_preferences_resilient(root)
+    for part in (read_note or "").split("；"):
+        part = part.strip()
+        if part and part not in notes:
+            notes.append(part)
+    if config is not None:
+        config.long_term_rules = []
+    return {
+        "available": True,
+        "note": "；".join(notes),
+        "inserted": inserted,
+        "effective": effective,
+        "global_error": read_note or "",
+    }
+
+
+class _FnWorker(QThread):
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+
+    def run(self):
+        try:
+            self.succeeded.emit(self._fn())
+        except Exception as exc:
+            self.failed.emit(_describe_exception(exc))
+
+
 class ScanWorker(QThread):
     """后台扫描线程。进度信号带 seq，旧扫描不能写入新扫描的界面状态。"""
     progress = Signal(int, int, str)        # seq, 已发现文件数, 当前相对路径
     stage = Signal(int, str)                # seq, 阶段说明
+    observe = Signal(int, str, int, int)    # seq, 阶段 id, 当前, 总数
     finished_ok = Signal(int, object)       # seq, ScanResult
     failed = Signal(int, str)               # seq, error
 
@@ -338,18 +414,23 @@ class ScanWorker(QThread):
     def _progress(self, seen: int, current: str):
         self.progress.emit(self.seq, seen, current)
 
+    def _stage(self, stage_id, current=0, total=0):
+        self.stage.emit(self.seq, stage_label(stage_id))
+        self.observe.emit(self.seq, stage_id, int(current or 0), int(total or 0))
+
     def run(self):
         try:
-            self.stage.emit(self.seq, "扫描工作区")
             if self.only_paths:
                 r = scan_paths(self.root_path, self.only_paths,
                                protect_dirs=self.protect_dirs,
                                cancel_event=self.cancel_event,
-                               progress_cb=self._progress)
+                               progress_cb=self._progress,
+                               stage_cb=self._stage)
             else:
                 r = scan_directory(self.root_path, protect_dirs=self.protect_dirs,
                                    cancel_event=self.cancel_event,
-                                   progress_cb=self._progress)
+                                   progress_cb=self._progress,
+                                   stage_cb=self._stage)
             self.finished_ok.emit(self.seq, r)
         except Exception as e:
             _log_worker_failure("扫描", e)
@@ -364,6 +445,8 @@ class PlanWorker(QThread):
     """
     progress = Signal(int, int, int, str)   # seq, current, total, current_filename
     stage = Signal(int, str)                # seq, 阶段说明
+    observe = Signal(int, str, int, int)    # seq, 阶段 id, 当前, 总数
+    bytes_progress = Signal(int, int, int)  # seq, 已读字节, 文件大小
     finished_ok = Signal(int, object)       # seq, OrganizePlan
     cancelled = Signal(int)                 # seq — 用户取消（不返回半成品）
     failed = Signal(int, str)               # seq, error
@@ -374,7 +457,9 @@ class PlanWorker(QThread):
                  ai_settings: AiSettings | None = None, parent=None,
                  scan_cache_entries: dict | None = None,
                  cache_note: str = "", merge_cache: bool = False,
-                 handbook_pack: str = ""):
+                 handbook_pack: str = "",
+                 load_cache: bool = False,
+                 prepare_preferences: bool = False):
         super().__init__(parent)
         self.seq = seq
         self.scan_result = scan_result
@@ -388,6 +473,9 @@ class PlanWorker(QThread):
         self.scan_cache_entries = scan_cache_entries or {}
         self.cache_note = cache_note
         self.merge_cache = merge_cache
+        self.load_cache = load_cache
+        self.prepare_preferences = prepare_preferences
+        self.preference_prep = None
         self.cancel_event = threading.Event()
 
     def request_cancel(self):
@@ -481,6 +569,28 @@ class PlanWorker(QThread):
 
             def _stage(name):
                 self.stage.emit(self.seq, name)
+                from task_status import stage_id_from_label
+                self.observe.emit(self.seq, stage_id_from_label(name), 0, 0)
+
+            def _bytes(rel, done, total):
+                del rel
+                self.bytes_progress.emit(self.seq, int(done or 0), int(total or 0))
+
+            if self.load_cache:
+                _stage("读取缓存")
+                try:
+                    entries, note = scan_cache.load(self.scan_result.root)
+                except Exception as exc:
+                    entries, note = {}, str(exc)
+                self.scan_cache_entries = entries or {}
+                self.cache_note = note or self.cache_note
+                if self.cache_note:
+                    append_startup_log(f"增量缓存：{self.cache_note}")
+                self.observe.emit(self.seq, "cache", len(self.scan_cache_entries), 0)
+            if self.prepare_preferences and self.config is not None:
+                _stage("读取偏好")
+                self.preference_prep = prepare_preference_snapshot(
+                    self.scan_result.root, self.config)
 
             inputs = self._cache_inputs()
             stats = {
@@ -546,6 +656,7 @@ class PlanWorker(QThread):
                 known_sha=inputs["known_sha"],
                 cache_stats=stats,
                 stage_cb=_stage,
+                byte_cb=_bytes,
             )
 
             if self.cancel_event.is_set():
@@ -585,6 +696,8 @@ class PlanWorker(QThread):
                 stats["cache_error"] = str(exc)
                 append_startup_log(f"增量缓存写入失败，本次计划不受影响：{exc}")
             plan.cache_stats = dict(stats)
+            if self.preference_prep is not None:
+                plan.preference_prep = self.preference_prep
             self.finished_ok.emit(self.seq, plan)
         except Exception as e:
             _log_worker_failure("计划生成", e)
@@ -2857,6 +2970,20 @@ class MainWindow(QMainWindow):
         for step_chip in (self.step_pick, self.step_preview, self.step_execute):
             title.addWidget(step_chip)
         title.addStretch(1)
+        self.btn_task_status = QPushButton("查看任务状态")
+        self.btn_task_status.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_task_status.setAccessibleName("查看任务状态")
+        self.btn_task_status.setToolTip("打开当前任务或最近一次任务的状态。不重新扫描。")
+        self.btn_task_status.clicked.connect(self.on_show_task_status)
+        title.addWidget(self.btn_task_status)
+        self.btn_global_ai = QPushButton("AI 助手")
+        self.btn_global_ai.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_global_ai.setAccessibleName("AI 助手")
+        self.btn_global_ai.setToolTip(
+            "问进度、操作说明、当前空间里的文件，或对已选文件给出分类建议。"
+            "没有文件夹也可以问操作说明。")
+        self.btn_global_ai.clicked.connect(self.on_global_assistant)
+        title.addWidget(self.btn_global_ai)
         self.btn_ai_assist = QPushButton("根目录总管家")
         self.btn_ai_assist.setObjectName("aiAssist")
         self.btn_ai_assist.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -3377,6 +3504,28 @@ class MainWindow(QMainWindow):
         self.protect_label.setStyleSheet("color:#475569;font-size:12px;")
         self.protect_label.hide()
         center.addWidget(self.protect_label)
+
+        self.task_banner = QFrame()
+        self.task_banner.setObjectName("taskBanner")
+        task_lay = QVBoxLayout(self.task_banner)
+        task_lay.setContentsMargins(0, 2, 0, 2)
+        task_lay.setSpacing(2)
+        task_head = QHBoxLayout()
+        self.task_headline = QLabel("空闲")
+        self.task_headline.setWordWrap(True)
+        self.task_headline.setStyleSheet(
+            f"color:{PREVIEW_INK};font-weight:650;font-size:13px;")
+        self.btn_task_cancel_inline = QPushButton("请求取消")
+        self.btn_task_cancel_inline.clicked.connect(self.on_cancel_execute)
+        task_head.addWidget(self.task_headline, 1)
+        task_head.addWidget(self.btn_task_cancel_inline)
+        self.task_detail = QLabel("")
+        self.task_detail.setWordWrap(True)
+        self.task_detail.setStyleSheet(f"color:{MUTE};font-size:12px;")
+        task_lay.addLayout(task_head)
+        task_lay.addWidget(self.task_detail)
+        self.task_banner.hide()
+        center.addWidget(self.task_banner)
 
         self.progress_row = QWidget()
         progress_lay = QHBoxLayout(self.progress_row)
@@ -4141,6 +4290,7 @@ class MainWindow(QMainWindow):
         # 按根目录加载推荐模式分类配置（只读；不存在时不创建文件）
         self._load_root_config(root)
         self._load_pack_choice(root)
+        self._bump_assistant_config()
         # 阶段 2：打开整理空间时完成旧 JSON 长期规则的一次性迁移
         self._refresh_preferences(root)
         # 打开或切换到该目录的 Storage
@@ -4237,6 +4387,9 @@ class MainWindow(QMainWindow):
     def on_scan(self):
         if self._close_pending or self._closing:
             return  # 关闭等待期间不启动新的扫描
+        if getattr(self, "_config_io", False):
+            self.statusBar().showMessage("正在读取或保存分类配置，请等这一步结束再扫描。")
+            return
         # S3 / guia F-12：扫描不接受重入，避免两个扫描结果互相覆盖
         if self._working or self._plan_working:
             self.statusBar().showMessage("正在处理，请等当前任务结束后再重新扫描。")
@@ -4290,7 +4443,7 @@ class MainWindow(QMainWindow):
         self._scan_seq_counter += 1
         self._current_scan_seq = self._scan_seq_counter
         seq = self._current_scan_seq
-        self.task.begin("scan", root, phase=phase)
+        self.task.begin("scan", root, phase=phase, cancelable=True)
         self._set_working(True, phase)
 
         # V1.1: 默认保护归档盒源码目录 + 用户手动保护目录
@@ -4314,6 +4467,9 @@ class MainWindow(QMainWindow):
             stage_signal = getattr(self._scan_worker, "stage", None)
             if stage_signal is not None:
                 stage_signal.connect(self._on_scan_stage)
+            observe_signal = getattr(self._scan_worker, "observe", None)
+            if observe_signal is not None:
+                observe_signal.connect(self._on_scan_observe)
             self._refresh_busy_ui(phase)
             self._scan_worker.start()
         except Exception as e:
@@ -4326,6 +4482,17 @@ class MainWindow(QMainWindow):
             return
         self.task.phase = stage
         self.statusBar().showMessage(f"{stage}…")
+        self._refresh_task_banner()
+
+    def _on_scan_observe(self, seq: int, stage_id: str, current: int, total: int):
+        if seq != self._current_scan_seq or self.task.kind != "scan":
+            return
+        self.task.ledger.note(
+            stage_id=stage_id,
+            current=current if current else None,
+            total=total if total else None,
+        )
+        self._refresh_task_banner()
 
     def _on_scan_progress(self, seq: int, seen: int, current: str):
         if seq != self._current_scan_seq:
@@ -4340,6 +4507,7 @@ class MainWindow(QMainWindow):
             self.progress_label.setText(f"已发现 {seen}")
         suffix = f" · {current}" if current else ""
         self.statusBar().showMessage(f"扫描中：已发现 {seen} 个文件{suffix}")
+        self._refresh_task_banner()
 
     def _on_scan_worker_finished(self, seq: int | None = None):
         """扫描线程结束。只清理扫描态，不能覆盖仍在运行的计划生成态。"""
@@ -4443,6 +4611,7 @@ class MainWindow(QMainWindow):
         if seq != self._current_scan_seq:
             return
         root = self.path_edit.text().strip()
+        self.task.mark_terminal("failed", err or "")
         self._discard_plan("扫描失败，旧预览已失效；请排除问题后重新扫描生成新预览")
         # S4 / guia F-25：状态栏说明是哪个目录、失败在扫描阶段
         self.statusBar().showMessage(f"扫描失败（{root or '未选择目录'}）：{err}")
@@ -5755,8 +5924,10 @@ class MainWindow(QMainWindow):
         preference_rows = None
         global_error = ""
         try:
-            ensure_migrated(root, self.classification_config)
-            preference_rows, global_error = list_all_preferences_resilient(root)
+            config_copy = copy.deepcopy(self.classification_config)
+            preference_rows, global_error = self._await_worker(
+                lambda: self._read_config_bundle(root, config_copy),
+                "config_load", "载入配置", root)
         except Exception as e:
             self._preference_note = str(e)
             append_startup_log(f"读取偏好库失败，配置页暂不显示长期偏好：{e}")
@@ -5775,11 +5946,18 @@ class MainWindow(QMainWindow):
                 if preference_rows is not None else None),
             save_all_callback=(
                 (lambda cfg, prefs, original_ids, baseline: (
-                    self._save_config_and_preferences(
+                    self._persist_config_blob(
                         root, cfg, prefs, original_ids=original_ids,
                         baseline=baseline,
                         write_global=not bool(global_error))))
                 if preference_rows is not None else None),
+            before_save_callback=(
+                (lambda: self._assert_config_target(root))
+                if preference_rows is not None else None),
+            after_persist_callback=(
+                (lambda cfg: self._apply_persisted_config(root))
+                if preference_rows is not None else None),
+            defer_save=preference_rows is not None,
             preference_ids=(
                 [p.preference_id for p in preference_rows]
                 if preference_rows is not None else None),
@@ -5806,6 +5984,7 @@ class MainWindow(QMainWindow):
         if os.path.isfile(config_path(root)):
             create_backup(root)
         saved_custom = save_config(root, cfg)
+        self._bump_assistant_config()
         self.classification_config = cfg
         self._config_source = "custom" if saved_custom else "default"
         self._config_error = ""
@@ -5849,6 +6028,32 @@ class MainWindow(QMainWindow):
         self._preferences_available = True
         self._preference_note = ""
 
+    def _assert_config_target(self, root: str):
+        """保存前在界面线程确认窗口没有在关闭，且目录没有被换掉。"""
+        if self._close_pending or self._closing:
+            raise ClassificationConfigError(
+                "窗口正在关闭，未保存分类配置；已生效的规则保持不变。")
+        current = self.path_edit.text().strip()
+        if not current or _norm_root(current) != _norm_root(root):
+            raise ClassificationConfigError(
+                "当前根目录已变化，拒绝把配置写入其他目录。请重新选择目录后再编辑。")
+
+    def _persist_config_blob(self, root: str,
+                             cfg: ClassificationConfig,
+                             preferences: list,
+                             original_ids=None,
+                             write_global: bool = True,
+                             baseline=None):
+        """只写配置和偏好。不读界面控件，失败时由偏好库自己回滚。"""
+        if os.path.isfile(config_path(root)):
+            create_backup(root)
+        persist_preferences(
+            root, preferences, sync_json=True,
+            original_ids=original_ids,
+            write_space=True, write_global=write_global, config=cfg,
+            baseline=baseline)
+        return cfg
+
     def _save_config_and_preferences(self, root: str,
                                      cfg: ClassificationConfig,
                                      preferences: list,
@@ -5861,25 +6066,65 @@ class MainWindow(QMainWindow):
         已经生效”。「按类型」「按课程再按类型」不使用这些长期规则，但配置
         本身仍需保存。
         """
-        if self._close_pending or self._closing:
-            raise ClassificationConfigError(
-                "窗口正在关闭，未保存分类配置；已生效的规则保持不变。")
-        current = self.path_edit.text().strip()
-        if not current or _norm_root(current) != _norm_root(root):
-            raise ClassificationConfigError(
-                "当前根目录已变化，拒绝把配置写入其他目录。请重新选择目录后再编辑。")
-        if os.path.isfile(config_path(root)):
-            create_backup(root)
-        persist_preferences(
-            root, preferences, sync_json=True,
-            original_ids=original_ids,
-            write_space=True, write_global=write_global, config=cfg,
-            baseline=baseline)
+        self._assert_config_target(root)
+        saved = self._persist_config_blob(
+            root, cfg, preferences, original_ids=original_ids,
+            write_global=write_global, baseline=baseline)
+        return self._apply_persisted_config(root) or saved
+
+    def _apply_persisted_config(self, root: str):
+        """保存已经落盘之后，再在界面线程换成新配置。失败的保存不会走到这里。"""
         self._load_root_config(root)
         self._preferences_available = True
         self._preference_note = ""
         self._invalidate_for_config_change()
+        self._bump_assistant_config()
         return self.classification_config
+
+    def _read_config_bundle(self, root: str, config):
+        ensure_migrated(root, config)
+        return list_all_preferences_resilient(root)
+
+    def _bump_assistant_config(self):
+        self._assistant_config_version = int(
+            getattr(self, "_assistant_config_version", 0)) + 1
+
+    def _await_worker(self, fn, kind: str, phase: str, root: str):
+        """把一次磁盘读写放到后台，并用局部事件循环保持窗口可刷新。"""
+        self._config_io = True
+        self.task.begin(kind, root, phase=phase, cancelable=False)
+        self._refresh_busy_ui(phase)
+        self._update_button_states()
+        loop = QEventLoop(self)
+        holder = {}
+        worker = _FnWorker(fn, self)
+        self._config_worker = worker
+
+        def ok(value):
+            holder["value"] = value
+            loop.quit()
+
+        def bad(message):
+            holder["error"] = message
+            loop.quit()
+
+        worker.succeeded.connect(ok)
+        worker.failed.connect(bad)
+        worker.start()
+        loop.exec()
+        worker.wait(2000)
+        error = holder.get("error", "")
+        if error:
+            self.task.mark_terminal("failed", error)
+        self.task.end(kind)
+        self._config_io = False
+        self._config_worker = None
+        self._refresh_busy_ui()
+        self._update_button_states()
+        self._refresh_task_banner()
+        if error:
+            raise OSError(error)
+        return holder.get("value")
 
     def on_search(self):
         from search_dialog import SearchDialog
@@ -6452,12 +6697,8 @@ class MainWindow(QMainWindow):
                 return
             # 深拷贝：后台线程持有固定快照，不引用任何可编辑草稿对象
             plan_config = copy.deepcopy(self.classification_config)
-            # 阶段 2：本空间 / 全局偏好库是长期匹配的唯一来源。
-            # 先完成旧 JSON 一次性迁移；偏好库可用时清空配置里的长期规则，
-            # 避免同一 preference_id 被 JSON 和 SQLite 各应用一次。
-            root_now = self.scan_result.root if self.scan_result else ""
-            if self._refresh_preferences(root_now):
-                plan_config.long_term_rules = []
+            # 偏好迁移和读取改到计划线程里做，避免打开预览前卡住界面。
+            # 快照上的长期规则会在迁移之后清空，避免 JSON 和 SQLite 各用一次。
 
         # 新计划开始后，旧计划立即失效，取消/失败后都不允许执行旧计划
         self._plan_valid = False
@@ -6500,23 +6741,24 @@ class MainWindow(QMainWindow):
         self._update_button_states()
 
         try:
-            cache_entries, cache_note = scan_cache.load(self.scan_result.root)
-            if cache_note:
-                append_startup_log(f"增量缓存：{cache_note}")
             worker = PlanWorker(
                 seq, self.scan_result, mode, self.rules,
                 config=plan_config, ocr_enabled=use_ocr,
                 ai_settings=(self._ai_snapshot() if use_ai else None),
                 parent=self,
-                scan_cache_entries=cache_entries,
-                cache_note=cache_note,
                 merge_cache=(self._plan_scope != "space"),
-                handbook_pack=self._selected_pack())
+                handbook_pack=self._selected_pack(),
+                load_cache=True,
+                prepare_preferences=plan_config is not None)
             self._plan_worker = worker
             self._plan_workers.append(worker)
 
             worker.progress.connect(self._on_plan_progress)
             worker.stage.connect(self._on_plan_stage)
+            if getattr(worker, "observe", None) is not None:
+                worker.observe.connect(self._on_plan_observe)
+            if getattr(worker, "bytes_progress", None) is not None:
+                worker.bytes_progress.connect(self._on_plan_bytes)
             worker.finished_ok.connect(self._on_plan_done)
             worker.cancelled.connect(self._on_plan_cancelled)
             worker.failed.connect(self._on_plan_failed)
@@ -6552,6 +6794,23 @@ class MainWindow(QMainWindow):
             return
         self.task.phase = stage
         self.statusBar().showMessage(f"{stage}…")
+        self._refresh_task_banner()
+
+    def _on_plan_observe(self, seq: int, stage_id: str, current: int, total: int):
+        if seq != self._current_plan_seq or not self._plan_working:
+            return
+        self.task.ledger.note(
+            stage_id=stage_id,
+            current=current if current else None,
+            total=total if total else None,
+        )
+        self._refresh_task_banner()
+
+    def _on_plan_bytes(self, seq: int, read: int, size: int):
+        if seq != self._current_plan_seq or not self._plan_working:
+            return
+        self.task.ledger.note_bytes(read, size)
+        self._refresh_task_banner()
 
     def _on_plan_progress(self, seq: int, cur: int, total: int, fname: str):
         if seq != self._current_plan_seq:
@@ -6562,6 +6821,7 @@ class MainWindow(QMainWindow):
         self._apply_progress(cur, total)
         prefix = self.task.phase or "生成计划"
         self.statusBar().showMessage(f"{prefix}… [{cur}/{total}] {fname}")
+        self._refresh_task_banner()
 
     def _on_plan_done(self, seq: int, plan: OrganizePlan):
         if self._closing or self._close_pending:
@@ -6579,7 +6839,26 @@ class MainWindow(QMainWindow):
         # 只能在计划生成的最后一步应用，不能改 executor 的移动协议；
         # 最终是否移动仍由用户勾选 + 执行确认框决定。
         pref_result = None
-        if self._preferences_available:
+        prep = getattr(plan, "preference_prep", None)
+        if prep is not None:
+            self._preferences_available = bool(prep.get("available"))
+            self._preference_note = prep.get("note") or ""
+            if prep.get("inserted"):
+                append_startup_log(
+                    f"已把 classification_config.json 中的 {prep['inserted']} 条长期规则"
+                    "一次性迁入本空间偏好库；JSON 原内容保持不变。")
+            if prep.get("global_error"):
+                append_startup_log(str(prep["global_error"]) + "；本轮只使用本空间偏好。")
+            if self._preference_note:
+                append_startup_log(self._preference_note + "；本轮不使用 JSON 长期规则。")
+            if self._preferences_available:
+                try:
+                    pref_result = apply_preferences_to_plan(
+                        plan, prep.get("effective") or [], plan.root)
+                except Exception as e:
+                    self._preference_note = str(e)
+                    append_startup_log(f"偏好应用失败，本轮按原有分类显示：{e}")
+        elif self._preferences_available:
             try:
                 effective, global_error = effective_preferences_resilient(plan.root)
                 if global_error:
@@ -6715,6 +6994,7 @@ class MainWindow(QMainWindow):
             return
         if seq != self._current_plan_seq:
             return  # 旧任务的失败信号，不能弹窗污染当前任务
+        self.task.mark_terminal("failed", err or "")
         self._discard_plan("计划生成失败，请点击「重新生成预览」重新生成")
         QMessageBox.critical(self, "归档盒", f"生成计划失败：\n{err}")
 
@@ -6921,6 +7201,8 @@ class MainWindow(QMainWindow):
         if getattr(item, "action_kind", "") == "keep":
             cb.setEnabled(False)
             cb.setToolTip("手动保护，保持原位")
+        if getattr(self, "_preview_inputs_locked", False):
+            cb.setEnabled(False)
         cb.stateChanged.connect(
             lambda state, r=row: self._on_check_changed(r, state))
         cell_widget = QWidget()
@@ -8093,11 +8375,26 @@ class MainWindow(QMainWindow):
                   self.btn_select_visible, self.btn_deselect_visible,
                   self.btn_invert_visible, self.btn_target_tree):
             w.setEnabled(bool(enabled))
-        # S3 / guia F-07：忙碌时表格与行内勾选框都不可改；
-        # 计划失效（但空闲）时表格仍可滚动查看。
+        # 忙碌时预览仍可滚动；勾选和筛选停用，避免改到正在计算的计划。
         busy = (self._working or self._plan_working
                 or self._close_pending or self._closing)
-        self.table.setEnabled(not busy)
+        self._preview_inputs_locked = busy or not bool(enabled)
+        self.table.setEnabled(True)
+        self._sync_preview_checks()
+
+    def _sync_preview_checks(self):
+        locked = bool(getattr(self, "_preview_inputs_locked", False))
+        for row in range(self.table.rowCount()):
+            cell = self.table.cellWidget(row, 0)
+            if cell is None:
+                continue
+            cb = cell.findChild(QCheckBox)
+            if cb is None:
+                continue
+            if "手动保护" in (cb.toolTip() or ""):
+                cb.setEnabled(False)
+                continue
+            cb.setEnabled(not locked)
 
     # ============== 执行 & 撤销 ==============
 
@@ -8208,6 +8505,7 @@ class MainWindow(QMainWindow):
             self.btn_cancel.hide()
             self.btn_cancel.setEnabled(False)
         self._mark_next_action()
+        self._refresh_task_banner()
 
     def _tick_busy(self):
         """S3 / guia F-26：等待期间显示任务名与已等待时长，证明程序还活着。"""
@@ -8226,6 +8524,171 @@ class MainWindow(QMainWindow):
         else:
             label = TASK_KIND_LABELS.get(self.task.kind or "", "任务")
             self.progress_label.setText(f"{label}中 · 已等 {elapsed}s")
+        self._refresh_task_banner()
+
+    def _refresh_task_banner(self):
+        if not hasattr(self, "task_headline"):
+            return
+        now = time.monotonic()
+        self.task.ledger.note_ui(now)
+        view = self.task.ledger.view()
+        head, detail = render_status(view, now)
+        self.task_headline.setText(head)
+        self.task_detail.setText(detail)
+        self.task_banner.setVisible(view.has_task)
+        show_cancel = bool(view.running and view.cancelable and not self._close_pending)
+        self.btn_task_cancel_inline.setVisible(show_cancel)
+        if view.cancel_state == "requested":
+            self.btn_task_cancel_inline.setEnabled(False)
+            self.btn_task_cancel_inline.setText("正在取消")
+        else:
+            self.btn_task_cancel_inline.setEnabled(True)
+            self.btn_task_cancel_inline.setText("请求取消")
+
+    def _show_companion(self, attr: str, factory):
+        dlg = getattr(self, attr, None)
+        if dlg is None:
+            dlg = factory()
+            setattr(self, attr, dlg)
+        modal = QApplication.activeModalWidget()
+        parent = modal if modal is not None and modal is not self else self
+        if dlg.parent() is not parent:
+            dlg.setParent(parent, Qt.WindowType.Window)
+        dlg.setModal(False)
+        if parent is not self and hasattr(parent, "finished"):
+            def restore(parent=parent, dlg=dlg):
+                if dlg.parent() is parent:
+                    dlg.setParent(self, Qt.WindowType.Window)
+                    dlg.hide()
+            parent.finished.connect(restore)
+        if hasattr(dlg, "refresh"):
+            dlg.refresh()
+        elif hasattr(dlg, "refresh_status"):
+            dlg.refresh_status()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def on_show_task_status(self):
+        from task_status_dialog import TaskStatusDialog
+        return self._show_companion("_task_status_dialog", lambda: TaskStatusDialog(self))
+
+    def on_global_assistant(self):
+        from assistant_dialog import AssistantDialog
+        return self._show_companion("_assistant_dialog", lambda: AssistantDialog(self))
+
+    def task_diagnostic(self) -> str:
+        import platform
+        return diagnostic_summary(
+            self.task.ledger.view(),
+            commit=source_commit(),
+            system=platform.platform(),
+            now=time.monotonic(),
+        )
+
+    def assistant_space_id(self) -> str:
+        root = self.path_edit.text().strip() if hasattr(self, "path_edit") else ""
+        if not root or not os.path.isdir(root):
+            return ""
+        try:
+            from index_store import IndexStore
+            store = IndexStore()
+            try:
+                spec = store.find_space_by_root(root)
+            finally:
+                store.close()
+            if spec is not None and getattr(spec, "space_id", ""):
+                return spec.space_id
+        except Exception:
+            pass
+        return "space:" + os.path.normcase(os.path.realpath(root))
+
+    def assistant_config_version(self) -> int:
+        return int(getattr(self, "_assistant_config_version", 0))
+
+    def assistant_settings(self):
+        return getattr(self, "_ai_settings", None)
+
+    def assistant_index_store(self):
+        root = self.path_edit.text().strip() if hasattr(self, "path_edit") else ""
+        if not root:
+            return None
+        try:
+            from index_store import IndexStore
+            store = IndexStore()
+        except Exception:
+            return None
+        try:
+            spec = store.find_space_by_root(root)
+        except Exception:
+            store.close()
+            return None
+        if spec is None:
+            store.close()
+            return None
+        return store
+
+    def assistant_scan_names(self):
+        result = getattr(self, "scan_result", None)
+        if result is None:
+            return []
+        return [entry.rel_path for entry in getattr(result, "files", []) or []]
+
+    def assistant_files(self):
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None or not hasattr(self, "table"):
+            return []
+        model = self.table.selectionModel()
+        rows = sorted({idx.row() for idx in model.selectedRows()}) if model else []
+        files = []
+        for row in rows:
+            if row >= len(plan.items):
+                continue
+            item = plan.items[row]
+            files.append({
+                "file_id": item.file.rel_path,
+                "rel_path": item.file.rel_path,
+                "name": item.file.filename,
+                "size": item.file.size,
+                "target": item.target_rel_path,
+            })
+        return files
+
+    def assistant_navigate(self, action: str):
+        if action == "focus_mode" and hasattr(self, "mode_combo"):
+            self.mode_combo.setFocus()
+        elif action == "open_undo":
+            self.on_history()
+        elif action == "focus_scan" and hasattr(self, "btn_scan"):
+            self.btn_scan.setFocus()
+
+    def assistant_adopt(self, suggestions: list) -> str:
+        from plan_patch import OverrideParams, OverrideValidationError, apply_override_to_plan
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return "当前没有可编辑的预览。"
+        if plan.mode != MODE_BY_DIRECTION_SEMESTER:
+            return "这次建议只在推荐模式的预览里采纳。"
+        allowed = {item.file.rel_path for item in plan.items}
+        if any(item.get("file_id") not in allowed for item in suggestions):
+            return "建议里有当前预览没有的文件，已整批拒绝。"
+        changed = 0
+        for item in suggestions:
+            params = OverrideParams(
+                direction=item.get("direction") or "",
+                semester=item.get("semester") or "",
+                category=item.get("category") or "",
+                inner_path=item.get("inner_path") or "",
+                override_note=item.get("reason") or "",
+            )
+            try:
+                apply_override_to_plan(plan, item["file_id"], params)
+            except OverrideValidationError as exc:
+                return f"建议没有写入预览：{exc}"
+            changed += 1
+        self._populate_table(plan)
+        return f"已把 {changed} 条建议写进本次预览。执行前仍要单独确认。不会写入长期偏好。"
 
     def _set_working(self, working: bool, msg: str = ""):
         self._working = working
