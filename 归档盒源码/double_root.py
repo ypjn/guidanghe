@@ -27,6 +27,28 @@ def _key(path: str) -> str:
     return os.path.normcase(_real(path))
 
 
+def _is_link_like(path: str) -> bool:
+    """符号链接，或 Windows 的目录联接（junction）/其他重解析点。
+
+    Windows 上 os.path.islink() 对 junction 返回 False，单看 islink 会漏掉
+    「目标其实是个目录联接」的情况；这里沿用扫描器里的判定方式。
+    """
+    if os.path.islink(path):
+        return True
+    checker = getattr(os.path, "isjunction", None)
+    if checker is not None:
+        try:
+            if checker(path):
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return getattr(st, "st_reparse_tag", 0) != 0
+
+
 def same_volume(
     left: str, right: str,
     stat_fn: Optional[Callable[[str], object]] = None,
@@ -90,9 +112,9 @@ def validate_destination(
             "请另选一个不重叠的资料库（或把来源单独放出去再整理）。"
         )
 
-    if os.path.islink(target):
+    if _is_link_like(target):
         return (
-            "目标文件夹本身是一个链接，容易指到别处。"
+            "目标文件夹本身是一个链接（或目录联接），容易指到别处。"
             "请选链接真正指向的那个文件夹。"
         )
 

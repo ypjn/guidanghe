@@ -17,7 +17,7 @@ from planner import (
     build_plan, plan_target_base, retarget_plan,
 )
 from double_root import (
-    is_within, same_volume, validate_destination,
+    _is_link_like, is_within, same_volume, validate_destination,
 )
 
 
@@ -70,6 +70,26 @@ class DestinationValidationTests(unittest.TestCase):
         reason = validate_destination(self.source, self.target, stat_fn=fake_stat)
         self.assertIn("另一块磁盘", reason)
         self.assertIn("跨卷", reason)
+
+    def test_rejects_linked_target(self):
+        """目标本身是符号链接（Windows 上是目录联接）时要求选真实文件夹。"""
+        link = os.path.join(self.root, "目标链接")
+        try:
+            os.symlink(self.target, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("当前文件系统不支持建目录符号链接")
+        reason = validate_destination(self.source, link)
+        self.assertIn("链接", reason)
+        self.assertIn("真正指向", reason)
+
+    def test_link_like_helper_marks_links_not_plain_dirs(self):
+        self.assertFalse(_is_link_like(self.target))
+        link = os.path.join(self.root, "普通链接")
+        try:
+            os.symlink(self.target, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("当前文件系统不支持建目录符号链接")
+        self.assertTrue(_is_link_like(link))
 
     def test_same_volume_is_injectable_and_tolerant(self):
         self.assertTrue(same_volume(
