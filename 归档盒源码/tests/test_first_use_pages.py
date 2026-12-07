@@ -1,0 +1,336 @@
+"""新手主线：首页主操作与整页去向选择。
+
+覆盖 DestinationPage 的纯界面状态：
+- 来源显示 + 两张等权重卡片（第二张标注下一批）
+- 点卡片 / 返回 / 重试信号
+- 扫描阶段、已找到多少、当前文件
+- 停止申请与已停止分开
+- 最后更新时间文案（进度久未刷新）
+- 失败状态可重试
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["ARCHIVEBOX_APP_DIR"] = tempfile.mkdtemp(prefix="archivebox_first_use_")
+os.environ["ARCHIVEBOX_LOG_DIR"] = os.path.join(
+    os.environ["ARCHIVEBOX_APP_DIR"], "logs")
+os.makedirs(os.environ["ARCHIVEBOX_LOG_DIR"], exist_ok=True)
+
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from first_use import DestinationPage, format_last_update
+
+import main  # noqa: E402
+
+
+class DestinationPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.page = DestinationPage()
+        self.page.resize(1000, 700)
+        self.page.show()
+        QTest.qWait(5)
+        self.signals = []
+        self.page.backRequested.connect(lambda: self.signals.append("back"))
+        self.page.destinationChosen.connect(
+            lambda key: self.signals.append(f"choose:{key}"))
+        self.page.stopRequested.connect(lambda: self.signals.append("stop"))
+        self.page.retryRequested.connect(lambda: self.signals.append("retry"))
+
+    def tearDown(self):
+        self.page.hide()
+        self.page.deleteLater()
+        self.app.processEvents()
+
+    def test_choice_page_shows_source_and_two_equal_cards(self):
+        self.page.set_source("/tmp/课程资料")
+        self.page.show_choice()
+        title = self.page.title_label.text()
+        self.assertIn("整理后的文件放在哪里", title)
+        self.assertIn("课程资料", self.page.source_label.text())
+        self.assertIn("当前文件夹", self.page.card_same.text())
+        self.assertIn("其他文件夹", self.page.card_other.text())
+        self.assertGreaterEqual(self.page.card_same.minimumHeight(), 88)
+        self.assertEqual(self.page.card_same.minimumHeight(),
+                         self.page.card_other.minimumHeight())
+        self.assertTrue(self.page.card_same.isVisible())
+        self.assertTrue(self.page.card_other.isVisible())
+        self.assertIn("下一批", self.page.card_other.text())
+
+    def test_choice_click_emits_destination_and_back(self):
+        self.page.set_source("/tmp/来源")
+        self.page.show_choice()
+        QTest.mouseClick(self.page.card_same, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(self.page.card_other, Qt.MouseButton.LeftButton)
+        self.assertIn("choose:same", self.signals)
+        self.assertIn("choose:other", self.signals)
+        QTest.mouseClick(self.page.btn_back, Qt.MouseButton.LeftButton)
+        self.assertIn("back", self.signals)
+
+    def test_scanning_state_reports_stage_and_found(self):
+        self.page.set_source("/tmp/来源")
+        self.page.show_scanning()
+        self.assertTrue(self.page.scan_panel.isVisible())
+        self.page.update_scan("正在读取文件夹", 7, "课程/a.txt")
+        self.assertIn("读取文件夹", self.page.stage_label.text())
+        self.assertIn("已找到 7 个", self.page.found_label.text())
+        self.assertIn("课程/a.txt", self.page.current_label.text())
+        self.assertTrue(self.page.btn_stop.isVisible())
+        self.assertTrue(self.page.btn_stop.isEnabled())
+        QTest.mouseClick(self.page.btn_stop, Qt.MouseButton.LeftButton)
+        self.assertIn("stop", self.signals)
+        self.assertFalse(self.page.btn_stop.isEnabled())
+
+    def test_stop_requested_and_stopped_are_distinct(self):
+        self.page.show_scanning()
+        self.page.mark_stop_requested()
+        self.assertIn("已申请停止", self.page.stage_label.text())
+        self.page.mark_stopped("扫描已停止，没有生成预览。")
+        self.assertTrue(self.page.stopped_label.isVisible())
+        self.assertIn("已停止", self.page.stopped_label.text())
+        self.assertFalse(self.page.btn_stop.isVisible())
+        self.assertTrue(self.page.btn_retry.isVisible())
+
+    def test_last_update_text_distinguishes_slow_progress(self):
+        self.assertNotIn("最后更新", format_last_update(0.5, "10:00:01"))
+        text = format_last_update(9, "10:00:01")
+        self.assertIn("最后更新 10:00:01", text)
+        self.assertIn("9 秒前", text)
+
+    def test_failed_state_has_retry(self):
+        self.page.show_scanning()
+        self.page.mark_failed("打不开这个文件夹")
+        self.assertTrue(self.page.stopped_label.isVisible())
+        self.assertIn("打不开这个文件夹", self.page.stopped_label.text())
+        self.assertTrue(self.page.btn_retry.isVisible())
+        QTest.mouseClick(self.page.btn_retry, Qt.MouseButton.LeftButton)
+        self.assertIn("retry", self.signals)
+
+
+
+class MainWindowFirstUseTests(unittest.TestCase):
+    """主窗口接线：首页主操作、整页去向、两张卡片、拖入同一入口。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        import main
+        self.main = main
+        self.root = tempfile.mkdtemp(prefix="archivebox_src_")
+        with open(os.path.join(self.root, "笔记.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("第一章 极限 导数")
+        self.window = main.MainWindow()
+        self.window.resize(1280, 800)
+        self.window.show()
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def _choose(self, path):
+        with patch.object(self.main, "choose_system_folder",
+                          return_value=path):
+            self.window.on_browse()
+        self.app.processEvents()
+
+    def test_home_has_pick_folder_primary_action(self):
+        window = self.window
+        self.assertTrue(window.btn_home_primary.isVisible())
+        self.assertEqual(window.btn_home_primary.text(), "选择文件夹")
+        self.assertIn("先看预览，确认后才移动文件",
+                      window.home_empty_subtitle.text())
+        self.assertIn("拖入文件夹", window.home_empty_hint.text())
+
+    def test_choosing_folder_opens_destination_page(self):
+        window = self.window
+        self._choose(self.root)
+        self.assertTrue(window.destination_page.isVisible())
+        self.assertEqual(window.destination_page.state(), "choice")
+        self.assertIn(os.path.basename(self.root),
+                      window.destination_page.source_label.text())
+        # 来源保留，且还没有开始扫描
+        self.assertEqual(window.path_edit.text(), self.root)
+        self.assertIsNone(window.scan_result)
+        # 返回后回到首页，主操作仍在
+        window.destination_page.btn_back.click()
+        self.app.processEvents()
+        self.assertFalse(window.destination_page.isVisible())
+        self.assertTrue(window.btn_home_primary.isVisible())
+
+    def test_card_same_starts_scan_and_stays_on_page(self):
+        window = self.window
+        self._choose(self.root)
+        calls = []
+        window.on_scan = lambda: calls.append("scan")
+        window.destination_page.card_same.clicked.emit()
+        self.app.processEvents()
+        self.assertEqual(calls, ["scan"])
+        self.assertTrue(window.destination_page.isVisible())
+        self.assertEqual(window.destination_page.state(), "scanning")
+
+    def test_card_other_is_gated_and_keeps_source(self):
+        window = self.window
+        self._choose(self.root)
+        other = tempfile.mkdtemp(prefix="archivebox_other_")
+        messages = []
+        with patch.object(self.main, "choose_system_folder",
+                          return_value=other), \
+                patch.object(self.main.QMessageBox, "information",
+                             side_effect=lambda *a, **k: messages.append(a)):
+            window.destination_page.card_other.clicked.emit()
+        self.app.processEvents()
+        self.assertEqual(len(messages), 1)
+        joined = "\n".join(str(part) for part in messages[0])
+        self.assertIn("第二批", joined)
+        self.assertIn("没有移动", joined)
+        self.assertEqual(window.path_edit.text(), self.root)
+        self.assertIsNone(window.scan_result)
+        self.assertTrue(window.destination_page.isVisible())
+
+    def test_card_other_cancel_keeps_page_and_source(self):
+        window = self.window
+        self._choose(self.root)
+        with patch.object(self.main, "choose_system_folder",
+                          return_value=""):
+            window.destination_page.card_other.clicked.emit()
+        self.app.processEvents()
+        self.assertTrue(window.destination_page.isVisible())
+        self.assertEqual(window.destination_page.state(), "choice")
+        self.assertEqual(window.path_edit.text(), self.root)
+
+    def test_drop_single_folder_uses_same_entry(self):
+        from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDropEvent
+        window = self.window
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(self.root)])
+        event = QDropEvent(
+            QPointF(20.0, 20.0), Qt.DropAction.CopyAction, mime,
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        window.dropEvent(event)
+        self.app.processEvents()
+        self.assertTrue(window.destination_page.isVisible())
+        self.assertEqual(window.destination_page.state(), "choice")
+        self.assertEqual(os.path.realpath(window.path_edit.text()),
+                         os.path.realpath(self.root))
+
+    def test_scan_then_preview_hides_destination_page(self):
+        """真实扫描 + 生成预览：整页显示进度，预览出来后自动收起。"""
+        window = self.window
+        self._choose(self.root)
+        with patch.object(self.main, "ScanNoticeDialog"):
+            window.destination_page.card_same.clicked.emit()
+            done = _wait_until(
+                lambda: window.current_plan is not None and window._plan_valid,
+                self.app, timeout=20.0)
+        self.assertTrue(done, "扫描/生成预览没有在 20 秒内完成")
+        self.assertFalse(window.destination_page.isVisible())
+        self.assertGreater(window.table.rowCount(), 0)
+
+
+class PreviewSummaryTests(unittest.TestCase):
+    """预览上方摘要、主按钮数量、确认框里的完整目标与「留在原处」。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        import main
+        self.main = main
+        self.root = tempfile.mkdtemp(prefix="archivebox_summary_")
+        with open(os.path.join(self.root, "高等数学笔记.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("第一章 极限 导数 第二章 积分")
+        with open(os.path.join(self.root, "随手记.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("随手记")
+        self.window = main.MainWindow()
+        self.window.resize(1280, 800)
+        self.window.show()
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+
+    def _load_plan(self):
+        from scanner import scan_directory
+        from planner import generate_plan
+        window = self.window
+        window.path_edit.setText(self.root)
+        window.btn_scan.setEnabled(True)
+        self.assertTrue(window._reset_for_new_dir(self.root))
+        result = scan_directory(self.root)
+        plan = generate_plan(result, window.mode, window.rules)
+        window.scan_result = result
+        window.current_plan = plan
+        window._plan_valid = True
+        window._populate_table(plan, reset_filters=True)
+        window._update_plan_counts()
+        window._update_button_states()
+        self.app.processEvents()
+        return plan
+
+    def test_summary_shows_source_target_and_files_still_here(self):
+        plan = self._load_plan()
+        self.assertTrue(self.window.plan_summary_label.isVisible())
+        text = self.window.plan_summary_label.text()
+        self.assertIn("目前文件还在原处", text)
+        self.assertIn("来源：", text)
+        self.assertIn(os.path.join(self.root, self.main.TARGET_ROOT), text)
+
+    def test_primary_button_counts_the_files_that_will_move(self):
+        plan = self._load_plan()
+        self.assertEqual(self.window.btn_execute.text(),
+                         f"整理这 {plan.selected_count} 个文件")
+
+    def test_confirm_dialog_shows_full_target_and_staying_files(self):
+        plan = self._load_plan()
+        dialog = self.main.ExecuteConfirmDialog(plan.root, plan)
+        try:
+            labels = [w.text() for w in dialog.findChildren(self.main.QLabel)]
+        finally:
+            dialog.deleteLater()
+        joined = "\n".join(labels)
+        self.assertIn("整理到：", joined)
+        self.assertIn(os.path.join(self.root, self.main.TARGET_ROOT), joined)
+        self.assertIn("会移动：", joined)
+        self.assertIn("留在原处：", joined)
+
+
+def _wait_until(predicate, app, timeout=10.0):
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if predicate():
+            return True
+        QTest.qWait(20)
+    app.processEvents()
+    return predicate()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
