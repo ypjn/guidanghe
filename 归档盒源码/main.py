@@ -129,6 +129,9 @@ from preview_names import shortest_unique_names, wrap_path_for_tip
 from preview_groups import (
     STAY_GROUP_KEY, build_groups, format_group_label, group_key_for_item,
 )
+from conflict_dialog import (
+    ACTION_APPLY, ACTION_KEEP, ConflictDialog,
+)
 from relation_graph import RelationGraphDialog
 from task_status import TaskLedger, diagnostic_summary, render_status, source_commit, stage_label
 APP_VERSION = APP_VERSION_LABEL
@@ -3914,6 +3917,19 @@ class MainWindow(QMainWindow):
             "padding:8px 10px;border-radius:6px;")
         self.inspector_note.hide()
         insp.addWidget(self.inspector_note)
+        self.inspector_conflict_actions = QWidget()
+        conflict_actions = QHBoxLayout(self.inspector_conflict_actions)
+        conflict_actions.setContentsMargins(0, 0, 0, 0)
+        self.btn_conflict_compare = QPushButton("查看两个文件")
+        self.btn_conflict_compare.setToolTip(
+            "目标文件夹里已有同名文件：对照两个文件的位置、大小和修改时间，"
+            "可以改名、换去向，或留在原处。")
+        self.btn_conflict_compare.clicked.connect(
+            self._on_inspector_conflict_clicked)
+        conflict_actions.addWidget(self.btn_conflict_compare)
+        conflict_actions.addStretch(1)
+        self.inspector_conflict_actions.hide()
+        insp.addWidget(self.inspector_conflict_actions)
         self.btn_override_selected = QPushButton("修改这一行")
         self.btn_override_selected.setToolTip(
             "改这一个文件的分类。只对本次预览生效，重新扫描或切换文件夹后恢复自动分类。\n"
@@ -4150,6 +4166,7 @@ class MainWindow(QMainWindow):
             self.inspector_ocr_cap.hide()
             self.inspector_ocr.hide()
             self.inspector_note.hide()
+            self.inspector_conflict_actions.hide()
             self._set_inspector_open(len(rows) > 1)
             return
         self._set_inspector_open(True)
@@ -4188,8 +4205,10 @@ class MainWindow(QMainWindow):
             self.inspector_note.setText(
                 "同名文件已经存在。整理时改名，不覆盖原来的文件。")
             self.inspector_note.show()
+            self.inspector_conflict_actions.show()
         else:
             self.inspector_note.hide()
+            self.inspector_conflict_actions.hide()
 
     @staticmethod
     def _set_inspector_detail(label: QLabel, text: str):
@@ -7540,10 +7559,11 @@ class MainWindow(QMainWindow):
         self._materialize_plan_window()
 
     def _clear_plan_row(self, row: int) -> None:
-        widget = self.table.cellWidget(row, 0)
-        if widget is not None:
-            self.table.removeCellWidget(row, 0)
-            widget.deleteLater()
+        for col in (0, 4):
+            widget = self.table.cellWidget(row, col)
+            if widget is not None:
+                self.table.removeCellWidget(row, col)
+                widget.deleteLater()
         for col in range(1, self.table.columnCount()):
             self.table.takeItem(row, col)
 
@@ -7771,14 +7791,47 @@ class MainWindow(QMainWindow):
         self.table.setItem(row, 3, reason)
 
         status_text = self._plan_row_status(item)
-        st = QTableWidgetItem(status_text)
-        if row_color is not None:
-            st.setBackground(row_color)
-        elif pending:
-            st.setBackground(QColor("#FFF7ED"))
+        old_status_widget = self.table.cellWidget(row, 4)
+        if old_status_widget is not None:
+            self.table.removeCellWidget(row, 4)
+            old_status_widget.deleteLater()
         if item.conflict_with_existing:
-            st.setForeground(Qt.red)
-        self.table.setItem(row, 4, st)
+            # 冲突就在所在行处理：状态格给出「将改名」和行内入口。
+            status_widget = QWidget()
+            status_layout = QHBoxLayout(status_widget)
+            status_layout.setContentsMargins(2, 0, 2, 0)
+            status_layout.setSpacing(4)
+            status_label = QLabel("将改名")
+            status_label.setStyleSheet(
+                f"color:{RIBBON};font-size:12px;font-weight:600;")
+            status_label.setToolTip(
+                "目标文件夹里已有同名文件；打开对照可以改名、换去向，"
+                "或留在原处。")
+            btn_compare = QPushButton("查看两个文件")
+            btn_compare.setObjectName("conflictInlineAction")
+            btn_compare.setStyleSheet(
+                "QPushButton{min-height:20px;padding:1px 8px;font-size:11.5px;"
+                f"color:{PREVIEW_ACCENT};background:#FFFFFF;"
+                f"border:1px solid {PREVIEW_LINE};border-radius:5px;}}"
+                f"QPushButton:hover{{background:{PREVIEW_TINT};}}")
+            btn_compare.setToolTip(
+                "对照这个文件和目标文件夹里已有的同名文件"
+                "（位置 / 大小 / 修改时间）")
+            btn_compare.clicked.connect(
+                lambda _checked=False, it=item: self._open_conflict_row(it))
+            status_layout.addWidget(status_label)
+            status_layout.addWidget(btn_compare)
+            if row_color is not None:
+                status_widget.setStyleSheet(
+                    f"background:{row_color.name()};")
+            self.table.setCellWidget(row, 4, status_widget)
+        else:
+            st = QTableWidgetItem(status_text)
+            if row_color is not None:
+                st.setBackground(row_color)
+            elif pending:
+                st.setBackground(QColor("#FFF7ED"))
+            self.table.setItem(row, 4, st)
 
         size_item = QTableWidgetItem(item.file.size_display)
         size_item.setData(Qt.UserRole, item.file.size)
@@ -8106,6 +8159,168 @@ class MainWindow(QMainWindow):
 
     def on_skip_ambiguity(self):
         self.skip_ambiguity()
+
+    # ============== 同名文件在所在行处理（第一批细节②） ==============
+
+    def _conflict_selected_item(self):
+        plan = self.current_plan
+        if plan is None:
+            return None
+        rows = {index.row() for index in self.table.selectedIndexes()}
+        if len(rows) != 1:
+            return None
+        row = next(iter(rows))
+        if not (0 <= row < len(plan.items)) or self.table.isRowHidden(row):
+            return None
+        return plan.items[row]
+
+    def _on_inspector_conflict_clicked(self) -> None:
+        self._open_conflict_row(getattr(self, "_inspector_item", None))
+
+    def _conflict_existing_path(self, item) -> str:
+        """目标文件夹里已有的同名文件：用原文件名放在计划目录下。"""
+        plan = self.current_plan
+        root = plan.root if plan is not None else self.path_edit.text().strip()
+        rel = str(getattr(item, "target_rel_path", "") or "")
+        filename = str(getattr(item.file, "filename", "") or "")
+        if not root or not filename:
+            return ""
+        dir_rel = os.path.dirname(rel)
+        return os.path.normpath(os.path.join(root, dir_rel, filename))
+
+    def _conflict_target_dirs(self, item) -> list:
+        """对照时可以换到的去向：这一行当前目录 + 这一批里出现过的目录。"""
+        dirs = []
+        seen = set()
+        current = str(getattr(item, "target_dir_rel", "") or "")
+        if current:
+            dirs.append(current)
+            seen.add(os.path.normcase(current))
+        plan = self.current_plan
+        for other in (plan.items if plan is not None else []):
+            rel = str(getattr(other, "target_dir_rel", "") or "")
+            if not rel:
+                continue
+            key = os.path.normcase(rel)
+            if key in seen:
+                continue
+            seen.add(key)
+            dirs.append(rel)
+        return dirs
+
+    def _conflict_taken_targets(self, item) -> list:
+        plan = self.current_plan
+        if plan is None:
+            return []
+        taken = []
+        for other in plan.items:
+            if other is item:
+                continue
+            rel = str(getattr(other, "target_rel_path", "") or "")
+            if rel:
+                taken.append(rel)
+        return taken
+
+    def _conflict_target_taken(self, plan, item, rel: str) -> bool:
+        key = os.path.normcase(rel)
+        for other in plan.items:
+            if other is item:
+                continue
+            if os.path.normcase(str(
+                    getattr(other, "target_rel_path", "") or "")) == key:
+                return True
+        try:
+            return os.path.exists(os.path.join(plan.root, rel))
+        except OSError:
+            return False
+
+    def _open_conflict_row(self, item=None) -> bool:
+        """打开这一行的同名文件对照；只改计划，不移动任何文件。"""
+        if (self._close_pending or self._closing
+                or self._working or self._plan_working):
+            self.statusBar().showMessage("正在处理，暂时不能修改这一行。")
+            return False
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            self.statusBar().showMessage("预览已经失效；请先重新生成预览。")
+            return False
+        if item is None:
+            item = self._conflict_selected_item()
+        if item is None:
+            self.statusBar().showMessage(
+                "先在表格里选中那一行同名文件，再打开对照。")
+            return False
+        if not getattr(item, "conflict_with_existing", False):
+            self.statusBar().showMessage("这一行没有同名文件要处理。")
+            return False
+        source = self._abs_current_path(item)
+        existing = self._conflict_existing_path(item)
+        planned = self._abs_target_path(item)
+        if not source or not existing or not planned:
+            self.statusBar().showMessage(
+                "这一行的位置信息还不完整，暂时不能对照。")
+            return False
+        dialog = ConflictDialog(
+            source_path=source,
+            existing_path=existing,
+            planned_path=planned,
+            root=plan.root,
+            target_dirs=self._conflict_target_dirs(item),
+            current_dir_rel=item.target_dir_rel,
+            current_filename=item.target_filename,
+            taken_paths=self._conflict_taken_targets(item),
+            parent=self,
+        )
+        dialog.exec()
+        choice = dialog.choice()
+        action = choice.get("action")
+        if action == ACTION_KEEP:
+            return self._conflict_keep(item)
+        if action == ACTION_APPLY:
+            return self._apply_conflict_edit(item, choice)
+        self.statusBar().showMessage("已取消处理；这一行没有变化。")
+        return False
+
+    def _conflict_keep(self, item) -> bool:
+        if (self._close_pending or self._closing
+                or self._working or self._plan_working):
+            return False
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return False
+        updated = skip_plan_item(plan, item.file.rel_path)
+        if updated is None:
+            return False
+        self._after_plan_mutation(
+            f"已把「{updated.file.filename}」留在原处，不进入这次批次")
+        return True
+
+    def _apply_conflict_edit(self, item, choice) -> bool:
+        if (self._close_pending or self._closing
+                or self._working or self._plan_working):
+            return False
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return False
+        dir_rel = str(choice.get("dir_rel") or item.target_dir_rel or "")
+        filename = (str(choice.get("filename") or "").strip()
+                    or item.file.filename)
+        if not dir_rel or not filename:
+            return False
+        rel = os.path.join(dir_rel, filename)
+        # 对话框已经校验过批内唯一与磁盘占用；这里再兜底一次。
+        if self._conflict_target_taken(plan, item, rel):
+            self.statusBar().showMessage(
+                "这个位置已经有同名文件了，请重新打开对照换一个选择。")
+            return False
+        item.target_dir_rel = dir_rel
+        item.target_filename = filename
+        item.target_rel_path = rel
+        item.conflict_with_existing = False
+        item.is_manual_overridden = True
+        item.override_note = f"处理同名文件：整理到「{dir_rel}」/「{filename}」"
+        self._after_plan_mutation(f"已更新这一行：{dir_rel}/{filename}")
+        return True
 
     def _clear_move_counts(self):
         if hasattr(self, "plan_counts_label"):
