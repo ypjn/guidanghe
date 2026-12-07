@@ -195,6 +195,9 @@ def main():
             w.btn_pick_folder.click()
             opened = os.path.normcase(os.path.realpath(w.path_edit.text().strip())) == (
                 os.path.normcase(os.path.realpath(target)))
+            # 新版首用主线：选完来源会打开盖住主界面的「整理后的文件放在哪里？」
+            # 整页，整页期间背后控件有意停用；这里先返回首页再验证忙碌/空闲门控。
+            w._leave_destination_page()
             w._working = True
             w.btn_pick_folder.click()
             w.btn_browse.click()

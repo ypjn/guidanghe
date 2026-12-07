@@ -178,7 +178,9 @@ def build_batch_groups(root: str,
                 category=category,
                 category_label=CATEGORY_LABELS[category],
                 folder_rel=folder_rel,
-                folder_abs=resolve_inside(root, folder_rel) or "",
+                # 根目录下的文件 folder_rel 为空；这时「在文件夹中显示」应该
+                # 打开整理根目录本身，而不是整组都没有按钮。
+                folder_abs=resolve_inside(root, folder_rel or ".") or "",
             )
             groups[key] = group
         detail_parts = []

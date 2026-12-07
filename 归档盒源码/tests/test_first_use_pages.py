@@ -287,6 +287,70 @@ class MainWindowFirstUseTests(unittest.TestCase):
         self.assertGreater(window.table.rowCount(), 0)
 
 
+    def test_zero_movable_files_offers_type_mode_rescue(self):
+        """默认分类方式出 0 项可整理时，页面上给一键「换成分类型整理」。"""
+        window = self.window
+        self._choose(self.root)
+        window._leave_destination_page()
+        self.app.processEvents()
+        from planner import MODE_BY_DIRECTION_SEMESTER, generate_plan
+        from scanner import scan_directory
+        result = scan_directory(self.root)
+        plan = generate_plan(
+            result, MODE_BY_DIRECTION_SEMESTER, window.rules)
+        self.assertEqual(plan.selected_count, 0)
+        index = window.mode_combo.findData(MODE_BY_DIRECTION_SEMESTER)
+        window.mode_combo.blockSignals(True)
+        window.mode_combo.setCurrentIndex(index)
+        window.mode_combo.blockSignals(False)
+        window.scan_result = result
+        window.current_plan = plan
+        window._plan_valid = True
+        window._populate_table(plan, reset_filters=True)
+        window._update_plan_counts()
+        window._refresh_plan_hint()
+        self.app.processEvents()
+        self.assertIn("没有可移动", window.impact_label.text())
+        self.assertTrue(window.plan_hint.isVisible())
+        self.assertIn("换成分类型整理", window.plan_hint.text())
+        self.assertTrue(window.btn_plan_rescue.isVisible())
+        calls = []
+        window._generate_and_show_plan = lambda: calls.append("regen")
+        window.btn_plan_rescue.click()
+        self.app.processEvents()
+        self.assertEqual(window.mode_combo.currentData(), "by_type")
+        self.assertEqual(calls, ["regen"])
+
+    def test_back_while_scanning_asks_and_can_stop(self):
+        """扫描中按「返回」不能静默把任务留在后台：先问，再决定停不停。"""
+        window = self.window
+        self._choose(self.root)
+        window._working = True
+        asked = []
+
+        def _ask(*args, **kwargs):
+            asked.append(args)
+            return self.main.QMessageBox.StandardButton.No
+
+        with patch.object(self.main.QMessageBox, "question",
+                          side_effect=_ask):
+            window.destination_page.btn_back.click()
+            self.app.processEvents()
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(window.destination_page.isVisible())
+
+        cancelled = []
+        window.on_cancel_execute = lambda: cancelled.append("stop")
+        with patch.object(self.main.QMessageBox, "question",
+                          return_value=self.main.QMessageBox
+                          .StandardButton.Yes):
+            window.destination_page.btn_back.click()
+            self.app.processEvents()
+        self.assertEqual(cancelled, ["stop"])
+        self.assertFalse(window.destination_page.isVisible())
+        window._working = False
+
+
 class PreviewSummaryTests(unittest.TestCase):
     """预览上方摘要、主按钮数量、确认框里的完整目标与「留在原处」。"""
 

@@ -88,8 +88,9 @@ class _ChoiceCard(QFrame):
                  parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("firstUseCard")
-        self.setProperty("chosen", False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # 只在「按下和松开都在卡片里」时算点击，扫过卡片不会误触。
+        self._pressed_inside = False
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding,
                            QSizePolicy.Policy.Expanding)
@@ -131,9 +132,20 @@ class _ChoiceCard(QFrame):
             parts.append(self.badge_label.text())
         return "\n".join(parts)
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed_inside = self.rect().contains(
+                event.position().toPoint())
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and \
-                self.rect().contains(event.position().toPoint()):
+        inside = (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._pressed_inside
+            and self.rect().contains(event.position().toPoint())
+        )
+        self._pressed_inside = False
+        if inside:
             self.clicked.emit()
             event.accept()
             return
@@ -560,7 +572,7 @@ class DestinationPage(QWidget):
         # 内容区限宽 1000 并水平居中：窗口窄时按窗口留边，窗口宽时不至于把卡片拉得过宽。
         inner = getattr(self, "_inner", None)
         if inner is not None:
-            width = max(360, min(1000, self.width() - 96))
+            width = max(240, min(1000, self.width() - 96))
             if inner.width() != width:
                 inner.setFixedWidth(width)
         super().resizeEvent(event)

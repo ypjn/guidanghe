@@ -91,6 +91,10 @@ class BatchLocateLogicTests(unittest.TestCase):
         self.assertEqual(len(stayed), 1)
         self.assertIn("留在原处", stayed[0].title)
         self.assertIn("没有移动", stayed[0].rows[0].detail)
+        # 根目录下的文件：组路径为空，但「在文件夹中显示」应指向整理根目录本身。
+        self.assertTrue(stayed[0].folder_exists)
+        self.assertEqual(os.path.realpath(stayed[0].folder_abs),
+                         os.path.realpath(root))
         failed = [g for g in groups if g.category == "failed"]
         self.assertIn("目标磁盘已满", failed[0].rows[0].detail)
         # 组顺序：已移动 → 留在原处 → 失败 → 未执行。
@@ -266,6 +270,26 @@ class BatchLocateMainWindowTests(unittest.TestCase):
         self.assertEqual(dialog.counts["moved"], 1)
         dialog.close()
 
+    def test_partial_failure_keeps_result_box_entries(self):
+        """部分失败（又移动成功又有失败）也要走结果框，保留三个入口。"""
+        root = tempfile.mkdtemp(prefix="archivebox_partial_")
+        self.assertTrue(self.window._reset_for_new_dir(root))
+        from executor import ExecuteResult
+        result = ExecuteResult(
+            moved=1, failed=1, errors=["坏.bin：没有权限"], batch_id=7)
+        shown = []
+
+        def _success(text, batch_id=0, target_dir=""):
+            shown.append((batch_id, target_dir, text))
+
+        self.window._show_execute_success = _success
+        with patch.object(self.main.QMessageBox, "warning") as warning:
+            self.window._on_execute_done(result)
+        self.assertTrue(shown, "部分失败没有进入结果框")
+        self.assertEqual(shown[0][0], 7)
+        self.assertIn("失败", shown[0][2])
+        warning.assert_not_called()
+
     def test_history_dialog_locate_button(self):
         root = tempfile.mkdtemp(prefix="archivebox_locate_history_")
         executed = self._prepare_batch(root)
@@ -275,9 +299,10 @@ class BatchLocateMainWindowTests(unittest.TestCase):
             history._refresh_buttons()
             self.assertTrue(history.btn_locate.isEnabled())
             opened = []
-            self.window._show_batch_locate = lambda bid: opened.append(bid)
+            self.window._show_batch_locate = (
+                lambda bid, root="": opened.append((bid, root)))
             history._on_locate()
-            self.assertEqual(opened, [executed.batch_id])
+            self.assertEqual(opened, [(executed.batch_id, history.root)])
         finally:
             history.close()
 

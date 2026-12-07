@@ -335,6 +335,9 @@ def _execute_headline(result) -> str:
     if getattr(result, "was_cancelled", False):
         return "整理已取消"
     if getattr(result, "moved", 0) > 0:
+        if getattr(result, "failed", 0) > 0:
+            # 部分失败也进了结果框，标题不能只说「整理完成！」。
+            return "整理完成，但有文件没整理成功"
         return "整理完成！"
     return "没有移动文件"
 
@@ -2212,7 +2215,7 @@ class HistoryDialog(QDialog):
         batch_id = self._selected_batch_id
         if batch_id is None:
             return
-        self.mw._show_batch_locate(batch_id)
+        self.mw._show_batch_locate(batch_id, root=self.root)
 
     def _on_undo_files(self):
         """按文件撤销：只提交当前勾选的条目。"""
@@ -3859,6 +3862,15 @@ class MainWindow(QMainWindow):
         self.impact_label.setObjectName("previewImpact")
         self.impact_label.setWordWrap(True)
         footer.addWidget(self.impact_label)
+        # 首用兜底：这次预览 0 项可整理时给一键换分类方式，避免走不下去。
+        self.btn_plan_rescue = QPushButton("换成分类型整理")
+        self.btn_plan_rescue.setObjectName("planRescue")
+        self.btn_plan_rescue.setToolTip(
+            "这次没有可移动的文件。改成按文件类型分类，再生成一次预览；"
+            "只改预览，不会移动文件。")
+        self.btn_plan_rescue.hide()
+        self.btn_plan_rescue.clicked.connect(self._rescue_plan_by_type)
+        footer.addWidget(self.btn_plan_rescue)
         self.btn_cancel = QPushButton("停止本次整理")
         self.btn_cancel.setProperty("role", "danger")
         self.btn_cancel.setToolTip("停止正在进行的整理。已经移走的文件会记在历史里")
@@ -4061,7 +4073,7 @@ class MainWindow(QMainWindow):
         # 作为客户区里的浮层，盖住主界面；系统标题栏和窗口控件保持不动。
         self.destination_page = DestinationPage(central)
         self.destination_page.hide()
-        self.destination_page.backRequested.connect(self._leave_destination_page)
+        self.destination_page.backRequested.connect(self._destination_back)
         self.destination_page.destinationChosen.connect(
             self._on_destination_chosen)
         self.destination_page.stopRequested.connect(self._on_destination_stop)
@@ -4496,6 +4508,19 @@ class MainWindow(QMainWindow):
             splitter.setEnabled(False)
         page.setFocus()
         self._sync_contextual_guide()
+
+    def _destination_back(self):
+        """整页返回：扫描还在跑时先说清后台状态，不静默留下看不见的任务。"""
+        if self._working or self._plan_working:
+            answer = QMessageBox.question(
+                self, "扫描还在进行",
+                "扫描或生成预览还在进行。要停止它再返回吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self.on_cancel_execute()
+        self._leave_destination_page()
 
     def _leave_destination_page(self):
         page = getattr(self, "destination_page", None)
@@ -7102,6 +7127,10 @@ class MainWindow(QMainWindow):
         self._apply_scope_to_scan()
         self._refresh_scope_within()
         if self._closing or self._close_pending or self.scan_result is None:
+            if self._destination_visible() and self.scan_result is None:
+                # 整页还在等预览时，不能什么都不说就返回。
+                self.destination_page.mark_failed(
+                    "扫描结果不在了。请返回重新选择文件夹并扫描。")
             return  # 关闭等待期间不启动新的计划任务
 
         # 上一个计划任务仍在跑时，请求它停止；它的所有信号都会因 seq 过期被丢弃
@@ -7125,11 +7154,17 @@ class MainWindow(QMainWindow):
             if self._config_error:
                 self._discard_plan(
                     "分类配置不可用：请打开「学期和目录规则」修复或恢复默认")
-                QMessageBox.critical(
-                    self, "归档盒",
-                    "该目录的分类配置不可用，已停止生成计划：\n\n"
-                    f"{self._config_error}\n\n"
-                    "为避免按错误规则分类，必须先修复配置或选择「恢复默认」。")
+                if self._destination_visible():
+                    # 整页在等预览：用页面自己的失败态收尾，不弹模态框卡住。
+                    self.destination_page.mark_failed(
+                        "分类配置不可用。请修复「学期和目录规则」"
+                        "或恢复默认后重试。")
+                else:
+                    QMessageBox.critical(
+                        self, "归档盒",
+                        "该目录的分类配置不可用，已停止生成计划：\n\n"
+                        f"{self._config_error}\n\n"
+                        "为避免按错误规则分类，必须先修复配置或选择「恢复默认」。")
                 return
             # 深拷贝：后台线程持有固定快照，不引用任何可编辑草稿对象
             plan_config = copy.deepcopy(self.classification_config)
@@ -7212,10 +7247,15 @@ class MainWindow(QMainWindow):
         self._set_working(False)
         _log_worker_failure(f"{label}启动", exc)
         if not (self._close_pending or self._closing):
-            QMessageBox.critical(
-                self, "归档盒",
-                f"{label}没能启动：\n{_describe_exception(exc)}\n\n"
-                "界面已恢复空闲，可以重试或换一个目录。")
+            reason = _describe_exception(exc)
+            if self._destination_visible():
+                self.destination_page.mark_failed(
+                    f"{label}没能启动：{reason}")
+            else:
+                QMessageBox.critical(
+                    self, "归档盒",
+                    f"{label}没能启动：\n{reason}\n\n"
+                    "界面已恢复空闲，可以重试或换一个目录。")
 
     def _forget_plan_worker(self, worker):
         try:
@@ -7272,6 +7312,9 @@ class MainWindow(QMainWindow):
         # 按取消处理，绝不发布这份计划
         if self._plan_cancel_requested or self._plan_cancel_seq == seq:
             self._discard_plan("计划生成已取消，请点击「重新生成预览」重新生成")
+            if self._destination_visible():
+                self.destination_page.mark_stopped(
+                    "已申请停止，预览没有生成，也没有移动文件。")
             return
 
         # 阶段 2：本轮预览按偏好库的启用偏好做长期匹配。
@@ -8448,8 +8491,10 @@ class MainWindow(QMainWindow):
         self._clear_group_bar()
         if hasattr(self, "scope_hint_row"):
             self.scope_hint_row.hide()
-        if hasattr(self, "btn_execute") and not self.btn_execute.isEnabled():
+        if hasattr(self, "btn_execute") and not self._plan_valid:
             self.btn_execute.setText("开始整理")
+        if hasattr(self, "btn_plan_rescue"):
+            self.btn_plan_rescue.hide()
 
     def _update_plan_counts(self):
         if not hasattr(self, "plan_counts_label"):
@@ -8485,9 +8530,13 @@ class MainWindow(QMainWindow):
             self.plan_counts_label.style().polish(self.plan_counts_label)
             self.plan_counts_label.update()
         selected = plan.selected_count
-        self.impact_label.setText(
-            f"将移动 {selected} 项"
-            + (f" · 已跳过 {skipped} 项" if skipped else ""))
+        if selected > 0:
+            self.impact_label.setText(
+                f"将移动 {selected} 项"
+                + (f" · 已跳过 {skipped} 项" if skipped else ""))
+        else:
+            # 首用兜底：0 项可整理要说清「不是按钮坏了」，并把出路写在旁边。
+            self.impact_label.setText("将移动 0 项 · 没有可移动的文件")
         self.btn_execute.setText(
             f"整理这 {selected} 个文件" if selected > 0 else "开始整理")
         visible_selected = sum(
@@ -9374,16 +9423,65 @@ class MainWindow(QMainWindow):
         plan = self.current_plan if self._plan_valid else None
         if plan is None:
             label.hide()
+            self._refresh_rescue_button()
             return
         if plan.total == 0:
             label.setText(self._empty_plan_text())
             label.show()
+            self._refresh_rescue_button()
+            return
+        if plan.selected_count == 0:
+            # 首用兜底：默认分类方式（按方向/学期）在没配置时会把文件都判成
+            # 「待定」，主按钮直接禁用。这里解释原因，并给一条一键出路。
+            label.setText(
+                "这次没有可移动的文件：文件可能已经在合适的位置，或分类方式"
+                "还没配置。可以点「换成分类型整理」再看一次预览，"
+                "也可以直接勾选要移动的文件。")
+            label.show()
+            self._refresh_rescue_button()
             return
         if len(self._visible_flags) == plan.total and not any(self._visible_flags):
             label.setText("没有符合筛选条件的文件。")
             label.show()
         else:
             label.hide()
+        self._refresh_rescue_button()
+
+    def _refresh_rescue_button(self):
+        """0 项可整理时，只有当前不是「按类型」且确实有扫描结果才给一键切换。"""
+        button = getattr(self, "btn_plan_rescue", None)
+        if button is None:
+            return
+        plan = self.current_plan if self._plan_valid else None
+        mode = ""
+        if hasattr(self, "mode_combo"):
+            mode = self.mode_combo.currentData() or ""
+        show = (
+            plan is not None
+            and plan.selected_count == 0
+            and mode != MODE_BY_TYPE
+            and self.scan_result is not None
+            and not (self._working or self._plan_working)
+        )
+        button.setVisible(show)
+
+    def _rescue_plan_by_type(self):
+        """首用兜底：默认分类方式出 0 项时，一键改成按文件类型再看预览。"""
+        if self._closing or self._close_pending or self._working \
+                or self._plan_working:
+            return
+        if self.scan_result is None or not hasattr(self, "mode_combo"):
+            return
+        index = self.mode_combo.findData(MODE_BY_TYPE)
+        if index < 0:
+            return
+        if self.mode_combo.currentIndex() != index:
+            self.mode_combo.blockSignals(True)
+            self.mode_combo.setCurrentIndex(index)
+            self.mode_combo.blockSignals(False)
+            self._update_config_label()
+        self.statusBar().showMessage("已改成按文件类型分类，正在重新生成预览……")
+        self._generate_and_show_plan()
 
     def _plan_row_status(self, item) -> str:
         # 状态要说明「这次会不会移动、为什么」，所以「不移动」的判断先于冲突：
@@ -10198,10 +10296,12 @@ class MainWindow(QMainWindow):
                 + "\n".join(result.errors[:20])
                 + ("\n…" if len(result.errors) > 20 else ""))
 
-        if result.failed > 0:
+        if result.failed > 0 and result.moved == 0:
             QMessageBox.warning(self, "归档盒", "\n".join(msg_lines))
             return
         if result.moved > 0 and not result.was_cancelled:
+            # 部分失败（moved>0 且 failed>0）也走结果框：
+            # 「打开整理后的文件夹 / 按批次撤销 / 查看这批文件」都要在。
             self._show_execute_success(
                 "\n".join(msg_lines), batch_id=result.batch_id,
                 target_dir=target_dir)
@@ -10225,7 +10325,7 @@ class MainWindow(QMainWindow):
             open_btn = box.addButton(
                 "打开整理后的文件夹", QMessageBox.ButtonRole.ActionRole)
             open_btn.clicked.connect(
-                lambda _=False, path=target_dir: _reveal_in_file_manager(path))
+                lambda _=False, path=target_dir: self._open_target_folder(path))
         undo_btn = box.addButton("按批次撤销", QMessageBox.ButtonRole.ActionRole)
         undo_btn.clicked.connect(lambda: self._undo_from_success(box))
         if batch_id:
@@ -10239,6 +10339,12 @@ class MainWindow(QMainWindow):
         self._execute_result_box = box
         box.show()
         box.raise_()
+
+    def _open_target_folder(self, path: str):
+        """结果框里的「打开整理后的文件夹」：打不开时把原因写进状态栏。"""
+        error = _reveal_in_file_manager(path)
+        if error:
+            self.statusBar().showMessage(error)
 
     def _drop_execute_result_box(self, *_):
         self._execute_result_box = None
