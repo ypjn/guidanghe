@@ -126,6 +126,9 @@ from ui_theme import (
 )
 from operation_feedback import OperationFeedback, install as install_feedback
 from preview_names import shortest_unique_names, wrap_path_for_tip
+from preview_groups import (
+    STAY_GROUP_KEY, build_groups, format_group_label, group_key_for_item,
+)
 from relation_graph import RelationGraphDialog
 from task_status import TaskLedger, diagnostic_summary, render_status, source_commit, stage_label
 APP_VERSION = APP_VERSION_LABEL
@@ -3678,6 +3681,45 @@ class MainWindow(QMainWindow):
             "border-radius:6px;padding:8px 10px;")
         self.plan_summary_label.hide()
         center.addWidget(self.plan_summary_label)
+
+        # 按最终去向折叠分组：只影响显示，不改变任何勾选。
+        self.group_host = QWidget()
+        self.group_host.setObjectName("previewGroups")
+        group_box = QVBoxLayout(self.group_host)
+        group_box.setContentsMargins(0, 0, 0, 0)
+        group_box.setSpacing(4)
+        group_head = QHBoxLayout()
+        group_head.setContentsMargins(0, 0, 0, 0)
+        group_head.setSpacing(6)
+        self.group_caption_label = QLabel("按最终去向")
+        self.group_caption_label.setStyleSheet(
+            f"color:{PREVIEW_MUTED};font-size:12px;font-weight:600;")
+        group_head.addWidget(self.group_caption_label)
+        group_head.addStretch(1)
+        self.btn_groups_expand = QPushButton("全部展开")
+        self.btn_groups_collapse = QPushButton("全部折叠")
+        for btn in (self.btn_groups_expand, self.btn_groups_collapse):
+            btn.setStyleSheet(
+                f"QPushButton{{font-size:12px;padding:2px 8px;"
+                f"background:#FFFFFF;border:1px solid {PREVIEW_LINE};"
+                "border-radius:5px;}"
+                f"QPushButton:hover{{background:{PREVIEW_TINT};}}")
+            group_head.addWidget(btn)
+        self.btn_groups_expand.clicked.connect(
+            lambda: self._set_all_groups_collapsed(False))
+        self.btn_groups_collapse.clicked.connect(
+            lambda: self._set_all_groups_collapsed(True))
+        group_box.addLayout(group_head)
+        self.group_flow_host = QWidget()
+        self.group_flow = FlowLayout(self.group_flow_host, spacing=6)
+        group_box.addWidget(self.group_flow_host)
+        self._group_buttons = {}
+        self._group_specs = {}
+        self._group_order = []
+        self._collapsed_groups = set()
+        self._row_group_keys = []
+        self.group_host.hide()
+        center.addWidget(self.group_host)
 
         self.table = QTableWidget(0, 6)
         self.table.setObjectName("previewTable")
@@ -7930,11 +7972,14 @@ class MainWindow(QMainWindow):
                 ok = False
             if ok and only_conflict and not item.conflict_with_existing:
                 ok = False
+            if ok and self._collapsed_groups:
+                group_key, _label = group_key_for_item(item)
+                if group_key in self._collapsed_groups:
+                    ok = False
             flags.append(ok)
 
         self._visible_flags = flags
-        for row, ok in enumerate(flags):
-            self.table.setRowHidden(row, not ok)
+        self._update_row_visibility()
         self._update_plan_counts()
         self._update_button_states()
         self._schedule_tree_refresh()
@@ -8070,6 +8115,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "plan_summary_label"):
             self.plan_summary_label.setText("")
             self.plan_summary_label.hide()
+        self._clear_group_bar()
         if hasattr(self, "btn_execute") and not self.btn_execute.isEnabled():
             self.btn_execute.setText("开始整理")
 
@@ -8113,6 +8159,7 @@ class MainWindow(QMainWindow):
         self.btn_execute.setText(
             f"整理这 {selected} 个文件" if selected > 0 else "开始整理")
         self._update_plan_summary(plan, selected)
+        self._refresh_group_bar(plan)
         self._sync_header_select_all()
 
     def _update_plan_summary(self, plan, selected: int):
@@ -8131,6 +8178,108 @@ class MainWindow(QMainWindow):
         self.plan_summary_label.setToolTip(
             f"来源文件夹：\n{root}\n\n这次整理的实际目标根目录：\n{target_root}")
         self.plan_summary_label.show()
+
+    def _clear_group_bar(self):
+        if not hasattr(self, "group_flow"):
+            return
+        for key, button in list(getattr(self, "_group_buttons", {}).items()):
+            self.group_flow.removeWidget(button)
+            button.deleteLater()
+        self._group_buttons = {}
+        self._group_specs = {}
+        self._group_order = []
+        self._collapsed_groups = set()
+        self._row_group_keys = []
+        self.group_host.hide()
+
+    def _refresh_group_bar(self, plan):
+        """按最终去向重建分组条；只在界面上折叠，不碰勾选。"""
+        if not hasattr(self, "group_flow"):
+            return
+        if plan is None or not self._plan_valid or plan.total <= 0:
+            self._clear_group_bar()
+            return
+        groups = build_groups(plan)
+        row_keys = [""] * plan.total
+        for spec in groups:
+            for index in spec.item_indexes:
+                if 0 <= index < plan.total:
+                    row_keys[index] = spec.key
+        membership_changed = row_keys != self._row_group_keys
+        self._row_group_keys = row_keys
+        self._group_specs = {spec.key: spec for spec in groups}
+        self._group_order = [spec.key for spec in groups]
+        for key in list(self._group_buttons):
+            if key not in self._group_specs:
+                button = self._group_buttons.pop(key)
+                self.group_flow.removeWidget(button)
+                button.deleteLater()
+                self._collapsed_groups.discard(key)
+        stylesheet = (
+            f"QPushButton{{font-size:12px;padding:3px 10px;background:#FFFFFF;"
+            f"border:1px solid {PREVIEW_LINE};border-radius:9px;"
+            f"color:{PREVIEW_INK};}}"
+            f"QPushButton:hover{{background:{PREVIEW_TINT};}}"
+            f"QPushButton:checked{{background:{PREVIEW_TINT};"
+            f"border-color:{PREVIEW_ACCENT};}}")
+        for spec in groups:
+            button = self._group_buttons.get(spec.key)
+            if button is None:
+                button = QPushButton(self.group_flow_host)
+                button.setCheckable(True)
+                button.setCursor(Qt.CursorShape.PointingHandCursor)
+                button.setStyleSheet(stylesheet)
+                button.clicked.connect(
+                    lambda checked, key=spec.key: self._on_group_toggled(
+                        key, bool(checked)))
+                self._group_buttons[spec.key] = button
+                self.group_flow.addWidget(button)
+            collapsed = spec.key in self._collapsed_groups
+            button.blockSignals(True)
+            button.setChecked(not collapsed)
+            button.blockSignals(False)
+            button.setText(spec.format_label())
+            button.setToolTip(
+                f"「{spec.label}」这一组共 {spec.count} 个文件。\n"
+                "点击折叠或展开这一组；只影响显示，不会改变任何勾选。")
+        self.group_host.setVisible(bool(groups))
+        if membership_changed:
+            self._update_row_visibility()
+
+    def _on_group_toggled(self, key: str, expanded: bool):
+        if expanded:
+            self._collapsed_groups.discard(key)
+        else:
+            self._collapsed_groups.add(key)
+        self._apply_plan_filters()
+
+    def _set_all_groups_collapsed(self, collapsed: bool):
+        if not hasattr(self, "_group_order"):
+            return
+        if collapsed:
+            self._collapsed_groups = set(self._group_order)
+        else:
+            self._collapsed_groups = set()
+        for key, button in self._group_buttons.items():
+            button.blockSignals(True)
+            button.setChecked(key not in self._collapsed_groups)
+            button.blockSignals(False)
+        self._apply_plan_filters()
+
+    def _update_row_visibility(self):
+        """筛选、折叠都只影响显示；勾选与计划保持原样。"""
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return
+        flags = self._visible_flags
+        if len(flags) != plan.total:
+            flags = [True] * plan.total
+        row_keys = self._row_group_keys
+        if len(row_keys) != plan.total:
+            row_keys = [""] * plan.total
+        for row, ok in enumerate(flags):
+            hidden = not ok or row_keys[row] in self._collapsed_groups
+            self.table.setRowHidden(row, hidden)
 
     def _set_visible_checked(self, value, invert: bool = False):
         if (self._close_pending or self._closing
@@ -8680,7 +8829,8 @@ class MainWindow(QMainWindow):
         self.preview_details.setVisible(has_folder and details_open)
         for control in (self.filter_host, self.table, self.plan_counts_label,
                         self.impact_label, self.btn_execute,
-                        getattr(self, "plan_summary_label", None)):
+                        getattr(self, "plan_summary_label", None),
+                        getattr(self, "group_host", None)):
             if control is not None:
                 control.setVisible(has_rows)
         self.preview_footer.setVisible(has_rows or not self.btn_cancel.isHidden())
