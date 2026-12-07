@@ -25,10 +25,15 @@ import sys
 import tempfile
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(SRC, "tests")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
+
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 RESULTS = []
 BASE = "/tmp/_v10_exitcode_verify"
@@ -151,10 +156,10 @@ def main():
         "counts": {"total": total, "pass": passed, "fail": total - passed,
                    "unverified": 0},
     }
-    out = os.path.join(TESTS, "results_v10_exit_code.json")
+    out = _results_path("results_v10_exit_code.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    txt = os.path.join(TESTS, "results_v10_exit_code.txt")
+    txt = _results_path("results_v10_exit_code.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 V1.0 回归退出码验证 — 结果清单\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -174,3 +179,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

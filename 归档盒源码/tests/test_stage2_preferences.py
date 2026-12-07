@@ -1450,7 +1450,9 @@ def _global_commit_failure_case():
         db_path = next((row[2] for row in rows if row[1] == "main"), "")
         if (os.path.realpath(db_path) == os.path.realpath(P.global_db_path())
                 and "conn" not in lock):
-            holder = sqlite3.connect(P.global_db_path(), timeout=10)
+            # 保存跑在工作线程，事务持有者最后在主线程回滚/关闭。
+            holder = sqlite3.connect(
+                P.global_db_path(), timeout=10, check_same_thread=False)
             holder.execute("PRAGMA busy_timeout=5000")
             holder.execute("BEGIN")
             holder.execute("SELECT * FROM preferences").fetchall()
@@ -1833,7 +1835,9 @@ def _rollback_newer_case():
         if (os.path.realpath(_db_path_of(conn))
                 == os.path.realpath(P.global_db_path())
                 and "holder" not in state):
-            holder = sqlite3.connect(P.global_db_path(), timeout=10)
+            # 事务持有者在工作线程创建、在主线程回滚/关闭
+            holder = sqlite3.connect(
+                P.global_db_path(), timeout=10, check_same_thread=False)
             holder.execute("PRAGMA busy_timeout=5000")
             holder.execute("BEGIN")
             holder.execute("SELECT * FROM preferences").fetchall()
@@ -2080,7 +2084,9 @@ def _mixed_compensation_case():
         if (os.path.realpath(_db_path_of(conn))
                 == os.path.realpath(P.global_db_path())
                 and "holder" not in state):
-            holder = sqlite3.connect(P.global_db_path(), timeout=10)
+            # 事务持有者在工作线程创建、在主线程回滚/关闭
+            holder = sqlite3.connect(
+                P.global_db_path(), timeout=10, check_same_thread=False)
             holder.execute("PRAGMA busy_timeout=5000")
             holder.execute("BEGIN")
             holder.execute("SELECT * FROM preferences").fetchall()
@@ -2239,7 +2245,9 @@ def _interleave_b_save(root: str, pid: str, category: str):
         if (os.path.realpath(_db_path_of(conn))
                 == os.path.realpath(P.global_db_path())
                 and "holder" not in state):
-            holder = sqlite3.connect(P.global_db_path(), timeout=10)
+            # 事务持有者在工作线程创建、在主线程回滚/关闭
+            holder = sqlite3.connect(
+                P.global_db_path(), timeout=10, check_same_thread=False)
             holder.execute("PRAGMA busy_timeout=5000")
             holder.execute("BEGIN")
             holder.execute("SELECT * FROM preferences").fetchall()
@@ -2509,7 +2517,9 @@ def _backup_during_failed_save_case():
         if (os.path.realpath(_db_path_of(conn))
                 == os.path.realpath(P.global_db_path())
                 and "holder" not in state):
-            holder = sqlite3.connect(P.global_db_path(), timeout=10)
+            # 事务持有者在工作线程创建、在主线程回滚/关闭
+            holder = sqlite3.connect(
+                P.global_db_path(), timeout=10, check_same_thread=False)
             holder.execute("PRAGMA busy_timeout=5000")
             holder.execute("BEGIN")
             holder.execute("SELECT * FROM preferences").fetchall()
@@ -2636,7 +2646,9 @@ def _backup_during_failed_save_with_b_save_case():
         if (os.path.realpath(_db_path_of(conn))
                 == os.path.realpath(P.global_db_path())
                 and "holder" not in state):
-            holder = sqlite3.connect(P.global_db_path(), timeout=10)
+            # 事务持有者在工作线程创建、在主线程回滚/关闭
+            holder = sqlite3.connect(
+                P.global_db_path(), timeout=10, check_same_thread=False)
             holder.execute("PRAGMA busy_timeout=5000")
             holder.execute("BEGIN")
             holder.execute("SELECT * FROM preferences").fetchall()
@@ -2914,3 +2926,14 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

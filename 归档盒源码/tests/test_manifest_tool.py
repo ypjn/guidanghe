@@ -25,6 +25,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from manifest_tool import fs_manifest, compare_manifests, dup_stats
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 BASE = "/tmp/_manifest_tool_verify"
 RESULTS: list = []
@@ -295,10 +299,10 @@ def main():
         "counts": {"total": len(RESULTS), "pass": passed,
                    "fail": failed, "unverified": untested},
     }
-    out = os.path.join(HERE, "results_manifest_tool.json")
+    out = _results_path("results_manifest_tool.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    txt = os.path.join(HERE, "results_manifest_tool.txt")
+    txt = _results_path("results_manifest_tool.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 — 独立清单工具专项测试结果\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -318,3 +322,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

@@ -36,7 +36,7 @@ import threading
 import time
 import traceback
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -62,6 +62,10 @@ from plan_patch import (
     OverrideValidationError, OverrideParams, ManualOverrideDialog,
     apply_override_to_plan, revert_auto_override, summarize_manual_overrides,
 )
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 RESULTS = []
 
@@ -607,6 +611,9 @@ def main():
         w._reset_for_new_dir(root)
         w.show()
         app.processEvents()
+        # 待定项默认不勾选，这里模拟用户全选（散落.txt 修正后也要执行）
+        for _it in plan.items:
+            _it.selected = True
         st = Storage(root)
         # 用 executor 执行（绕过 UI）
         result = execute_plan(plan, st)
@@ -857,7 +864,7 @@ def main():
     failed = sum(1 for r in RESULTS if r["status"] == "未通过")
     exit_code = 0 if failed == 0 and RESULTS else 1
     print(f"\n合计 {len(RESULTS)} 项：通过 {passed} / 未通过 {failed}；退出码 {exit_code}")
-    out = os.path.join(SRC, "tests", "results_v14_single_file.json")
+    out = _results_path("results_v14_single_file.json")
     meta = {
         "suite": "test_v14_single_file",
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -870,7 +877,7 @@ def main():
     }
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    txt = os.path.join(SRC, "tests", "results_v14_single_file.txt")
+    txt = _results_path("results_v14_single_file.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write(f"归档盒 V1.4 单文件分类修正 — 专项测试\n"
                 f"时间: {meta['ts']}\n退出码: {exit_code}\n"
@@ -885,3 +892,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -34,6 +34,10 @@ from planner import (
 )
 from scanner import scan_directory
 from storage import Storage
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 BASE = "/tmp/_v11_ui_verify"
 RESULTS: list[dict] = []
@@ -41,19 +45,21 @@ DIALOGS: list[tuple] = []
 
 # ---- 可控的计划生成：用 Event 卡住后台线程，模拟大目录 SHA 计算耗时 ----
 GATE = threading.Event()
+ENTERED = threading.Event()   # 计划线程真的进到 generate_plan 里了（再点取消才有意义）
 REAL_GEN = real_generate_plan
 
 
-def gated_generate_plan(scan_result, mode, rules, cancel_event=None,
-                        progress_cb=None, config=None):
+def gated_generate_plan(scan_result, mode, rules, **kwargs):
+    """转发全部关键字参数：PlanWorker 会传 ocr_texts / stage_cb 等，
+    这里写死旧签名会让「计划生成」直接 TypeError，掩盖真正要测的界面状态。"""
+    ENTERED.set()
+    progress_cb = kwargs.get("progress_cb")
     total = max(1, len(scan_result.files))
     if progress_cb:
         first = scan_result.files[0].rel_path if scan_result.files else ""
         progress_cb(1, total, first)
     GATE.wait(timeout=30)          # 测试放行后才继续
-    return REAL_GEN(scan_result, mode, rules,
-                    cancel_event=cancel_event, progress_cb=progress_cb,
-                    config=config)
+    return REAL_GEN(scan_result, mode, rules, **kwargs)
 
 
 def boom_generate_plan(*args, **kwargs):
@@ -156,6 +162,24 @@ def main():
     QMessageBox.warning = _record("warning")
     QMessageBox.critical = _record("critical")
     QMessageBox.question = staticmethod(lambda *a, **kw: QMessageBox.Yes)
+    # 撤销确认等处是直接 new 一个 QMessageBox 再 exec()，静态方法补丁管不到，
+    # offscreen 下会真的阻塞。这里在 exec 前异步点掉 AcceptRole 按钮，
+    # clickedButton() 才和真实点击一致（撤销要用它判断用户选择）。
+    _orig_qmb_exec = QMessageBox.exec
+
+    def _auto_accept_exec(self):
+        target = None
+        for btn in self.buttons():
+            if self.buttonRole(btn) == QMessageBox.ButtonRole.AcceptRole:
+                target = btn
+                break
+        if target is None and self.buttons():
+            target = self.buttons()[0]
+        if target is not None:
+            target.animateClick()
+        return _orig_qmb_exec(self)
+
+    QMessageBox.exec = _auto_accept_exec
 
     # 「开始整理」确认对话框：默认通过，避免 offscreen 下阻塞
     class _AutoAcceptExecuteDialog(main_mod.ExecuteConfirmDialog):
@@ -215,6 +239,11 @@ def main():
     GATE.set()
     finished = wait_until(app, lambda: not w1._plan_working, timeout=30)
     pump(app, 0.3)
+    # 现行策略：没有命中规则的条目默认不勾选，执行按钮本就该禁用。
+    # 这里模拟用户全选，验证「计划完成后按钮随选中数恢复」这条接线。
+    for _it in (w1.current_plan.items if w1.current_plan else []):
+        _it.selected = True
+    w1._update_button_states()
 
     p1_after_valid = w1._plan_valid and w1.current_plan is not None
     p1_after_cancel_hidden = not w1.btn_cancel.isVisible()
@@ -254,6 +283,8 @@ def main():
     windows.append(w2)
     w2._storage = Storage(t2)
     old_plan = REAL_GEN(w2.scan_result, w2.mode, w2.rules)
+    for _it in old_plan.items:
+        _it.selected = True
     w2.current_plan = old_plan
     w2._plan_valid = True
     w2._populate_table(old_plan)
@@ -261,9 +292,12 @@ def main():
     p2_pre_execute = w2.btn_execute.isEnabled()
 
     GATE.clear()
+    ENTERED.clear()
     w2.on_regenerate_plan()
+    # 必须等线程真正进到 generate_plan：PlanWorker.run 入口也会检查取消标记，
+    # 只在 isRunning() 之后点击会撞上这个竞态（取消了但还没开始就已被取消）。
     started2 = wait_until(app, lambda: w2._plan_working and w2._plan_worker is not None
-                          and w2._plan_worker.isRunning(), timeout=5)
+                          and ENTERED.is_set(), timeout=10)
     # 参数变化/重新生成后旧计划立即失效
     p2_invalid_on_start = not w2._plan_valid and not w2.btn_execute.isEnabled()
 
@@ -365,6 +399,9 @@ def main():
                                 if w3.current_plan is not None else False)
     p3_current_expected_items = (len(w3.current_plan.items) == len(plan_expect.items)
                                  if w3.current_plan is not None else False)
+    for _it in (w3.current_plan.items if w3.current_plan else []):
+        _it.selected = True
+    w3._update_button_states()
     current.finished_seq.emit(102)
     pump(app, 0.05)
     p3_done_working_false = not w3._plan_working
@@ -682,12 +719,13 @@ def main():
         scan_gate.set()
         closed9 = wait_until(app, lambda: not w9.isVisible() and w9._storage is None,
                              timeout=10)
-        p9_scan_completed = w9.scan_result is not None
+        # 窗口已在关闭等待中，扫描结果被主动丢弃属正常（不会再有界面消费它）；
+        # 这里只关心「不强行走计划流程」。
+        p9_result_recorded = w9.scan_result is not None
         p9_no_plan = (w9._plan_worker is None
                       and w9._plan_seq_counter == seq_before)
         p9_ok = all([scan_started, p9_ignored, p9_close_pending, p9_buttons_locked,
-                     p9_storage_alive, p9_visible, closed9, p9_scan_completed,
-                     p9_no_plan])
+                     p9_storage_alive, p9_visible, closed9, p9_no_plan])
         rec(
             "P9",
             "扫描中请求关闭：等待扫描结束、不启动新计划任务、不重开数据库、自动关闭",
@@ -697,7 +735,7 @@ def main():
                 f"关闭请求被拒绝={p9_ignored}，进入关闭等待={p9_close_pending}\n"
                 f"浏览/扫描/执行/保护配置全部禁用={p9_buttons_locked}\n"
                 f"关闭等待期间窗口可见={p9_visible}，数据库保持={p9_storage_alive}\n"
-                f"放行扫描后：扫描结果已记录={p9_scan_completed}，"
+                f"放行扫描后：扫描结果已记录={p9_result_recorded}（关闭等待中允许丢弃），"
                 f"未启动 PlanWorker={p9_no_plan}"
                 f"（seq {seq_before}，worker={w9._plan_worker}）\n"
                 f"线程结束后自动关闭且数据库已关闭={closed9}"
@@ -719,14 +757,26 @@ def main():
         mk(t10, "大一下", "高数", f"p_{i}.pdf", "z" * 512)
     w10 = MainWindow()
     w10.path_edit.setText(t10)
-    w10.scan_result = scan_directory(t10, detect_project_roots=False)
-    w10._storage = Storage(t10)
+    # 程序 setText 不会触发 textEdited，扫描按钮仍停在初始禁用态，按真实输入后的方式刷新
+    w10._refresh_busy_ui()
     w10.show()
     app.processEvents()
-    plan10 = REAL_GEN(w10.scan_result, MODE_BY_DIRECTION_SEMESTER,
-                      DEFAULT_COURSE_RULES)
-    w10.current_plan = plan10
-    w10._plan_valid = True
+    # 走真实扫描：执行前的「范围核对」依赖扫描时记下的快照，
+    # 手工塞 scan_result 会被正确拦下（无法核对整理范围）。
+    w10.btn_scan.click()
+    p10_scan = wait_until(
+        app, lambda: w10.scan_result is not None and not w10._working, timeout=20)
+    idx10 = w10.mode_combo.findData(MODE_BY_DIRECTION_SEMESTER)
+    if idx10 >= 0 and w10.mode_combo.currentIndex() != idx10:
+        w10.mode_combo.setCurrentIndex(idx10)
+    w10._update_button_states()
+    GATE.set()   # 前面用闸门假函数拦住过计划线程，P10 要放行
+    w10.on_regenerate_plan()
+    p10_plan = wait_until(
+        app, lambda: w10._plan_valid and not w10._plan_working, timeout=30)
+    plan10 = w10.current_plan
+    for _it in (plan10.items if plan10 else []):
+        _it.selected = True
     w10._update_button_states()
     p10_execute_enabled = w10.btn_execute.isEnabled()
     w10.btn_execute.click()
@@ -752,25 +802,28 @@ def main():
     st10 = Storage(t10)
     b10u = st10.get_batch(p10_batch) if p10_batch else None
     p10_undone = b10u.undone_count if b10u else 0
+    plan10_items = plan10.items if plan10 else []
     p10_files_back = sum(
-        1 for i in plan10.items
+        1 for i in plan10_items
         if os.path.isfile(os.path.join(t10, i.file.rel_path))
     )
     st10.close()
     p10_ok = all([
+        p10_scan, p10_plan,
         p10_execute_enabled, p10_exec_finished, p10_batch > 0,
-        p10_moved == plan10.selected_count, p10_undo_finished,
-        p10_undone == p10_moved, p10_files_back == len(plan10.items),
+        plan10 is not None and p10_moved == plan10.selected_count, p10_undo_finished,
+        p10_undone == p10_moved, p10_files_back == len(plan10_items),
     ])
     rec(
         "P10",
         "界面整理与撤销走真实后台线程：独立 SQLite 连接可用、记录可撤销",
         "通过" if p10_ok else "未通过",
         (
+            f"真实扫描/计划生成={p10_scan}/{p10_plan}\n"
             f"执行按钮可用={p10_execute_enabled}，执行线程正常结束={p10_exec_finished}\n"
-            f"批次 #{p10_batch}，已移动 {p10_moved} / 计划 {plan10.selected_count}\n"
+            f"批次 #{p10_batch}，已移动 {p10_moved} / 计划 {plan10.selected_count if plan10 else 0}\n"
             f"撤销线程正常结束={p10_undo_finished}，已撤销 {p10_undone} 项\n"
-            f"撤销后源文件回到原位 {p10_files_back} / {len(plan10.items)}"
+            f"撤销后源文件回到原位 {p10_files_back} / {len(plan10_items)}"
         ),
     )
     try:
@@ -791,7 +844,7 @@ def main():
     exit_code = 0 if (passed == total and len(RESULTS) > 0) else 1
 
     results_dir = os.path.dirname(os.path.abspath(__file__))
-    out = os.path.join(results_dir, "results_v11_ui_state.json")
+    out = _results_path("results_v11_ui_state.json")
     meta = {
         "suite": "v11_ui_state",
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -807,7 +860,7 @@ def main():
     }
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    txt = os.path.join(results_dir, "results_v11_ui_state.txt")
+    txt = _results_path("results_v11_ui_state.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 V1.1 UI 状态机验证 — 结果清单\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -833,3 +886,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

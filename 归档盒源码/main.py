@@ -8618,7 +8618,9 @@ class MainWindow(QMainWindow):
                 + (f" · 已跳过 {skipped} 项" if skipped else ""))
         else:
             # 首用兜底：0 项可整理要说清「不是按钮坏了」，并把出路写在旁边。
-            self.impact_label.setText("将移动 0 项 · 没有可移动的文件")
+            self.impact_label.setText(
+                "将移动 0 项 · 没有可移动的文件"
+                + (f" · 已跳过 {skipped} 项" if skipped else ""))
         self.btn_execute.setText(
             f"整理这 {selected} 个文件" if selected > 0 else "开始整理")
         visible_selected = sum(

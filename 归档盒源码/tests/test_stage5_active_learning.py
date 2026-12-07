@@ -803,6 +803,8 @@ def main():
         os.path.isfile(os.path.join(LEARN, name)) for name in LEARN_CANDIDATES)
     regenerate(confirm_win)
     learn_after = target_map(confirm_win)
+    learn_items = {it.file.rel_path: (it.target_rel_path, bool(it.selected), it.rule_key)
+                   for it in confirm_win.current_plan.items}
     close_window(confirm_win)
     # 再确认一次
     again_win = preview(LEARN)
@@ -831,38 +833,51 @@ def main():
     close_window(third_win)
 
     matched_name = "归档盒课程项目第4次.txt"
-    matched_ok = score_stage5.get(SCORE_PREFIX + matched_name) == os.path.join(
-        "_已整理/项目/归档盒课程项目", matched_name)
+    # 学习偏好保存的是 inner_mode="keep"：源文件在「评分样本/」下，目标保留这层子目录。
+    matched_expected = os.path.join("_已整理/项目/归档盒课程项目",
+                                    SCORE_PREFIX, matched_name)
+    matched_ok = score_stage5.get(SCORE_PREFIX + matched_name) == matched_expected
+
+    def is_neighbor_hint(name):
+        """未命中项只允许「沾边归类建议」改路径：那是提示，不勾选、不移动。"""
+        target, selected, rule_key = learn_items.get(
+            SCORE_PREFIX + name, ("", True, ""))
+        return rule_key.startswith("neighbor:") and not selected
+
     unmatched_same = all(
         score_stage5[SCORE_PREFIX + name] == score_baseline[SCORE_PREFIX + name]
+        or is_neighbor_hint(name)
         for name in SCORE_FILES if name != matched_name)
-    excluded_ok = score_stage5[SCORE_PREFIX + "归档盒课程项目草稿.txt"] == \
-        score_baseline[SCORE_PREFIX + "归档盒课程项目草稿.txt"]
+    excluded_ok = (
+        score_stage5[SCORE_PREFIX + "归档盒课程项目草稿.txt"]
+        == score_baseline[SCORE_PREFIX + "归档盒课程项目草稿.txt"]
+        or is_neighbor_hint("归档盒课程项目草稿.txt"))
     third_same = third_stage5 == third_baseline
 
-    def state(target, expected):
+    def state(target, expected, name=""):
         if target == expected:
             return "correct"
+        if name and is_neighbor_hint(name):
+            return "suggested(未勾选)"
         return "pending" if os.sep + "待定" + os.sep in target + os.sep \
             else "wrong"
 
     rows = []
     for name in SCORE_FILES:
         key = SCORE_PREFIX + name
-        expected = (os.path.join("_已整理/项目/归档盒课程项目",
-                                 os.path.basename(name))
-                    if name == matched_name else score_baseline[key])
+        expected = (matched_expected if name == matched_name
+                    else score_baseline[key])
         rows.append({
             "file": key,
             "baseline": score_baseline[key],
             "stage5": score_stage5[key],
-            "state": state(score_stage5[key], expected),
+            "state": state(score_stage5[key], expected, name),
         })
     before_edits = sum(1 for name in SCORE_FILES if name == matched_name)
     after_edits = 0
     rec("S511",
         "评分空间：被候选命中的新文件变为 correct，人工改单次数下降；"
-        "未命中文件逐文件与基线相同",
+        "未命中文件除未勾选的沾边建议外与基线相同",
         matched_ok and unmatched_same and excluded_ok
         and before_edits > after_edits
         and third_same,
@@ -993,18 +1008,34 @@ def main():
                           if p.preference_id == confirmed.preference_id), None)
     dis_win2 = preview(LEARN)
     score_disabled_all = target_map(dis_win2)
+    disabled_items = {it.file.rel_path: (it.target_rel_path, bool(it.selected), it.rule_key)
+                      for it in dis_win2.current_plan.items}
     close_window(dis_win2)
     score_disabled = {SCORE_PREFIX + name: score_disabled_all[SCORE_PREFIX + name]
                       for name in SCORE_FILES}
     disabled_cand = next(c for c in learning.list_candidates(LEARN)
                          if c.candidate_id == confirmed.candidate_id)
-    rec("S516", "停用已确认偏好后预览回到未采用该偏好的去向，偏好行仍在且 enabled 为假",
+    # 停用后只验证「偏好不再生效」：命中项不能带 long_term 规则、不能落到偏好目标；
+    # 沾边建议（未勾选）仍可能出现，不构成偏好生效。
+    disabled_hit = disabled_items.get(SCORE_PREFIX + "归档盒课程项目第4次.txt",
+                                      ("", False, ""))
+    pref_not_applied = (
+        not disabled_hit[2].startswith("long_term:")
+        and disabled_hit[0] != matched_expected)
+    disabled_same_or_hint = all(
+        score_disabled[SCORE_PREFIX + name] == score_baseline[SCORE_PREFIX + name]
+        or (disabled_items.get(SCORE_PREFIX + name, ("", True, ""))[2]
+            .startswith("neighbor:")
+            and not disabled_items.get(SCORE_PREFIX + name, ("", True, ""))[1])
+        for name in SCORE_FILES)
+    rec("S516", "停用已确认偏好后预览不再采用该偏好，偏好行仍在且 enabled 为假",
         len(space_prefs) == before_disable_prefs
         and disabled_pref is not None and disabled_pref.enabled is False
         and disabled_cand.status == learning.STATUS_DISABLED
-        and score_disabled == score_baseline,
+        and pref_not_applied and disabled_same_or_hint,
         f"偏好行={len(space_prefs)} enabled={disabled_pref.enabled if disabled_pref else None} "
-        f"候选={disabled_cand.status} 评分预览回到基线={score_disabled == score_baseline}")
+        f"候选={disabled_cand.status} 偏好未生效={pref_not_applied} "
+        f"未命中项仅剩沾边建议={disabled_same_or_hint}")
 
     # ---------- A14：撤销只增加线索，不增加判断，冲突候选不消失 ----------
     uwin = preview(UNDO)
@@ -1408,3 +1439,14 @@ if __name__ == "__main__":
     finally:
         pp.ManualOverrideDialog.exec = _REAL_MO_EXEC
     sys.exit(code)
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

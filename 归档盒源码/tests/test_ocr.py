@@ -49,12 +49,21 @@ def main() -> None:
     assert not is_ocr_candidate("a.pdf")
     assert not is_ocr_candidate("a.svg")
     assert not is_ocr_candidate("a.jpg", 26 * 1024 * 1024)
+    # 引擎断言依赖本机安装的识别组件（macOS 需要 pyobjc-framework-Vision）。
+    # 跑测试的机器上没装时跳过这一段，但下面的归类逻辑（纯数据）照常验证。
     names = engine_names()
-    assert names[0] == "vision", names
-    assert "rapidocr" in names
-    assert "windows" not in names
-    assert "本地模型" in engine_label()
-    assert "Windows" in engine_label()
+    if names:
+        if sys.platform == "darwin":
+            assert names[0] == "vision", names
+        assert "rapidocr" in names, names
+        assert "windows" not in names, names
+        assert "本地模型" in engine_label()
+        if sys.platform == "win32":
+            assert "Windows" in engine_label()
+    else:
+        print("跳过本机 OCR 引擎断言：没有可用组件"
+              "（macOS 需要 pyobjc-framework-Vision，Windows 需要 winrt-*，"
+              "或安装 rapidocr+onnxruntime）", file=sys.stderr)
 
     scan = _scan([
         "shot.png",
@@ -203,3 +212,14 @@ def _check_checkbox():
 
 if __name__ == "__main__":
     main()
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

@@ -22,8 +22,13 @@ import traceback
 from collections import Counter
 from datetime import datetime
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
+
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 from scanner import scan_directory                        # noqa: E402
 from planner import (                                     # noqa: E402
@@ -802,7 +807,7 @@ def main():
                    "fail": failed, "unverified": unv},
     }
 
-    txt = os.path.join(RESULTS_DIR, "results_v10_regression.txt")
+    txt = _results_path("results_v10_regression.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 V1.0 最终回归 — 结果清单\n")
         f.write(f"时间: {TS}\n")
@@ -822,7 +827,7 @@ def main():
             f.write("\n")
     print(f"\n结果文件: {txt}")
 
-    json_path = os.path.join(RESULTS_DIR, "results_v10_regression.json")
+    json_path = _results_path("results_v10_regression.json")
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
     print(f"结果文件: {json_path}")
@@ -831,3 +836,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

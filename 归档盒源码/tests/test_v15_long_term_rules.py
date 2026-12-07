@@ -37,7 +37,7 @@ import tempfile
 import time
 import traceback
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -64,6 +64,10 @@ from plan_patch import (
     apply_override_to_plan, revert_auto_override,
     build_rule_draft, preview_rule_impact,
 )
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 RESULTS = []
 BASE = "/tmp/_v15_long_term_rules"
@@ -971,8 +975,8 @@ def main():
         "note": "全部为 offscreen 自动化断言；合成样本，非真人分类错例。",
     }
     here = os.path.dirname(os.path.abspath(__file__))
-    out_json = os.path.join(here, "results_v15_long_term_rules.json")
-    out_txt = os.path.join(here, "results_v15_long_term_rules.txt")
+    out_json = _results_path("results_v15_long_term_rules.json")
+    out_txt = _results_path("results_v15_long_term_rules.txt")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
     with open(out_txt, "w", encoding="utf-8") as f:
@@ -1005,3 +1009,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

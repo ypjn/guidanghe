@@ -55,20 +55,28 @@ class PackagingIdentityTests(unittest.TestCase):
         for name in ("build_mac.sh", "build_windows.sh", "build_windows.ps1"):
             build = _read(os.path.join(ROOT, "打包", name))
             self.assertIn("未提交改动", build, name)
+            # 打包前必须先过版本闸门，否则会出现「同一个版本号、多只包」。
+            self.assertIn("check_release.py", build, name)
 
 
     def test_metadata_matches_stage6_desktop_release(self):
+        import re
+
         import app_metadata
 
         self.assertEqual(app_metadata.APP_NAME, "归档盒")
-        self.assertEqual(app_metadata.APP_VERSION, "1.8.3")
-        self.assertEqual(app_metadata.APP_VERSION_LABEL, "V1.8.3")
-        self.assertEqual(app_metadata.APP_TITLE, "归档盒 V1.8.3")
+        # 版本号是唯一来源：应用标题、关于页、包名都从这三个常量推导。
+        self.assertRegex(app_metadata.APP_VERSION, r"^\d+\.\d+\.\d+(-dev)?$")
+        self.assertEqual(app_metadata.APP_VERSION_LABEL,
+                         f"V{app_metadata.APP_VERSION}")
+        self.assertEqual(app_metadata.APP_TITLE,
+                         f"归档盒 V{app_metadata.APP_VERSION}")
         self.assertEqual(app_metadata.BUNDLE_ID, "local.ypjn.archivebox")
         self.assertEqual(app_metadata.EXECUTABLE_NAME, "archivebox")
         identity = app_metadata.load_build_identity()
-        self.assertEqual(identity["version"], "1.8.3")
-        self.assertTrue(identity.get("commit"))
+        self.assertEqual(identity["version"], app_metadata.APP_VERSION)
+        self.assertRegex(identity.get("commit", ""), r"^[0-9a-f]{7,40}$")
+        self.assertIsNotNone(re.match(r"^\d", app_metadata.APP_VERSION))
 
     def test_about_and_export_share_metadata(self):
         import app_metadata
@@ -81,7 +89,7 @@ class PackagingIdentityTests(unittest.TestCase):
         self.assertEqual(payload["app"]["name"], app_metadata.APP_NAME)
         self.assertEqual(payload["app"]["version"], app_metadata.APP_VERSION)
         text = app_metadata.about_html("/tmp/归档盒数据")
-        self.assertIn("1.8.3", text)
+        self.assertIn(app_metadata.APP_VERSION, text)
         self.assertIn(identity_commit_prefix(app_metadata), text)
         self.assertIn("/tmp/归档盒数据", text)
 

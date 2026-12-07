@@ -12,7 +12,7 @@
 import os, sys, tempfile, shutil, threading, time, json
 from collections import Counter
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 from scanner import scan_directory, _find_all_project_roots, _looks_like_project_root
@@ -25,6 +25,10 @@ from executor import (
     execute_plan, undo_latest_batch, recover_batch,
 )
 from utils import sha256_file
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 BASE = "/tmp/_v11_e2e_verify"
 RESULTS = []
@@ -317,6 +321,9 @@ def t_e2e():
 
     sr = scan_directory(root, detect_project_roots=False)
     plan = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [])
+    # 现行策略：待定项默认不勾选（planner F-20），端到端用例模拟用户全选
+    for _it in plan.items:
+        _it.selected = True
 
     rec("TE1", "端到端计划生成 5 项", "通过" if plan.total == 5 else "未通过",
         f"plan.total={plan.total}")
@@ -422,10 +429,10 @@ def main():
         "summary": {"total": len(RESULTS), "pass": passed,
                     "fail": failed, "unverified": unv},
     }
-    out = os.path.join(results_dir, "results_v11_e2e.json")
+    out = _results_path("results_v11_e2e.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    txt = os.path.join(results_dir, "results_v11_e2e.txt")
+    txt = _results_path("results_v11_e2e.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 V1.1 端到端验证 — 结果清单\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -446,3 +453,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

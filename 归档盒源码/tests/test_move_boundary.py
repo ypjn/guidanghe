@@ -14,11 +14,13 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import unittest
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import executor
 from executor import execute_plan, undo_latest_batch, _copy_then_replace
 from planner import OrganizePlan, PlanItem
 from scanner import FileEntry
@@ -26,6 +28,7 @@ from storage import Storage, STATUS_MOVED, STATUS_SKIPPED, STATUS_CONFLICT
 
 PASS = 0
 FAIL = 0
+FAILED_CHECKS: list[str] = []
 
 
 def check(name, cond, evidence=""):
@@ -35,6 +38,7 @@ def check(name, cond, evidence=""):
         print(f"[PASS] {name}")
     else:
         FAIL += 1
+        FAILED_CHECKS.append(f"{name}  {evidence}".rstrip())
         print(f"[FAIL] {name}  {evidence}")
 
 
@@ -478,6 +482,67 @@ def test_255_byte_filename():
             check("C4-目标内容与源一致", f.read() == "255BYTE-CONTENT")
         check("C4-源文件已移走",
               not os.path.isfile(os.path.join(root, long_name)))
+
+
+# ============ 接入 unittest：每个场景一条用例 ============
+
+class _CopyPathCase(unittest.TestCase):
+    """每条用例都强制走「复制落盘」路径（同卷重命名假装不可用），并独立结算 check()。"""
+
+    def setUp(self):
+        global PASS, FAIL
+        PASS = 0
+        FAIL = 0
+        FAILED_CHECKS.clear()
+        self._real_rename = getattr(executor, "_rename_no_replace", None)
+        executor._rename_no_replace = lambda src, dst: ("unsupported", "test")
+
+    def tearDown(self):
+        if self._real_rename is None:
+            if hasattr(executor, "_rename_no_replace"):
+                delattr(executor, "_rename_no_replace")
+        else:
+            executor._rename_no_replace = self._real_rename
+        if FAIL:
+            self.fail(f"{FAIL} 项落盘检查未通过：\n" + "\n".join(FAILED_CHECKS))
+
+
+class MoveBoundaryTests(_CopyPathCase):
+    def test_symlink_escape(self):
+        test_symlink_escape()
+
+    def test_execute_no_overwrite_via_function(self):
+        test_execute_no_overwrite_via_function()
+
+    def test_execute_no_overwrite_in_flow(self):
+        test_execute_no_overwrite_in_flow()
+
+    def test_undo_no_overwrite(self):
+        test_undo_no_overwrite()
+
+    def test_undo_no_overwrite_in_flow(self):
+        test_undo_no_overwrite_in_flow()
+
+    def test_os_replace_overwrites_placeholder_execute(self):
+        test_os_replace_overwrites_placeholder_execute()
+
+    def test_os_replace_overwrites_placeholder_undo(self):
+        test_os_replace_overwrites_placeholder_undo()
+
+    def test_source_parent_swapped_to_outside_execute(self):
+        test_source_parent_swapped_to_outside_execute()
+
+    def test_target_parent_swapped_to_outside_undo(self):
+        test_target_parent_swapped_to_outside_undo()
+
+    def test_target_dir_symlink_race_during_write(self):
+        test_target_dir_symlink_race_during_write()
+
+    def test_source_modified_after_copy(self):
+        test_source_modified_after_copy()
+
+    def test_255_byte_filename(self):
+        test_255_byte_filename()
 
 
 if __name__ == "__main__":

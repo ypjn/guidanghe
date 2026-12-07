@@ -22,8 +22,12 @@ import signal
 import subprocess
 import sys
 import time
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT = os.path.dirname(SRC)                 # aigc2 项目根
 ENTRY = os.path.join(PROJECT, "启动归档盒.command")
 BASE = "/tmp/_v12r3_launch_check"
@@ -101,8 +105,15 @@ def main():
         SRC, os.path.join(d4, "归档盒源码"),
         ignore=shutil.ignore_patterns(
             "__pycache__", "*.pyc", "tests", ".organizer", ".venv"))
-    os.symlink(os.path.join(SRC, ".venv"),
-               os.path.join(d4, "归档盒源码", ".venv"))
+    # 有项目 .venv 就复用；没有就搭一个只含 bin/python 的最小环境，
+    # 指向当前解释器——这里验证的是「中文+空格路径能启动」，不是建环境。
+    venv = os.path.join(SRC, ".venv")
+    if os.path.isdir(venv):
+        os.symlink(venv, os.path.join(d4, "归档盒源码", ".venv"))
+    else:
+        os.makedirs(os.path.join(d4, "归档盒源码", ".venv", "bin"))
+        os.symlink(sys.executable,
+                   os.path.join(d4, "归档盒源码", ".venv", "bin", "python"))
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     proc = subprocess.Popen(
         ["zsh", os.path.join(d4, "启动归档盒.command")],
@@ -129,9 +140,10 @@ def main():
 
     # ---- L5: requirements 与实际环境一致 ----
     req = open(os.path.join(SRC, "requirements.txt"), encoding="utf-8").read()
+    venv_py = os.path.join(SRC, ".venv/bin/python")
+    interpreter = venv_py if os.path.exists(venv_py) else sys.executable
     ver = subprocess.run(
-        [os.path.join(SRC, ".venv/bin/python"), "-c",
-         "import PySide6;print(PySide6.__version__)"],
+        [interpreter, "-c", "import PySide6;print(PySide6.__version__)"],
         capture_output=True, text=True).stdout.strip()
     l5_ok = ("PySide6==" + ver) in req
     rec("L5", "requirements.txt 声明与当前实际依赖一致（PySide6==" + ver + "）",
@@ -159,10 +171,10 @@ def main():
         "exit_code": exit_code,
         "counts": {"total": len(RESULTS), "pass": passed, "fail": failed},
     }
-    with open(os.path.join(here, "results_launch_entry.json"), "w",
+    with open(_results_path("results_launch_entry.json"), "w",
               encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    with open(os.path.join(here, "results_launch_entry.txt"), "w",
+    with open(_results_path("results_launch_entry.txt"), "w",
               encoding="utf-8") as f:
         f.write("归档盒 V1.2 第三轮 — 双击启动入口检查\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -180,3 +192,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

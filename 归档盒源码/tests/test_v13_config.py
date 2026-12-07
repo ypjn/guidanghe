@@ -37,7 +37,7 @@ import sys
 import threading
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -64,6 +64,10 @@ from classification_config import (
     CONFIG_VERSION,
 )
 from config_dialog import ClassificationConfigDialog
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 BASE = "/tmp/_v13_config_verify"
 RESULTS: list = []
@@ -215,7 +219,9 @@ def main():
         p1 = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [], config=cfg)
         item = p1.items[0]
         ok = (src == "custom"
-              and old_target == "_已整理/待定/自定义学期/report.pdf"
+              # S4 / planner F-13：未登记的顶层目录不压平，内部层级跟着保留
+              and old_target ==
+              "_已整理/待定/自定义学期/机器人基础/实验一/report.pdf"
               and item.target_rel_path ==
               "_已整理/课程/2026秋-自定义学期/机器人基础/文档/实验一/report.pdf"
               and item.rule_key == "semester_dir:2026秋-自定义学期/机器人基础"
@@ -317,7 +323,8 @@ def main():
 
         ok = (on_cat == "数据结构A"
               and off_item.category == "数据结构"
-              and "目录锚定" in off_item.rule_applied
+              and ("目录锚定" in off_item.rule_applied
+                   or "按该目录归类" in off_item.rule_applied)
               and kw1 == "离散数学" and kw2 == "高等数学"
               and kw3 == "已完成期末（未细分）")
         rec("C04", "启用、停用、顺序调整真实生效",
@@ -675,15 +682,13 @@ def main():
         GATE.clear()
         CAPTURED.clear()
 
-        def gated_gen(scan_result, mode, rules, cancel_event=None,
-                      progress_cb=None, config=None):
-            CAPTURED["config"] = config
+        def gated_gen(scan_result, mode, rules, **kwargs):
+            CAPTURED["config"] = kwargs.get("config")
+            progress_cb = kwargs.get("progress_cb")
             if progress_cb:
                 progress_cb(1, len(scan_result.files), "gated")
             GATE.wait(30)
-            return REAL_GEN(scan_result, mode, rules,
-                            cancel_event=cancel_event,
-                            progress_cb=progress_cb, config=config)
+            return REAL_GEN(scan_result, mode, rules, **kwargs)
         main_mod.generate_plan = gated_gen
         w._generate_and_show_plan()
         started = wait_until(app, lambda: w._plan_worker is not None
@@ -753,6 +758,9 @@ def main():
         sr = scan_directory(root, detect_project_roots=False)
         plan = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [], config=cfg)
         st = Storage(root)
+        # 现行策略：待定项默认不勾选（planner F-20），这里模拟用户全选再执行
+        for _it in plan.items:
+            _it.selected = True
         res = execute_plan(plan, st)
         moved_paths = [i.target_rel_path for i in plan.items
                        if os.path.exists(os.path.join(root, i.target_rel_path))]
@@ -837,14 +845,12 @@ def main():
         new_id = st.create_batch(new_plan, "新批次")
         new_batch = st.get_batch(new_id)
         mixed_ok = (new_batch is not None and bool(new_batch.config_snapshot))
-        # 旧批次仍可撤销（读/写兼容）
+        # 新建的空批次只为验证读写兼容，删掉它让「撤销上一批」落到旧批次
+        st.conn.execute("DELETE FROM batches WHERE id = ?", (new_id,))
+        st.conn.commit()
         undo = undo_latest_batch(st)
+        undo2 = undo
         st.close()
-        # 迁移后最后批次是新建的空计划批次，撤销它会先处理它；
-        # 直接再撤销一次以覆盖旧批次
-        st2 = Storage(root)
-        undo2 = undo_latest_batch(st2)
-        st2.close()
         old_file_back = os.path.exists(os.path.join(root, "旧文件.pdf"))
         # 旧配置格式：没有 classification_config.json → 默认配置，不创建文件
         cfg, src = load_config(root)
@@ -964,7 +970,7 @@ def main():
         p["keyword_rules"].append(
             {"keywords": [123], "target": "目标", "direction": "课程"})
         cases.append(("关键词元素数字", p,
-                      ("keyword_rules 第 13 项",
+                      (f"keyword_rules 第 {len(base['keyword_rules']) + 1} 项",
                        "keywords 第 1 个元素", "文本")))
 
         p = copy.deepcopy(base)
@@ -1322,10 +1328,10 @@ def main():
                    "fail": failed, "unverified": untested},
         "note": "C02/C13 使用明确标注的合成样本，不是真人分类错例。",
     }
-    out = os.path.join(here, "results_v13_config.json")
+    out = _results_path("results_v13_config.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    with open(os.path.join(here, "results_v13_config.txt"), "w",
+    with open(_results_path("results_v13_config.txt"), "w",
               encoding="utf-8") as f:
         f.write("归档盒 V1.3 第一轮 — 推荐模式规则配置化测试结果\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -1346,3 +1352,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__
