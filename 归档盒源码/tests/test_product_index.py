@@ -284,6 +284,8 @@ class IndexTests(unittest.TestCase):
         self.assertIn("界面空间", dialog.list.item(0).text())
         app.processEvents()
 
+    @unittest.skipUnless(
+        os.environ.get("ARCHIVEBOX_SLOW"), "慢测：ARCHIVEBOX_SLOW=1 时才跑")
     def test_ten_thousand_files_reuse_unchanged_content(self):
         from index_service import register_space, update_space
         from index_store import IndexStore

@@ -18,6 +18,9 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# 源码运行的默认日志目录就是包根目录，测试要显式挪走，否则会往源码树里写「启动日志.txt」。
+os.environ.setdefault(
+    "ARCHIVEBOX_LOG_DIR", tempfile.mkdtemp(prefix="archivebox_batch_locate_logs_"))
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 

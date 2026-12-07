@@ -32,6 +32,15 @@ def _write(root: str, rel: str, text: str) -> str:
     return path
 
 
+def _destroy_widget(widget):
+    """测试进程收尾时 PySide 还会再销毁一遍；留到那时会把已删的 QLineEdit 子件二次释放。
+    在用例结束前用 shiboken6 确定性地删掉，避免偶发段错误。"""
+    import shiboken6
+
+    if shiboken6.isValid(widget):
+        shiboken6.delete(widget)
+
+
 class SearchTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="archivebox_search_")
@@ -223,8 +232,8 @@ class SearchTests(unittest.TestCase):
         spec = register_space(root, "盘", store=store)
         self.assertTrue(update_space(spec.space_id, store=store).completed)
         app = QApplication.instance() or QApplication([])
-        del app
         dialog = SearchDialog(store=store)
+        self.addCleanup(_destroy_widget, dialog)
         dialog.query.setText("把高数作业整理一下")
         dialog.search_blocking()
         self.assertGreater(dialog.results.count(), 0)
@@ -256,6 +265,7 @@ class SearchTests(unittest.TestCase):
         update_space(spec.space_id, store=store)
         app = QApplication.instance() or QApplication([])
         dialog = SearchDialog(store=store)
+        self.addCleanup(_destroy_widget, dialog)
         dialog.query.setText("找一下归档盒相关的设计文档")
         dialog.search_blocking()
         self.assertIn("只查找", dialog.summary.text())
@@ -267,8 +277,8 @@ class SearchTests(unittest.TestCase):
         token = dialog.session.begin()
         dialog.session.deliver(token - 1, None, dialog._show)
         self.assertIn("归档盒设计.txt", dialog.results.item(0).text())
-        evidence = os.path.join(
-            SRC, "..", "docs", "product-development", "evidence", "batch04")
+        # 截图是过程产物：写进已忽略的 .tmp/shots，别每次跑测试都改仓库里的证据文件。
+        evidence = os.path.join(SRC, "..", ".tmp", "shots", "search-responsive")
         os.makedirs(evidence, exist_ok=True)
         for width in (820, 1024, 1280):
             dialog.resize(width, 640)
@@ -286,7 +296,6 @@ class SearchTests(unittest.TestCase):
                             for i in range(dialog.results.count())))
         dialog.shutdown()
         worker = None
-        dialog.deleteLater()
         app.processEvents()
 
     def test_lookup_paginates_after_full_filters(self):

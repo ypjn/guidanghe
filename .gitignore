@@ -22,3 +22,6 @@ ai.bundled.json
 *.pem
 *.key
 *.p12
+
+# 测试历史遗留的临时目录（历史污染，见 .tmp/audit 说明）
+Temp/

@@ -42,8 +42,11 @@ def _write(root: str, rel: str, text: str) -> str:
 
 
 def _pdf(path: str, pages: list[str], password: str = "") -> None:
-    from pypdf import PdfWriter
-    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    try:
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    except ImportError:
+        raise unittest.SkipTest("需要 pypdf：pip install pypdf")
 
     os.makedirs(os.path.dirname(path), exist_ok=True)
     writer = PdfWriter()

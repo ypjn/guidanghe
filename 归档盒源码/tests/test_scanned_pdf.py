@@ -64,7 +64,10 @@ class ScannedPdfDecisionTests(unittest.TestCase):
 
 
 def _blank_pdf(path: str, password: str = "") -> None:
-    from pypdf import PdfWriter
+    try:
+        from pypdf import PdfWriter
+    except ImportError:
+        raise unittest.SkipTest("需要 pypdf：pip install pypdf")
 
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)

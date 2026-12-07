@@ -12,14 +12,21 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 def _writable_temp_root() -> str:
+    """挑一个可写的绝对临时目录。
+
+    macOS 上 TEMP/TMP/LOCALAPPDATA 通常都是空的，拼出来的 "Temp" 是相对路径，
+    会把临时文件写进当前工作目录（源码树）。
+    """
     candidates = [
+        os.environ.get("TMPDIR"),
         os.environ.get("TEMP"),
         os.environ.get("TMP"),
+        tempfile.gettempdir(),
         os.path.join(os.environ.get("LOCALAPPDATA", ""), "Temp"),
         os.path.join(os.path.expanduser("~"), "AppData", "Local", "Temp"),
     ]
     for candidate in candidates:
-        if not candidate:
+        if not candidate or not os.path.isabs(candidate):
             continue
         try:
             os.makedirs(candidate, exist_ok=True)
@@ -28,10 +35,12 @@ def _writable_temp_root() -> str:
             return candidate
         except OSError:
             continue
-    return tempfile.gettempdir()
+    raise RuntimeError("找不到可写的临时目录")
 
 
-tempfile.tempdir = _writable_temp_root()
+# 只做校验，不改写 tempfile.tempdir：那是进程级全局状态，会污染同进程里的其他测试。
+_TMP_ROOT = _writable_temp_root()
+os.environ.setdefault("TMPDIR", _TMP_ROOT)
 _APP_DIR = tempfile.mkdtemp(prefix="archivebox_safe_root_")
 os.environ["ARCHIVEBOX_APP_DIR"] = _APP_DIR
 os.environ["ARCHIVEBOX_LOG_DIR"] = os.path.join(_APP_DIR, "logs")

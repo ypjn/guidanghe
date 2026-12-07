@@ -98,16 +98,23 @@ cd 归档盒源码
 
 ## 测试
 
-在 `归档盒源码` 目录下执行。界面测试使用离屏 Qt。
+在仓库根目录执行，一条命令、一个退出码。每个测试文件跑在独立子进程里，界面测试自动使用离屏 Qt。
 
 ```sh
-QT_QPA_PLATFORM=offscreen ../.venv/bin/python -m unittest discover -s tests -p 'test_product_*.py' -v
+./scripts/test.sh              # 日常回归：跳过慢测，单文件超时 120s
+./scripts/test.sh --slow       # 发版前：含 10k/50k 索引规模测试
+./scripts/test.sh -k preview   # 只跑文件名含 preview 的模块
 ```
+
+输出末尾一行 `文件：通过 N ｜ 失败 M ｜ 未接入 K    用例总数 T`，`M>0` 时退出码为 1。
+「未接入」是仍用 `main()`/`check()` 脚本写法、`unittest` 下跑 0 个用例的文件，正在逐步改造。
+
+用别的解释器时：`PYTHON=/path/to/python ./scripts/test.sh`。
 
 AI 顾问全流程（假传输 + 截图证据）：
 
 ```sh
-QT_QPA_PLATFORM=offscreen ../.venv/bin/python tests/desktop_check_ai_consult_flow.py
+cd 归档盒源码 && QT_QPA_PLATFORM=offscreen python3 tests/desktop_check_ai_consult_flow.py
 ```
 
 更早的阶段测试仍在 `tests/` 里，文件名带阶段或日期。
