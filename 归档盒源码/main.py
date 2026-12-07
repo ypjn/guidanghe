@@ -132,6 +132,7 @@ from preview_groups import (
 from conflict_dialog import (
     ACTION_APPLY, ACTION_KEEP, ConflictDialog,
 )
+from batch_locate import BatchLocateDialog
 from relation_graph import RelationGraphDialog
 from task_status import TaskLedger, diagnostic_summary, render_status, source_commit, stage_label
 APP_VERSION = APP_VERSION_LABEL
@@ -1549,12 +1550,17 @@ class HistoryDialog(QDialog):
         self.btn_recover.clicked.connect(self._on_recover)
         self.btn_export = QPushButton("导出…")
         self.btn_export.clicked.connect(self._on_export)
+        self.btn_locate = QPushButton("按去向查看")
+        self.btn_locate.setToolTip(
+            "按这批文件现在的真实去向分组查看；每组都能在文件管理器中显示")
+        self.btn_locate.clicked.connect(self._on_locate)
         self.btn_close = QPushButton("关闭")
         self.btn_close.clicked.connect(self.accept)
         self.undo_hint = QLabel("")
         self.undo_hint.setWordWrap(True)
         for w in (self.btn_undo, self.btn_recover, self.btn_export,
-                  self.btn_refresh, self.undo_hint, self.btn_close):
+                  self.btn_refresh, self.btn_locate, self.undo_hint,
+                  self.btn_close):
             row.addWidget(w)
         lay.addLayout(row)
 
@@ -2120,6 +2126,7 @@ class HistoryDialog(QDialog):
             self.btn_undo_files.setEnabled(False)
             self.btn_recover.setEnabled(False)
             self.btn_export.setEnabled(False)
+            self.btn_locate.setEnabled(False)
             self.undo_hint.setText("主窗口有任务进行中或正在关闭，"
                                    "暂不能从历史启动撤销/恢复。")
             self.file_undo_hint.setText("任务进行中，暂时不能按文件撤销。")
@@ -2129,6 +2136,7 @@ class HistoryDialog(QDialog):
         sel = self._selected_batch_id
         self.btn_refresh.setEnabled(True)
         self.btn_export.setEnabled(sel is not None)
+        self.btn_locate.setEnabled(sel is not None)
         can_undo = (sel is not None and undoable is not None
                     and sel == undoable and undo_is_available(self._storage()))
         self.btn_undo.setEnabled(can_undo)
@@ -2198,6 +2206,13 @@ class HistoryDialog(QDialog):
             return
         self.mw.on_undo()
         # 撤销在后台线程运行，完成时主窗口会调用 refresh_after_change()
+
+    def _on_locate(self):
+        """按真实去向查看选中批次（窗口重开后同样可核对）。"""
+        batch_id = self._selected_batch_id
+        if batch_id is None:
+            return
+        self.mw._show_batch_locate(batch_id)
 
     def _on_undo_files(self):
         """按文件撤销：只提交当前勾选的条目。"""
@@ -10096,12 +10111,13 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "归档盒", "\n".join(msg_lines))
             return
         if result.moved > 0 and not result.was_cancelled:
-            self._show_execute_success("\n".join(msg_lines))
+            self._show_execute_success(
+                "\n".join(msg_lines), batch_id=result.batch_id)
             return
         QMessageBox.information(self, "归档盒", "\n".join(msg_lines))
 
-    def _show_execute_success(self, text: str):
-        """整理成功不卡住主窗口，并可以直接撤销。"""
+    def _show_execute_success(self, text: str, batch_id: int = 0):
+        """整理成功不卡住主窗口，并可以直接撤销或按去向查看这批文件。"""
         previous = getattr(self, "_execute_result_box", None)
         if previous is not None:
             previous.close()
@@ -10114,6 +10130,11 @@ class MainWindow(QMainWindow):
         box.addButton("知道了", QMessageBox.ButtonRole.AcceptRole)
         undo_btn = box.addButton("按批次撤销", QMessageBox.ButtonRole.ActionRole)
         undo_btn.clicked.connect(lambda: self._undo_from_success(box))
+        if batch_id:
+            locate_btn = box.addButton(
+                "查看这批文件", QMessageBox.ButtonRole.ActionRole)
+            locate_btn.clicked.connect(
+                lambda _=False, bid=batch_id: self._show_batch_locate(bid))
         box.finished.connect(self._drop_execute_result_box)
         self._execute_result_box = box
         box.show()
@@ -10121,6 +10142,33 @@ class MainWindow(QMainWindow):
 
     def _drop_execute_result_box(self, *_):
         self._execute_result_box = None
+
+    def _show_batch_locate(self, batch_id: int):
+        """按真实去向查看某一批文件；数据来自 history.db，重开窗口也一致。"""
+        if self._closing or self._close_pending:
+            return
+        root = self._current_root()
+        if not root or self._storage is None:
+            QMessageBox.information(
+                self, "归档盒", "请先选择整理根目录并完成一次整理后再查看。")
+            return
+        dialog = getattr(self, "_batch_locate_dialog", None)
+        if dialog is not None:
+            try:
+                dialog.close()
+            except Exception:
+                pass
+            self._batch_locate_dialog = None
+        try:
+            dialog = BatchLocateDialog(
+                root, batch_id, reveal=_reveal_in_file_manager, parent=self)
+        except Exception as exc:
+            QMessageBox.information(
+                self, "归档盒", f"这批文件的位置暂时打不开：{exc}")
+            return
+        self._batch_locate_dialog = dialog
+        dialog.show()
+        dialog.raise_()
 
     def _undo_from_success(self, box):
         box.close()
