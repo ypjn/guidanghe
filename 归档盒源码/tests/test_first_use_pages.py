@@ -173,22 +173,59 @@ class MainWindowFirstUseTests(unittest.TestCase):
         # 来源保留，且还没有开始扫描
         self.assertEqual(window.path_edit.text(), self.root)
         self.assertIsNone(window.scan_result)
-        # 返回后回到首页，主操作仍在
+        # 整页盖住主界面时，背后的分栏不能再用键盘/辅助技术操作
+        self.assertFalse(window.main_splitter.isEnabled())
+        # 旧的步骤引导不能盖在新页面上（会高亮被遮住的控件）
+        from onboarding_guide import guide_blocked
+        self.assertTrue(guide_blocked(window))
+        # 返回后回到首页，主操作仍在，背后分栏恢复
         window.destination_page.btn_back.click()
         self.app.processEvents()
         self.assertFalse(window.destination_page.isVisible())
+        self.assertTrue(window.main_splitter.isEnabled())
         self.assertTrue(window.btn_home_primary.isVisible())
 
     def test_card_same_starts_scan_and_stays_on_page(self):
         window = self.window
         self._choose(self.root)
         calls = []
-        window.on_scan = lambda: calls.append("scan")
+        window.on_scan = lambda: calls.append("scan") or True
         window.destination_page.card_same.clicked.emit()
         self.app.processEvents()
         self.assertEqual(calls, ["scan"])
         self.assertTrue(window.destination_page.isVisible())
         self.assertEqual(window.destination_page.state(), "scanning")
+
+    def test_card_same_reports_when_scan_cannot_start(self):
+        """扫描没启动（例如别处有任务在跑）时页面要说清，不能一直显示「正在扫描」。"""
+        window = self.window
+        self._choose(self.root)
+        window.on_scan = lambda: False
+        window.destination_page.card_same.clicked.emit()
+        self.app.processEvents()
+        self.assertTrue(window.destination_page.isVisible())
+        self.assertEqual(window.destination_page.state(), "failed")
+        self.assertIn("扫描没有开始",
+                      window.destination_page.stopped_label.text())
+
+    def test_hiding_page_stops_the_refresh_timer(self):
+        """整页收起后不能继续每秒刷新：之前只 hide 不换状态会泄漏一个 1s 定时器。"""
+        window = self.window
+        self._choose(self.root)
+        window.destination_page.show_scanning()
+        self.app.processEvents()
+        self.assertTrue(window.destination_page._elapsed_timer.isActive())
+        window._leave_destination_page()
+        self.app.processEvents()
+        self.assertFalse(window.destination_page._elapsed_timer.isActive())
+
+    def test_page_shows_source_name_and_full_path_separately(self):
+        window = self.window
+        self._choose(self.root)
+        page = window.destination_page
+        self.assertIn(os.path.basename(self.root), page.source_label.text())
+        self.assertNotIn("/", page.source_label.text())
+        self.assertEqual(page.source_path_label.text(), self.root)
 
     def test_card_other_is_gated_and_keeps_source(self):
         window = self.window

@@ -66,6 +66,15 @@ def guide_blocked(host: QWidget) -> bool:
         return True
     if getattr(host, "_working", False) or getattr(host, "_plan_working", False):
         return True
+    # 整页「整理后的文件放在哪里？」盖住主界面时，旧的步骤引导会盖在新页面上，
+    # 高亮的还是被遮住的控件；等整页收起后再按实际阶段恢复。
+    page_visible = getattr(host, "_destination_visible", None)
+    if callable(page_visible):
+        try:
+            if page_visible():
+                return True
+        except Exception:
+            pass
     modal = QApplication.activeModalWidget()
     if modal is not None and modal is not host:
         return True

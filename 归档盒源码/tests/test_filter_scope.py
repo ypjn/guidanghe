@@ -147,7 +147,7 @@ class FilterScopeTests(unittest.TestCase):
         joined = "\n".join(texts)
         self.assertIn("会移动：", joined)
         self.assertIn("12 个文件", joined)
-        self.assertIn("当前筛选隐藏了 11 个", joined)
+        self.assertIn("当前筛选或折叠隐藏了 11 个", joined)
         dialog.deleteLater()
 
 

@@ -258,7 +258,7 @@ class BatchLocateDialog(QDialog):
         if self._storage is None:
             try:
                 self._storage = Storage(self.root)
-            except (OSError, RuntimeError) as exc:
+            except Exception as exc:  # sqlite3 错误等不能让结果框崩掉
                 self._load_error = f"无法读取整理记录：{exc}"
                 return None
         return self._storage

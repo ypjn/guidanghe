@@ -20,8 +20,9 @@ if ROOT not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QLabel, QPushButton,
+    QApplication, QCheckBox, QLabel, QPushButton,
 )
 
 from conflict_dialog import (  # noqa: E402
@@ -137,6 +138,29 @@ class ConflictDialogTests(unittest.TestCase):
         dialog = self._dialog()
         dialog.reject()
         self.assertEqual(dialog.action, ACTION_CANCEL)
+        dialog.deleteLater()
+
+    def test_portable_filename_rules(self):
+        """改名要落到磁盘：Windows 不允许的写法提前挡住，别等执行时才失败。"""
+        dialog = self._dialog()
+        for name, keyword in (
+                ("笔记:新.pdf", "Windows"),
+                ("笔记*新.pdf", "Windows"),
+                ("笔记.", "结尾"),
+                ("CON.pdf", "保留名"),
+        ):
+            dialog.name_edit.setText(name)
+            self.assertIn(keyword, dialog.validation_error())
+            self.assertFalse(dialog.btn_apply.isEnabled())
+        dialog.name_edit.setText("笔记-正常.pdf")
+        self.assertEqual(dialog.validation_error(), "")
+        dialog.deleteLater()
+
+    def test_missing_source_is_reported(self):
+        dialog = self._dialog(
+            source_path=os.path.join(self.root, "课程资料", "高数", "没了.pdf"))
+        self.assertIn("找不到这个文件", dialog.validation_error())
+        self.assertFalse(dialog.btn_apply.isEnabled())
         dialog.deleteLater()
 
     def test_dir_options_are_readable(self):
@@ -260,6 +284,48 @@ class WindowConflictTests(unittest.TestCase):
         self.assertIn("留在原处", self.window.statusBar().currentMessage())
         self.assertIsNone(self.window._confirmed_revision)
 
+    def test_unchecking_conflict_row_removes_inline_entry(self):
+        """取消勾选后这行不会移动，就不能再显示「将改名 / 查看两个文件」。"""
+        plan = self._load_conflict_plan()
+        item = self._conflict_item(plan)
+        row = self._row_for(plan, item.file.rel_path)
+        self.assertIsNotNone(self.window.table.cellWidget(row, 4))
+        cell = self.window.table.cellWidget(row, 0)
+        box = cell.findChild(QCheckBox)
+        self.assertIsNotNone(box)
+        box.setChecked(False)
+        self.app.processEvents()
+        self.assertFalse(item.selected)
+        self.assertIsNone(self.window.table.cellWidget(row, 4))
+        status = self.window.table.item(row, 4)
+        self.assertIsNotNone(status)
+        self.assertNotEqual(status.text(), "将改名")
+        box = self.window.table.cellWidget(row, 0).findChild(QCheckBox)
+        box.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(item.selected)
+        back = self.window.table.cellWidget(row, 4)
+        self.assertIsNotNone(back)
+        labels = [label.text() for label in back.findChildren(QLabel)]
+        self.assertIn("将改名", labels)
+
+    def test_copy_target_for_kept_row_says_stay(self):
+        plan = self._load_conflict_plan()
+        item = self._conflict_item(plan)
+        FakeDialog, _holder = self._fake_dialog({
+            "action": ACTION_KEEP, "filename": "x.pdf", "dir_rel": ""})
+        with mock.patch.object(self.main, "ConflictDialog", FakeDialog):
+            self.window._open_conflict_row(item)
+        self.app.processEvents()
+        source_path = item.file.abs_path
+        row = self._row_for(plan, item.file.rel_path)
+        self.window.table.selectRow(row)
+        self.app.processEvents()
+        copied = self.window._copy_selected_location("target")
+        self.assertTrue(copied)
+        self.assertEqual(QGuiApplication.clipboard().text(), source_path)
+        self.assertIn("留在原处", self.window.statusBar().currentMessage())
+
     def test_apply_rename_from_row_only_changes_plan(self):
         plan = self._load_conflict_plan()
         item = self._conflict_item(plan)
@@ -310,6 +376,24 @@ class WindowConflictTests(unittest.TestCase):
                          os.path.join(new_dir, "笔记.pdf"))
         self.assertFalse(item.conflict_with_existing)
         self.assertIn(new_dir, holder["kwargs"]["target_dirs"])
+
+    def test_apply_on_unselected_conflict_row_makes_it_move(self):
+        """未勾选的冲突行点了「按这个处理」：这一行要真的进入这次整理。"""
+        plan = self._load_conflict_plan()
+        item = self._conflict_item(plan)
+        item.selected = False
+        self.window._populate_table(plan, reset_filters=True)
+        self.window._update_plan_counts()
+        self.app.processEvents()
+        FakeDialog, holder = self._fake_dialog({
+            "action": ACTION_APPLY, "filename": "笔记-处理.pdf",
+            "dir_rel": item.target_dir_rel})
+        with mock.patch.object(self.main, "ConflictDialog", FakeDialog):
+            changed = self.window._open_conflict_row(item)
+        self.assertTrue(changed)
+        self.assertTrue(item.selected)
+        self.assertFalse(item.skipped)
+        self.assertFalse(item.conflict_with_existing)
 
     def test_cancel_and_plain_row_do_nothing(self):
         plan = self._load_conflict_plan()

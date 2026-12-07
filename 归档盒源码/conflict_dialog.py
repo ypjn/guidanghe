@@ -28,6 +28,36 @@ ACTION_CANCEL = "cancel"
 
 SAME_FILE_TOLERANCE_SECONDS = 2
 
+# Windows 上不能出现在文件名里的字符；预览里的改名最终要落到磁盘，
+# 在 Mac 上能存下的名字换到 Windows 可能直接失败，所以提前挡住。
+_WINDOWS_BAD_CHARS = set('<>:"|?*')
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def portable_filename_problem(name: str) -> str:
+    """返回跨平台文件名的阻断原因；没问题时返回空串。"""
+    stripped = name.strip()
+    if not stripped:
+        return "文件名不能为空。"
+    if stripped in (".", ".."):
+        return "换个正常的文件名。"
+    if "/" in stripped or "\\" in stripped:
+        return "文件名里不能带「/」或「\\」。"
+    if any(ch in _WINDOWS_BAD_CHARS for ch in stripped):
+        return "文件名里不能带 < > : \" | ? * 这些字符（Windows 不允许）。"
+    if any(ord(ch) < 32 for ch in stripped):
+        return "文件名里不能带控制字符。"
+    if stripped.endswith(" ") or stripped.endswith("."):
+        return "文件名不能以空格或「.」结尾（Windows 上会被自动去掉）。"
+    stem = stripped.split(".")[0].strip().upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        return "这个文件名在 Windows 上是系统保留名，换一个名字。"
+    return ""
+
 
 def human_size(size: int) -> str:
     if size is None:
@@ -264,13 +294,13 @@ class ConflictDialog(QDialog):
         return str(data) if data else self.current_dir_rel
 
     def validation_error(self) -> str:
+        if not file_facts(self.source_path)["exists"]:
+            return ("现在的位置已经找不到这个文件，可能被移动或删除了；"
+                    "请刷新预览后再处理。")
         name = self.name_edit.text().strip()
-        if not name:
-            return "文件名不能为空。"
-        if name in (".", ".."):
-            return "换个正常的文件名。"
-        if "/" in name or "\\" in name:
-            return "文件名里不能带「/」或「\\」。"
+        problem = portable_filename_problem(name)
+        if problem:
+            return problem
         rel = os.path.join(self._current_dir(), name)
         normalized = os.path.normcase(rel)
         if normalized in self._taken:

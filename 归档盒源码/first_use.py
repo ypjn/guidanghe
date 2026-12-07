@@ -256,9 +256,18 @@ class DestinationPage(QWidget):
         self.source_label.setWordWrap(True)
         self.source_label.setTextFormat(Qt.TextFormat.PlainText)
         self.source_label.setStyleSheet(
-            f"color:{PREVIEW_INK};font-size:14px;")
+            f"color:{PREVIEW_INK};font-size:14px;font-weight:600;")
         source_row.addWidget(self.source_label, 1)
         inner_lay.addLayout(source_row)
+        # 来源名称先用 basename 写清楚；完整路径单独一行小字，方便核对但不抢视线。
+        self.source_path_label = QLabel("")
+        self.source_path_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.source_path_label.setWordWrap(True)
+        self.source_path_label.setStyleSheet(
+            f"color:{PREVIEW_MUTED};font-size:11.5px;")
+        self.source_path_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        inner_lay.addWidget(self.source_path_label)
 
         self.lead_label = QLabel(
             f"{PROMISE_SENTENCE}选好之后，会先把要移动的文件完整列出来，"
@@ -369,17 +378,21 @@ class DestinationPage(QWidget):
         """写清这次要整理的来源文件夹。"""
         self._source_root = root or ""
         if self._source_root:
-            text = self._source_root
-            self.source_label.setText(text)
-            self.source_label.setToolTip(
-                f"这次要整理的来源文件夹：\n{self._source_root}")
             name = os.path.basename(self._source_root.rstrip(os.sep)) \
                 or self._source_root
+            # 「来源」这个标签已经在行首，这里只写名称；完整路径放下一行小字。
+            self.source_label.setText(name)
+            self.source_label.setToolTip(
+                f"这次要整理的来源文件夹：\n{self._source_root}")
             self.source_label.setAccessibleName(f"来源文件夹：{name}")
+            self.source_path_label.setText(self._source_root)
+            self.source_path_label.setToolTip(self._source_root)
         else:
             self.source_label.setText("（还没有选择）")
             self.source_label.setToolTip("")
             self.source_label.setAccessibleName("还没有选择来源文件夹")
+            self.source_path_label.setText("")
+            self.source_path_label.setToolTip("")
 
     def source_root(self) -> str:
         return self._source_root
@@ -397,7 +410,9 @@ class DestinationPage(QWidget):
         self.stopped_panel.setVisible(state in ("stopped", "failed"))
         if not scanning:
             self._elapsed_timer.stop()
-        self.step_label.setText("第 1 步 / 共 3 步")
+        # 顶栏的步骤芯片已经用 1/2/3 表示进度；这一行只说明当前在做什么，
+        # 不再重复写「第 1 步 / 共 3 步」，否则和顶栏高亮的第 2 步对不上。
+        self.step_label.setText("选择去向" if choice else "整理预览")
         self.btn_back.setVisible(True)
 
     def show_choice(self) -> None:
@@ -420,6 +435,9 @@ class DestinationPage(QWidget):
         self.updated_label.setText("")
         self._last_seen_at = time.monotonic()
         self._last_clock = time.strftime("%H:%M:%S")
+        # 上一次「已申请停止」会把这个按钮改成「正在停止…」；
+        # 重新扫描（比如重试）时要恢复成可再次点击的「停止扫描」。
+        self.btn_stop.setText("停止扫描")
         self.btn_stop.setEnabled(True)
         self.btn_stop.setVisible(True)
         self._elapsed_timer.start()
@@ -427,8 +445,10 @@ class DestinationPage(QWidget):
     def update_scan(self, stage_text: str, seen: int | None,
                     current: str = "") -> None:
         """更新这一批扫描的进度。seen 为 None 表示还不知道总量。"""
+        # 只在扫描态更新。停止/失败之后再迟到的一条进度不能把页面翻回
+        # 「正在扫描…」，否则用户会以为任务还在跑。
         if self._state != "scanning":
-            self.show_scanning()
+            return
         if stage_text:
             self.stage_label.setText(stage_text)
         if seen is None:
@@ -545,3 +565,9 @@ class DestinationPage(QWidget):
                 inner.setFixedWidth(width)
         super().resizeEvent(event)
         # 卡片里的文字按宽度换行，不必手动处理。
+
+    def hideEvent(self, event):
+        # 页面收起后（预览生成完成、返回、切走）不能再每秒刷新「最后更新」：
+        # 之前只在状态切换时停表，整页隐藏时状态仍是 scanning，会一直占着一个 1s 定时器。
+        self._elapsed_timer.stop()
+        super().hideEvent(event)
