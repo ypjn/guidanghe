@@ -196,6 +196,9 @@ class DestinationPage(QWidget):
         self.setObjectName("firstUsePage")
         self.setStyleSheet(_CARD_AND_PANEL_STYLE)
         self.setAutoFillBackground(True)
+        # QWidget 子类要显式开启 styled background，否则 QSS 的 background 不绘制，
+        # 整页会「透」出下面的首页内容。
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._source_root = ""
         self._state = "choice"
         self._last_seen_at = 0.0
@@ -212,12 +215,12 @@ class DestinationPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        inner = QWidget()
+        self._inner = inner = QWidget()
         inner.setMaximumWidth(1000)
         inner.setSizePolicy(QSizePolicy.Policy.Expanding,
                             QSizePolicy.Policy.Preferred)
         inner_lay = QVBoxLayout(inner)
-        inner_lay.setContentsMargins(0, 0, 0, 0)
+        inner_lay.setContentsMargins(0, 24, 0, 24)
         inner_lay.setSpacing(12)
 
         top_row = QHBoxLayout()
@@ -534,5 +537,11 @@ class DestinationPage(QWidget):
         super().keyPressEvent(event)
 
     def resizeEvent(self, event):
+        # 内容区限宽 1000 并水平居中：窗口窄时按窗口留边，窗口宽时不至于把卡片拉得过宽。
+        inner = getattr(self, "_inner", None)
+        if inner is not None:
+            width = max(360, min(1000, self.width() - 96))
+            if inner.width() != width:
+                inner.setFixedWidth(width)
         super().resizeEvent(event)
         # 卡片里的文字按宽度换行，不必手动处理。

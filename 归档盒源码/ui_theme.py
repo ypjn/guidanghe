@@ -82,20 +82,24 @@ def preview_stylesheet(checked_url: str, mixed_url: str) -> str:
             padding: 5px 14px;
             font-weight: 650;
         }}
-        QPushButton#commandAction[role="primary"], QPushButton#executeAction[role="primary"] {{
+        QPushButton#commandAction[role="primary"], QPushButton#executeAction[role="primary"],
+        QPushButton#homePrimaryAction[role="primary"] {{
             background: {PREVIEW_ACCENT};
             color: #FFFFFF;
             border-color: {PREVIEW_ACCENT};
             font-weight: 650;
         }}
         QPushButton#commandAction[role="primary"]:hover,
-        QPushButton#executeAction[role="primary"]:hover {{ background: #174A41; }}
+        QPushButton#executeAction[role="primary"]:hover,
+        QPushButton#homePrimaryAction[role="primary"]:hover {{ background: #174A41; }}
         QPushButton#commandAction[role="primary"]:focus,
-        QPushButton#executeAction[role="primary"]:focus {{ border-color: #A6CEBE; }}
+        QPushButton#executeAction[role="primary"]:focus,
+        QPushButton#homePrimaryAction[role="primary"]:focus {{ border-color: #A6CEBE; }}
         QPushButton#commandAction:disabled, QPushButton#aiAssist:disabled,
         QPushButton#functionMenu:disabled, QPushButton#executeAction:disabled,
         QPushButton#commandAction[role="primary"]:disabled,
         QPushButton#executeAction[role="primary"]:disabled,
+        QPushButton#homePrimaryAction[role="primary"]:disabled,
         QWidget#previewFilters QPushButton:disabled, QToolButton#previewDetailsToggle:disabled {{
             background: #E3EAE6;
             color: #5B6A64;

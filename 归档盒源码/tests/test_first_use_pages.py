@@ -158,6 +158,8 @@ class MainWindowFirstUseTests(unittest.TestCase):
         self.assertTrue(window.btn_home_primary.isVisible())
         self.assertEqual(window.btn_home_primary.text(), "选择文件夹")
         self.assertIn("先看预览，确认后才移动文件",
+                      window.home_empty_title.text())
+        self.assertIn("确认之后才移动",
                       window.home_empty_subtitle.text())
         self.assertIn("拖入文件夹", window.home_empty_hint.text())
 

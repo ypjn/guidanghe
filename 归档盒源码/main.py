@@ -3651,15 +3651,17 @@ class MainWindow(QMainWindow):
         empty_lay = QVBoxLayout(self.home_empty)
         empty_lay.setContentsMargins(4, 28, 4, 8)
         empty_lay.setSpacing(8)
-        self.home_empty_title = QLabel("先预览文件去向，确认后再移动。")
+        # 首页就是一句话 + 一个主操作：先看预览，确认后才移动文件。
+        self.home_empty_title = QLabel(PROMISE_SENTENCE)
         self.home_empty_title.setWordWrap(True)
-        self.home_empty_title.setStyleSheet(f"color:{MUTE};font-size:16px;")
+        self.home_empty_title.setStyleSheet(
+            f"color:{PREVIEW_INK};font-size:22px;font-weight:700;")
         empty_lay.addWidget(self.home_empty_title)
-        # 第一件事是选来源：一句承诺 + 一个主操作，拖入文件夹也走这里。
-        self.home_empty_subtitle = QLabel(PROMISE_SENTENCE)
+        self.home_empty_subtitle = QLabel(
+            "选好文件夹后，先看每个文件会整理到哪里；确认之后才移动。")
         self.home_empty_subtitle.setWordWrap(True)
         self.home_empty_subtitle.setStyleSheet(
-            f"color:{PREVIEW_INK};font-size:13px;")
+            f"color:{MUTE};font-size:13px;")
         self.home_empty_subtitle.setTextFormat(Qt.TextFormat.PlainText)
         empty_lay.addWidget(self.home_empty_subtitle)
         self.btn_home_primary = QPushButton("选择文件夹")
@@ -9120,11 +9122,18 @@ class MainWindow(QMainWindow):
             if widget is not None:
                 widget.setVisible(not busy and not has_plan)
         if not has_plan and not busy:
+            subtitle = getattr(self, "home_empty_subtitle", None)
             if has_folder:
                 raw = path.rstrip("\\/")
-                self.home_empty_title.setText(f"扫描「{os.path.basename(raw) or raw}」")
+                name = os.path.basename(raw) or raw
+                self.home_empty_title.setText(f"扫描「{name}」")
+                if subtitle is not None:
+                    subtitle.setText(f"{PROMISE_SENTENCE}现在文件都还在原处。")
             else:
-                self.home_empty_title.setText("先预览文件去向，确认后再移动。")
+                self.home_empty_title.setText(PROMISE_SENTENCE)
+                if subtitle is not None:
+                    subtitle.setText(
+                        "选好文件夹后，先看每个文件会整理到哪里；确认之后才移动。")
         self.classifying_bar.setVisible(has_folder)
         details_open = self.btn_preview_details.isChecked() or bool(self._config_error)
         self.btn_preview_details.setArrowType(
