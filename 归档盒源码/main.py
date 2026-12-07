@@ -10057,6 +10057,11 @@ class MainWindow(QMainWindow):
                 "正在取消：将在当前文件操作完成后停止……")
 
     def _on_execute_done(self, result):
+        # 先记下这批的真实目标根，供结果框「打开整理后的文件夹」使用（随后计划会被作废）。
+        done_plan = self.current_plan
+        plan_root = done_plan.root if done_plan is not None \
+            else self._current_root()
+        target_dir = os.path.join(plan_root, TARGET_ROOT) if plan_root else ""
         # 文件已移动：范围守卫的快照与扫描结果都已不再代表磁盘现状，必须作废
         self._forget_scan_snapshot()
         if self._closing:
@@ -10121,12 +10126,14 @@ class MainWindow(QMainWindow):
             return
         if result.moved > 0 and not result.was_cancelled:
             self._show_execute_success(
-                "\n".join(msg_lines), batch_id=result.batch_id)
+                "\n".join(msg_lines), batch_id=result.batch_id,
+                target_dir=target_dir)
             return
         QMessageBox.information(self, "归档盒", "\n".join(msg_lines))
 
-    def _show_execute_success(self, text: str, batch_id: int = 0):
-        """整理成功不卡住主窗口，并可以直接撤销或按去向查看这批文件。"""
+    def _show_execute_success(self, text: str, batch_id: int = 0,
+                              target_dir: str = ""):
+        """整理成功不卡住主窗口，并可以直接打开/撤销或按去向查看这批文件。"""
         previous = getattr(self, "_execute_result_box", None)
         if previous is not None:
             previous.close()
@@ -10137,6 +10144,11 @@ class MainWindow(QMainWindow):
         box.setWindowModality(Qt.WindowModality.NonModal)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         box.addButton("知道了", QMessageBox.ButtonRole.AcceptRole)
+        if target_dir and os.path.isdir(target_dir):
+            open_btn = box.addButton(
+                "打开整理后的文件夹", QMessageBox.ButtonRole.ActionRole)
+            open_btn.clicked.connect(
+                lambda _=False, path=target_dir: _reveal_in_file_manager(path))
         undo_btn = box.addButton("按批次撤销", QMessageBox.ButtonRole.ActionRole)
         undo_btn.clicked.connect(lambda: self._undo_from_success(box))
         if batch_id:

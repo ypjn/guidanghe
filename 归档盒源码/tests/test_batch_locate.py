@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -233,6 +234,25 @@ class BatchLocateMainWindowTests(unittest.TestCase):
         self.assertIn("查看这批文件", texts)
         self.assertIn("按批次撤销", texts)
         box.close()
+
+    def test_success_box_opens_target_folder(self):
+        root = tempfile.mkdtemp(prefix="archivebox_locate_open_")
+        target = os.path.join(root, self.main.TARGET_ROOT)
+        os.makedirs(target)
+        opened = []
+        with patch.object(self.main, "_reveal_in_file_manager",
+                          side_effect=opened.append):
+            self.window._show_execute_success(
+                "已移动 1 个文件", batch_id=3, target_dir=target)
+            box = self.window._execute_result_box
+            self.assertIsNotNone(box)
+            texts = [button.text() for button in box.buttons()]
+            self.assertIn("打开整理后的文件夹", texts)
+            button = next(b for b in box.buttons()
+                          if b.text() == "打开整理后的文件夹")
+            button.click()
+            self.app.processEvents()
+        self.assertEqual(opened, [target])
 
     def test_show_batch_locate_opens_dialog(self):
         root = tempfile.mkdtemp(prefix="archivebox_locate_window_")
