@@ -136,6 +136,7 @@ if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
   git -C "$ROOT" status --short >&2
   exit 1
 fi
+"$PYBIN" "$PACK/check_release.py" --strict
 VERSION="$("$PYBIN" -c 'import sys; sys.path.insert(0, sys.argv[1]); from app_metadata import APP_VERSION; print(APP_VERSION)' "$ROOT/归档盒源码")"
 COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 if [[ -z "$COMMIT" || "$COMMIT" == "unknown" ]]; then

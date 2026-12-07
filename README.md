@@ -107,7 +107,7 @@ cd 归档盒源码
 ```
 
 输出末尾一行 `文件：通过 N ｜ 失败 M ｜ 未接入 K    用例总数 T`，`M>0` 时退出码为 1。
-「未接入」是仍用 `main()`/`check()` 脚本写法、`unittest` 下跑 0 个用例的文件，正在逐步改造。
+「未接入」是 unittest 下跑 0 个用例的文件；现在应为 0——早期用 `main()`/`check()` 写的历史脚本通过 `tests/_legacy_case.py` 以子进程方式接入，仍可单独 `python tests/<文件>.py` 运行并保留原来的逐项输出。
 
 用别的解释器时：`PYTHON=/path/to/python ./scripts/test.sh`。
 
@@ -123,6 +123,7 @@ cd 归档盒源码 && QT_QPA_PLATFORM=offscreen python3 tests/desktop_check_ai_c
 
 - **macOS（Apple 芯片）**：`打包/build_mac.sh` 生成 `.app` 和只读 DMG；解释器通过 `ARCHIVEBOX_BUILD_PYTHON` 传入。
 - **Windows x64**：`打包/build_windows.ps1` 生成免安装 ZIP。
+- 打包前会自动跑 `打包/check_release.py --strict`：正式版号必须先打 `v<版本>` 标签，避免出现「同一个版本号、多只包」。
 
 步骤、依赖和验收命令见 [打包/构建说明.md](打包/构建说明.md)。请使用本仓库最新提交重新构建；旧安装包可能不含搜索修复、备份、卷身份或 AI 顾问。Apple 开发者签名/公证与 Windows 代码签名都还没做。
 

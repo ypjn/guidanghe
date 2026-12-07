@@ -80,6 +80,8 @@ $Dirty = (& git -C $Root status --porcelain)
 if ($Dirty) {
     throw "工作区还有未提交改动，不能把当前 HEAD 写成这只成品包的构建提交。"
 }
+& $PythonExe (Join-Path $Pack "check_release.py") "--strict"
+Assert-ExitCode "check-release" $LASTEXITCODE
 $Version = & $PythonExe -c "import sys; sys.path.insert(0, r'$Src'); from app_metadata import APP_VERSION; print(APP_VERSION)"
 Assert-ExitCode "read-version" $LASTEXITCODE
 $Version = ($Version | Select-Object -Last 1).ToString().Trim()

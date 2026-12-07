@@ -39,6 +39,8 @@ if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
   git -C "$ROOT" status --short >&2
   exit 1
 fi
+# 版本闸门：正式版必须已有 v<版本> 标签，开发版只告警。
+"$PYBIN" "$PACK/check_release.py" --strict
 COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 if [[ -z "$COMMIT" || "$COMMIT" == "unknown" ]]; then
   echo "无法取得构建提交，停止打包。" >&2
