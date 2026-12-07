@@ -71,8 +71,9 @@ from planner import (
     DEFAULT_COURSE_RULES, parse_rules_text, rules_to_text, TARGET_ROOT,
     ocr_maps_from_plan,
     resolve_ambiguity, skip_plan_item, package_items_for_scan,
-    keep_items_for_scan, outermost_paths,
+    keep_items_for_scan, outermost_paths, plan_target_base, retarget_plan,
 )
+from double_root import validate_destination
 from ocr_engine import OcrError, collect_image_text, engine_label, ocr_supported
 from content_extract import extract_contents
 import scan_cache
@@ -999,15 +1000,25 @@ class ExecuteConfirmDialog(QDialog):
         selected = [
             item for item in plan.items
             if item.selected and not getattr(item, "skipped", False)]
+        # 第二批：双根批次的目标根不是来源里的 _已整理。
+        target_base = plan_target_base(plan)
+        if getattr(plan, "target_root", ""):
+            # 双根：target_rel_path 已去掉 _已整理 前缀，实际目标根就是 target_base。
+            display_target = target_base
+        else:
+            # 单根：target_rel_path 仍带 _已整理 前缀，显示时把这一层补回来。
+            display_target = os.path.normpath(
+                os.path.join(root, TARGET_ROOT)) if root else TARGET_ROOT
         dest_dirs = []
         seen_dirs = set()
         file_lines = []
         for item in selected:
-            dest_dir = os.path.normpath(os.path.join(root, item.target_dir_rel))
+            dest_dir = os.path.normpath(os.path.join(target_base, item.target_dir_rel))
             if dest_dir not in seen_dirs:
                 seen_dirs.add(dest_dir)
                 dest_dirs.append(dest_dir)
-            dest_file = os.path.normpath(os.path.join(root, item.target_rel_path))
+            dest_file = os.path.normpath(os.path.join(
+                target_base, item.target_rel_path))
             source_label = (item.file.filename
                             if getattr(item, "action_kind", "") in ("package", "keep")
                             or getattr(item, "is_package", False)
@@ -1019,9 +1030,17 @@ class ExecuteConfirmDialog(QDialog):
             dir_html = "（没有勾选要移动的文件）"
         if len(dest_dirs) > len(shown_dirs):
             dir_html += f"<br>还有 {len(dest_dirs) - len(shown_dirs)} 个文件夹"
-        target_root = os.path.normpath(os.path.join(root, TARGET_ROOT)) \
-            if root else TARGET_ROOT
+        target_root = display_target
         staying = max(0, plan.total - len(selected))
+        created = list(getattr(plan, "created_dirs", []) or [])
+        created_html = ""
+        if created:
+            shown_created = created[:6]
+            created_html = (
+                f"<br><b>这次会在目标文件夹里新建 {len(created)} 个文件夹：</b><br>"
+                + "<br>".join(html.escape(rel) for rel in shown_created))
+            if len(created) > len(shown_created):
+                created_html += f"<br>还有 {len(created) - len(shown_created)} 个"
         info_label = QLabel(
             f"<b>来源文件夹：</b>{html.escape(root)}<br>"
             f"<b>整理到：</b>{html.escape(target_root)}<br>"
@@ -1029,7 +1048,7 @@ class ExecuteConfirmDialog(QDialog):
             f"<b>会移动：</b>{len(selected)} 个文件　"
             f"<b>留在原处：</b>{staying} 个"
             + ("（未勾选或已跳过）" if staying else "")
-            + f"{extra_lines}{scope_html}"
+            + f"{extra_lines}{scope_html}{created_html}"
             f"<br><b>目标文件夹（{len(dest_dirs)} 个）：</b><br>{dir_html}"
         )
         info_label.setWordWrap(True)
@@ -1066,7 +1085,8 @@ class ExecuteConfirmDialog(QDialog):
 
         warn2 = QLabel(
             "<span style='color:#B71C1C;'>重要：将实际移动这些文件！</span><br>"
-            "操作将记录在目录下的 .organizer/history.db，可在关闭程序后重新打开撤销最近批次。"
+            "操作将记录在来源目录下的 .organizer/history.db，"
+            "可在关闭程序后重新打开撤销最近批次。"
         )
         warn2.setWordWrap(True)
         layout.addWidget(warn2)
@@ -2635,6 +2655,8 @@ class MainWindow(QMainWindow):
         self._plan_valid: bool = False
         self._storage: Storage | None = None
         self._accepted_root = ""
+        # 第二批：当前计划要整理到的其他文件夹（空=旧单根，整理到来源里的 _已整理）。
+        self._target_root = ""
 
         # V1.1: 过期计划结果丢弃计数器
         self._plan_seq_counter = 0
@@ -4536,6 +4558,8 @@ class MainWindow(QMainWindow):
         if not self._destination_visible():
             return
         if key == "same":
+            # 用户回到「整理到当前文件夹」：清掉之前选过的其他目标。
+            self._target_root = ""
             root = self.path_edit.text().strip()
             if not root or not os.path.isdir(root):
                 # 来源文件夹在选完之后被移走/改名：页面要说明，不能一直停在「正在扫描…」。
@@ -4556,32 +4580,54 @@ class MainWindow(QMainWindow):
             self._choose_other_destination()
 
     def _choose_other_destination(self):
-        """第二条路：先做入口、校验和说明；第一批不移动任何文件。"""
+        """第二条路：把文件分类整理到同一磁盘上的另一个已有文件夹。
+
+        选好目标后先做完整校验（来源≠目标、互不包含、同盘、可写、安全目录），
+        通过才扫描来源并生成「目标文件夹」版本的计划；取消就留在整页。
+        """
         if self._close_pending or self._closing:
             return
         if self._working or self._plan_working:
             self.statusBar().showMessage("等当前任务结束后再选整理到其他文件夹。")
             return
-        start = self._accepted_root or self.path_edit.text().strip()
+        source = self._accepted_root or self.path_edit.text().strip()
+        if not source or not os.path.isdir(source):
+            self.statusBar().showMessage(
+                "来源文件夹现在打不开了，请返回重新选一个来源。")
+            return
+        start = source
         chosen = choose_system_folder(
             self, "选择整理后要放到的文件夹", start)
         if not chosen:
             self.statusBar().showMessage(
                 "已取消选择；整理来源没有变，也不会移动文件。")
+            if self._destination_visible():
+                self.destination_page.raise_()
             return
-        if unsafe_root_reason(chosen):
-            self._warn_unsafe_root(chosen)
+        chosen = os.path.abspath(chosen)
+        reason = validate_destination(source, chosen)
+        if reason:
+            QMessageBox.warning(self, "这个文件夹现在不能选", reason)
+            if self._destination_visible():
+                self.destination_page.raise_()
             return
-        QMessageBox.information(
-            self, "第二条路还在准备",
-            "「分类整理到其他文件夹」要等第二批双根操作验收后，"
-            "才开放给普通用户。\n\n"
-            f"你选择的文件夹：\n{chosen}\n\n"
-            "这次整理的来源没有变，仍然是：\n"
-            f"{self.path_edit.text().strip()}\n\n"
-            "本次没有移动、也没有新建任何文件。")
-        if self._destination_visible():
-            self.destination_page.raise_()
+        self._target_root = chosen
+        self.statusBar().showMessage(
+            f"整理到：{chosen}（同一磁盘；还没有移动任何文件）")
+        page = getattr(self, "destination_page", None)
+        if page is not None and page.isVisible():
+            # 目标已经选定，留在整页看扫描/生成预览的进度。
+            page.show_scanning()
+            page.set_stage(f"整理到：{chosen}")
+            self._place_destination_page()
+            page.raise_()
+            if not self.on_scan():
+                page.mark_failed(
+                    "扫描没有开始。请确认来源和目标文件夹都还在，"
+                    "或等当前任务结束后再试；文件都还在原处。")
+            return
+        # 不在整页时（理论上只有手动调用）也按同一条链路开始扫描。
+        self.on_scan()
 
     def _on_destination_stop(self):
         if self._working or self._plan_working:
@@ -4669,6 +4715,7 @@ class MainWindow(QMainWindow):
             self._warn_unsafe_root(root)
             return False
         self._accepted_root = os.path.abspath(root)
+        self._target_root = ""
         self._guide_organize_done = False
         # 换整理空间：跳过记录不得串用到另一个空间
         self._carry_skipped_rels = []
@@ -5501,6 +5548,19 @@ class MainWindow(QMainWindow):
             self._refresh_folder_list()
         else:
             self._scope_guard = None   # 没有扫描记录：执行时会要求重新扫描
+        # 第二批第一切片：选过「整理到其他文件夹」时，把计划改成目标根下的路径。
+        if self._target_root:
+            try:
+                retarget_plan(plan, self._target_root)
+            except Exception as e:
+                append_startup_log(f"双根计划生成失败：{e}")
+                self._discard_plan("整理到其他文件夹的计划没有生成")
+                if self._destination_visible():
+                    self.destination_page.mark_failed(
+                        "整理到其他文件夹的计划没有生成。"
+                        "请返回重新选择目标文件夹再试。")
+                return
+
         self.current_plan = plan
         self._plan_valid = True
         self._plan_scope = "space"
@@ -7358,6 +7418,19 @@ class MainWindow(QMainWindow):
                 self._preference_note = str(e)
                 append_startup_log(f"偏好应用失败，本轮按原有分类显示：{e}")
 
+        # 第二批第一切片：选过「整理到其他文件夹」时，把计划改成目标根下的路径。
+        if self._target_root:
+            try:
+                retarget_plan(plan, self._target_root)
+            except Exception as e:
+                append_startup_log(f"双根计划生成失败：{e}")
+                self._discard_plan("整理到其他文件夹的计划没有生成")
+                if self._destination_visible():
+                    self.destination_page.mark_failed(
+                        "整理到其他文件夹的计划没有生成。"
+                        "请返回重新选择目标文件夹再试。")
+                return
+
         self.current_plan = plan
         self._plan_valid = True
         # 拖入新文件后重建的计划：把拖放前记下的已跳过文件恢复成跳过，
@@ -7713,11 +7786,15 @@ class MainWindow(QMainWindow):
 
     def _abs_target_path(self, item) -> str:
         plan = self.current_plan
-        root = plan.root if plan is not None else self.path_edit.text().strip()
+        if plan is not None:
+            base = plan_target_base(plan)
+        else:
+            root = self.path_edit.text().strip()
+            base = os.path.join(root, TARGET_ROOT) if root else ""
         rel = str(getattr(item, "target_rel_path", "") or "")
-        if not root or not rel:
+        if not base or not rel:
             return ""
-        return os.path.normpath(os.path.join(root, rel))
+        return os.path.normpath(os.path.join(base, rel))
 
     def _hover_path_text(self, item, column: int) -> str:
         """悬停 1 秒后显示的完整位置（可换行）。"""
@@ -8595,7 +8672,10 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "plan_summary_label"):
             return
         root = plan.root or self.path_edit.text().strip()
-        target_root = os.path.join(root, TARGET_ROOT) if root else TARGET_ROOT
+        if getattr(plan, "target_root", ""):
+            target_root = plan_target_base(plan)
+        else:
+            target_root = os.path.join(root, TARGET_ROOT) if root else TARGET_ROOT
         if self._plan_scope == "intake":
             scope = "范围：待整理清单"
         else:
@@ -10153,6 +10233,13 @@ class MainWindow(QMainWindow):
             )
             return
 
+        # 双根：执行前再校验一次目标（用户可能在预览期间把目标文件夹移走）。
+        if getattr(plan, "target_root", ""):
+            reason = validate_destination(plan.root, plan_target_base(plan))
+            if reason:
+                QMessageBox.warning(self, "整理到其他文件夹", reason)
+                return
+
         # 执行前确认（按全部勾选项统计；隐藏但仍勾选的项单独提醒）
         flags = self._visible_flags
         if len(flags) != plan.total:
@@ -10241,7 +10328,9 @@ class MainWindow(QMainWindow):
         done_plan = self.current_plan
         plan_root = done_plan.root if done_plan is not None \
             else self._current_root()
-        target_dir = os.path.join(plan_root, TARGET_ROOT) if plan_root else ""
+        target_dir = plan_target_base(done_plan) if done_plan is not None else ""
+        if done_plan is None and plan_root:
+            target_dir = os.path.join(plan_root, TARGET_ROOT)
         # 文件已移动：范围守卫的快照与扫描结果都已不再代表磁盘现状，必须作废
         self._forget_scan_snapshot()
         if self._closing:
@@ -10309,12 +10398,12 @@ class MainWindow(QMainWindow):
             # 「打开整理后的文件夹 / 按批次撤销 / 查看这批文件」都要在。
             self._show_execute_success(
                 "\n".join(msg_lines), batch_id=result.batch_id,
-                target_dir=target_dir)
+                target_dir=target_dir, batch_root=plan_root or "")
             return
         QMessageBox.information(self, "归档盒", "\n".join(msg_lines))
 
     def _show_execute_success(self, text: str, batch_id: int = 0,
-                              target_dir: str = ""):
+                              target_dir: str = "", batch_root: str = ""):
         """整理成功不卡住主窗口，并可以直接打开/撤销或按去向查看这批文件。"""
         previous = getattr(self, "_execute_result_box", None)
         if previous is not None:
@@ -10336,7 +10425,10 @@ class MainWindow(QMainWindow):
         if batch_id:
             locate_btn = box.addButton(
                 "查看这批文件", QMessageBox.ButtonRole.ActionRole)
-            locate_root = os.path.dirname(target_dir) if target_dir else ""
+            # 批次记录在来源根（双根时 target_dir 是另一个文件夹）；
+            # 单根结果框只传 target_dir 时仍按它推算。
+            locate_root = batch_root or (
+                os.path.dirname(target_dir) if target_dir else "")
             locate_btn.clicked.connect(
                 lambda _=False, bid=batch_id, root=locate_root:
                 self._show_batch_locate(bid, root=root))

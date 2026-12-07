@@ -293,7 +293,7 @@ class BatchLocateMainWindowTests(unittest.TestCase):
             moved=1, failed=1, errors=["坏.bin：没有权限"], batch_id=7)
         shown = []
 
-        def _success(text, batch_id=0, target_dir=""):
+        def _success(text, batch_id=0, target_dir="", batch_root=""):
             shown.append((batch_id, target_dir, text))
 
         self.window._show_execute_success = _success

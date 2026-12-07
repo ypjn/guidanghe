@@ -70,7 +70,7 @@ class DestinationPageTests(unittest.TestCase):
                          self.page.card_other.minimumHeight())
         self.assertTrue(self.page.card_same.isVisible())
         self.assertTrue(self.page.card_other.isVisible())
-        self.assertIn("下一批", self.page.card_other.text())
+        self.assertIn("同一磁盘", self.page.card_other.text())
 
     def test_choice_click_emits_destination_and_back(self):
         self.page.set_source("/tmp/来源")
@@ -227,24 +227,73 @@ class MainWindowFirstUseTests(unittest.TestCase):
         self.assertNotIn("/", page.source_label.text())
         self.assertEqual(page.source_path_label.text(), self.root)
 
-    def test_card_other_is_gated_and_keeps_source(self):
+    def test_card_other_sets_target_and_starts_scan(self):
         window = self.window
         self._choose(self.root)
         other = tempfile.mkdtemp(prefix="archivebox_other_")
-        messages = []
+        calls = []
+        original_on_scan = window.on_scan
+        window.on_scan = lambda: calls.append("scan") or True
+        try:
+            with patch.object(self.main, "choose_system_folder",
+                              return_value=other):
+                window.destination_page.card_other.clicked.emit()
+            self.app.processEvents()
+        finally:
+            window.on_scan = original_on_scan
+        self.assertEqual(calls, ["scan"])
+        self.assertEqual(os.path.realpath(window._target_root),
+                         os.path.realpath(other))
+        self.assertEqual(window.destination_page.state(), "scanning")
+        self.assertEqual(window.path_edit.text(), self.root)
+
+    def test_card_other_rejects_overlapping_target(self):
+        window = self.window
+        self._choose(self.root)
+        inside = os.path.join(self.root, "资料库")
+        os.makedirs(inside, exist_ok=True)
+        warnings = []
         with patch.object(self.main, "choose_system_folder",
-                          return_value=other), \
-                patch.object(self.main.QMessageBox, "information",
-                             side_effect=lambda *a, **k: messages.append(a)):
+                          return_value=inside), \
+                patch.object(self.main.QMessageBox, "warning",
+                             side_effect=lambda *a, **k: warnings.append(a)):
             window.destination_page.card_other.clicked.emit()
         self.app.processEvents()
-        self.assertEqual(len(messages), 1)
-        joined = "\n".join(str(part) for part in messages[0])
-        self.assertIn("第二批", joined)
-        self.assertIn("没有移动", joined)
-        self.assertEqual(window.path_edit.text(), self.root)
-        self.assertIsNone(window.scan_result)
-        self.assertTrue(window.destination_page.isVisible())
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("里面", str(warnings[0][2]))
+        self.assertEqual(window._target_root, "")
+        self.assertEqual(window.destination_page.state(), "choice")
+
+    def test_card_other_plan_uses_the_chosen_target(self):
+        window = self.window
+        self._choose(self.root)
+        other = tempfile.mkdtemp(prefix="archivebox_target_")
+        with patch.object(self.main, "choose_system_folder",
+                          return_value=other):
+            window.destination_page.card_other.clicked.emit()
+        self.assertTrue(_wait_until(
+            lambda: window.current_plan is not None and window._plan_valid,
+            self.app, timeout=30.0))
+        plan = window.current_plan
+        self.assertEqual(os.path.realpath(plan.target_root),
+                         os.path.realpath(other))
+        self.assertFalse(window.destination_page.isVisible())
+        self.assertGreater(plan.total, 0)
+        for item in plan.items:
+            if item.action_kind == "keep":
+                continue
+            self.assertFalse(
+                item.target_rel_path.startswith(self.main.TARGET_ROOT))
+            self.assertTrue(item.target_rel_path)
+        summary_text = window.plan_summary_label.text()
+        self.assertIn("整理到：", summary_text)
+        self.assertIn(os.path.abspath(other), summary_text)
+        dlg = self.main.ExecuteConfirmDialog(plan.root, plan)
+        labels = "\n".join(
+            label.text() for label in dlg.findChildren(self.main.QLabel))
+        self.assertIn("整理到：", labels)
+        self.assertIn(other, labels)
+        dlg.close()
 
     def test_card_other_cancel_keeps_page_and_source(self):
         window = self.window

@@ -300,9 +300,9 @@ class DestinationPage(QWidget):
             lambda: self.destinationChosen.emit("same"))
         self.card_other = _ChoiceCard(
             "分类整理到其他文件夹",
-            "选一个已有的资料库文件夹，把文件分类整理过去。",
-            badge="下一批开放")
-        self.card_other.setAccessibleName("分类整理到其他文件夹（下一批开放）")
+            "选一个同一磁盘上的已有文件夹，把文件按分类整理过去。\n"
+            "目标里原有的文件不会被覆盖，预览里能逐项核对。")
+        self.card_other.setAccessibleName("分类整理到其他文件夹")
         self.card_other.clicked.connect(
             lambda: self.destinationChosen.emit("other"))
         cards_row.addWidget(self.card_same, 1)

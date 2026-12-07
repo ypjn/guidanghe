@@ -178,9 +178,10 @@ def _display_name(action: ActionRecord, category: str) -> str:
     return os.path.basename(rel) or rel
 
 
-def _full_path(root: str, action: ActionRecord, category: str) -> str:
+def _full_path(root: str, action: ActionRecord, category: str,
+               target_root: str = "") -> str:
     if category == CATEGORY_MOVED:
-        return resolve_inside(root, action.target_rel) or ""
+        return resolve_inside(target_root or root, action.target_rel) or ""
     return resolve_inside(root, action.source_rel) or ""
 
 
@@ -190,8 +191,13 @@ def _folder_rel(action: ActionRecord, category: str) -> str:
 
 
 def build_batch_groups(root: str,
-                       actions: Sequence[ActionRecord]) -> List[BatchGroup]:
-    """按「真实去向 / 现在的所在地」分组；同一类里再按所在文件夹分组。"""
+                       actions: Sequence[ActionRecord],
+                       target_root: str = "") -> List[BatchGroup]:
+    """按「真实去向 / 现在的所在地」分组；同一类里再按所在文件夹分组。
+
+    第二批双根批次：已移动的文件在 target_root 下，其余状态仍在来源 root 下。
+    """
+    target_base = target_root or root
     groups: Dict[str, BatchGroup] = {}
     for action in actions:
         category = action_category(action)
@@ -206,7 +212,9 @@ def build_batch_groups(root: str,
                 folder_rel=folder_rel,
                 # 根目录下的文件 folder_rel 为空；这时「在文件夹中显示」应该
                 # 打开整理根目录本身，而不是整组都没有按钮。
-                folder_abs=resolve_inside(root, folder_rel or ".") or "",
+                folder_abs=resolve_inside(
+                    target_base if category == CATEGORY_MOVED else root,
+                    folder_rel or ".") or "",
             )
             groups[key] = group
         detail_parts = []
@@ -224,7 +232,7 @@ def build_batch_groups(root: str,
             name=_display_name(action, category),
             status_label=CATEGORY_LABELS[category],
             detail="；".join(detail_parts),
-            full_path=_full_path(root, action, category),
+            full_path=_full_path(root, action, category, target_base),
             source_rel=action.source_rel,
             target_rel=action.target_rel,
         ))
@@ -256,6 +264,8 @@ class BatchLocateDialog(QDialog):
                  parent=None):
         super().__init__(parent)
         self.root = os.path.abspath(root)
+        # 双根批次的目标文件夹；旧批次为来源 root（读取批次记录后确定）。
+        self.target_base = self.root
         self.batch_id = int(batch_id)
         self._own_storage = storage is None
         self._storage = storage
@@ -305,7 +315,12 @@ class BatchLocateDialog(QDialog):
                 f"没有找到批次 #{self.batch_id} 的记录。"
                 "可能记录已被清理，或这个文件夹不是当时的整理位置。")
         if self.batch is not None:
-            self._groups = build_batch_groups(self.root, self.batch.actions)
+            try:
+                self.target_base = storage.batch_target_base(self.batch)
+            except Exception:
+                self.target_base = self.root
+            self._groups = build_batch_groups(
+                self.root, self.batch.actions, self.target_base)
             self.counts = batch_counts(self.batch.actions)
 
     # ---------------- 界面 ----------------
@@ -387,8 +402,10 @@ class BatchLocateDialog(QDialog):
         batch = self.batch
         assert batch is not None
         created = format_batch_time(batch.created_at)
-        self.headline_label.setText(
-            f"批次 #{batch.batch_id} · {created} · 来源：{self.root}")
+        where = f"批次 #{batch.batch_id} · {created} · 来源：{self.root}"
+        if os.path.normcase(self.target_base) != os.path.normcase(self.root):
+            where += f" · 整理到：{self.target_base}"
+        self.headline_label.setText(where)
         self.summary_label.setText(summary_text(self.counts))
         first_row = 0
         for group in self._groups:
