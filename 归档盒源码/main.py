@@ -3799,6 +3799,35 @@ class MainWindow(QMainWindow):
         self.table.verticalScrollBar().valueChanged.connect(self._on_plan_scrolled)
         center.addWidget(self.table, stretch=1)
 
+        # 细节③：筛选时提前标出完整操作范围，并把「查看这 N 个」放在执行按钮上方。
+        self.scope_hint_row = QWidget()
+        self.scope_hint_row.setObjectName("previewScope")
+        scope_layout = QHBoxLayout(self.scope_hint_row)
+        scope_layout.setContentsMargins(10, 3, 10, 0)
+        scope_layout.setSpacing(8)
+        self.scope_hint_label = QLabel("")
+        self.scope_hint_label.setObjectName("previewScopeText")
+        self.scope_hint_label.setWordWrap(True)
+        self.scope_hint_label.setStyleSheet(
+            f"color:{AMBER};background:{AMBER_BG};"
+            f"border:1px solid {AMBER_LINE};border-radius:6px;"
+            "padding:5px 8px;font-size:12.5px;")
+        scope_layout.addWidget(self.scope_hint_label, 1)
+        self.btn_show_selected = QPushButton("")
+        self.btn_show_selected.setObjectName("showSelectedScope")
+        self.btn_show_selected.setToolTip(
+            "去掉筛选和折叠，把这次会移动的文件完整显示出来；"
+            "不会改变任何勾选")
+        self.btn_show_selected.setStyleSheet(
+            "QPushButton{color:%s;background:#FFFFFF;border:1px solid %s;"
+            "border-radius:5px;padding:3px 10px;font-size:12px;}"
+            "QPushButton:hover{background:%s;}"
+            % (PREVIEW_ACCENT, PREVIEW_LINE, PREVIEW_TINT))
+        self.btn_show_selected.clicked.connect(self._reveal_all_selected)
+        scope_layout.addWidget(self.btn_show_selected)
+        self.scope_hint_row.hide()
+        center.addWidget(self.scope_hint_row)
+
         self.preview_footer = QFrame()
         self.preview_footer.setObjectName("previewFooter")
         footer = QHBoxLayout(self.preview_footer)
@@ -8331,6 +8360,8 @@ class MainWindow(QMainWindow):
             self.plan_summary_label.setText("")
             self.plan_summary_label.hide()
         self._clear_group_bar()
+        if hasattr(self, "scope_hint_row"):
+            self.scope_hint_row.hide()
         if hasattr(self, "btn_execute") and not self.btn_execute.isEnabled():
             self.btn_execute.setText("开始整理")
 
@@ -8373,9 +8404,51 @@ class MainWindow(QMainWindow):
             + (f" · 已跳过 {skipped} 项" if skipped else ""))
         self.btn_execute.setText(
             f"整理这 {selected} 个文件" if selected > 0 else "开始整理")
+        visible_selected = sum(
+            1 for i, flag in enumerate(flags)
+            if flag and i < plan.total and plan.items[i].selected)
+        self._update_scope_hint(plan, selected, visible_selected)
         self._update_plan_summary(plan, selected)
         self._refresh_group_bar(plan)
         self._sync_header_select_all()
+
+    def _update_scope_hint(self, plan, selected: int,
+                           visible_selected: int) -> None:
+        """筛选后提前说清完整操作范围：会移动多少、当前显示多少。"""
+        if not hasattr(self, "scope_hint_row"):
+            return
+        if selected <= 0 or visible_selected >= selected:
+            self.scope_hint_row.hide()
+            return
+        self.scope_hint_label.setText(
+            f"本次将移动 {selected} 个文件，当前显示其中 {visible_selected} 个。"
+            f"确认时会按全部 {selected} 个执行。")
+        self.btn_show_selected.setText(f"查看这 {selected} 个")
+        self.scope_hint_row.show()
+
+    def _reveal_all_selected(self) -> bool:
+        """去掉筛选和折叠，把这次会移动的文件完整显示出来。"""
+        if self._close_pending or self._closing:
+            return False
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return False
+        if hasattr(self, "plan_search"):
+            self._clear_plan_filters()
+        if self._collapsed_groups:
+            self._collapsed_groups.clear()
+            for key, button in self._group_buttons.items():
+                button.blockSignals(True)
+                button.setChecked(True)
+                button.blockSignals(False)
+            self._apply_plan_filters()
+        rows = [i for i, item in enumerate(plan.items) if item.selected]
+        if rows:
+            self._reveal_plan_row(rows[0])
+        self.statusBar().showMessage(
+            f"已显示本次会移动的全部 {plan.selected_count} 个文件；"
+            "确认时会按全部执行。")
+        return True
 
     def _update_plan_summary(self, plan, selected: int):
         """预览上方一行：来源、实际整理到哪、文件现在是否还在原处。"""
