@@ -170,6 +170,10 @@ class OrganizePlan:
     ai_rejections: List[dict] = field(default_factory=list)
     # 阶段 4：本轮复用了多少缓存 / 实际计算了多少指纹与正文
     cache_stats: dict = field(default_factory=dict)
+    # 第二批：整理到已有文件夹时的目标根。空串=单根（目标就在 root 下）。
+    target_root: str = ""
+    # 第二批：目标下本次会新建的目录（相对 target_root；确认前给用户看）
+    created_dirs: List[str] = field(default_factory=list)
 
     # ---- 汇总 ----
     @property
@@ -907,6 +911,102 @@ KEEP_RULE_KEY = "protect:manual"
 ACTION_FILE = "file"
 ACTION_PACKAGE = "package"
 ACTION_KEEP = "keep"
+
+
+def plan_target_base(plan: OrganizePlan) -> str:
+    """计划的落点根：双根计划是 target_root，单根计划就是扫描根。"""
+    target = getattr(plan, "target_root", "") or ""
+    return os.path.abspath(target) if target else os.path.abspath(plan.root)
+
+
+def _strip_target_root_prefix(rel_path: str) -> str:
+    """去掉分类器为单根计划加的「_已整理」顶层目录。"""
+    rel = str(rel_path or "").replace("\\", "/").strip("/")
+    parts = [p for p in rel.split("/") if p]
+    if parts and parts[0] == TARGET_ROOT:
+        parts = parts[1:]
+    return "/".join(parts)
+
+
+def retarget_plan(
+    plan: OrganizePlan,
+    target_root: str,
+    default_keep_conflicts: bool = True,
+) -> OrganizePlan:
+    """把单根计划改造成「整理到已有目标文件夹」的双根计划。
+
+    - 去掉 `_已整理` 这个只属于「整理到当前文件夹」的顶层；
+    - 目标目录里已有同名文件时，按目标磁盘重新分配唯一名；
+    - initial 调用（default_keep_conflicts=True）把目标冲突的条目默认改为
+      「留在原处」（取消勾选）；后续手动修正触发的重算保留用户勾选。
+    - 记录本次会新建的目标目录，供确认框列明。
+    """
+    base = os.path.abspath(os.path.expanduser(target_root or ""))
+    if not base:
+        raise ValueError("目标文件夹为空")
+    same_as_source = os.path.normcase(os.path.realpath(base)) == os.path.normcase(
+        os.path.realpath(plan.root))
+    plan.target_root = "" if same_as_source else base
+    if not plan.target_root:
+        plan.created_dirs = []
+        return plan
+
+    for item in plan.items:
+        if plan_action_kind(item) == ACTION_KEEP:
+            continue
+        stripped_dir = _strip_target_root_prefix(item.target_dir_rel).replace(
+            "/", os.sep)
+        stripped_rel = _strip_target_root_prefix(item.target_rel_path).replace(
+            "/", os.sep)
+        item.target_dir_rel = os.path.dirname(stripped_rel) if stripped_rel else stripped_dir
+        item.target_filename = os.path.basename(stripped_rel) if stripped_rel else item.file.filename
+        item.target_rel_path = stripped_rel
+        item.conflict_with_existing = False
+
+    assign_unique_targets(plan.items, plan.target_root)
+
+    if default_keep_conflicts:
+        for item in plan.items:
+            if plan_action_kind(item) == ACTION_KEEP:
+                continue
+            if not item.conflict_with_existing:
+                continue
+            if item.is_manual_overridden:
+                continue
+            item.selected = False
+            note = "目标文件夹已有同名文件，默认留在原处"
+            applied = item.rule_applied or ""
+            if note not in applied:
+                item.rule_applied = f"{applied}；{note}" if applied else note
+
+    plan.created_dirs = list_missing_target_dirs(plan)
+    return plan
+
+
+def list_missing_target_dirs(plan: OrganizePlan) -> List[str]:
+    """目标根下本次需要新建的目录（相对路径，父目录优先）。"""
+    base = plan_target_base(plan)
+    missing: List[str] = []
+    seen: set = set()
+    for item in plan.items:
+        if plan_action_kind(item) == ACTION_KEEP:
+            continue
+        if not item.selected:
+            continue
+        rel_dir = item.target_dir_rel
+        if not rel_dir:
+            continue
+        parts = [p for p in str(rel_dir).replace("\\", "/").split("/") if p]
+        for idx in range(1, len(parts) + 1):
+            rel = os.sep.join(parts[:idx])
+            key = os.path.normcase(rel)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not os.path.isdir(os.path.join(base, rel)):
+                missing.append(rel)
+    missing.sort(key=lambda r: (r.count(os.sep), os.path.normcase(r)))
+    return missing
 
 
 def plan_action_kind(item) -> str:
