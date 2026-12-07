@@ -321,6 +321,19 @@ class MainWindowFirstUseTests(unittest.TestCase):
         self.assertEqual(window.mode_combo.currentData(), "by_type")
         self.assertEqual(calls, ["regen"])
 
+    def test_stop_without_running_task_keeps_state_and_explains(self):
+        """没有任务在跑时点「停止」：只解释一句，不要切成「已停止」骗人。"""
+        window = self.window
+        self._choose(self.root)
+        page = window.destination_page
+        page.show_scanning()
+        window._working = False
+        window._plan_working = False
+        window._on_destination_stop()
+        self.app.processEvents()
+        self.assertEqual(page.state(), "scanning")
+        self.assertIn("没有正在扫描的任务", page.stage_label.text())
+
     def test_back_while_scanning_asks_and_can_stop(self):
         """扫描中按「返回」不能静默把任务留在后台：先问，再决定停不停。"""
         window = self.window

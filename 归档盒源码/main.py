@@ -4589,7 +4589,12 @@ class MainWindow(QMainWindow):
             return
         page = getattr(self, "destination_page", None)
         if page is not None and page.isVisible():
-            page.mark_stopped("现在没有正在进行的扫描。")
+            # 没有任务时不要切成「已停止」（容易让人以为刚扫的进度被停掉了），
+            # 只在扫描面板上说明一句，并保留返回/重试入口。
+            page.mark_idle_note(
+                "现在没有正在扫描的任务。如果界面一直停在这里，"
+                "可以点「← 返回」重新开始。")
+            self.statusBar().showMessage("现在没有正在扫描的任务。")
 
     def _on_destination_retry(self):
         root = self.path_edit.text().strip()

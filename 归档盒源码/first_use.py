@@ -524,6 +524,10 @@ class DestinationPage(QWidget):
             self.found_label.setText("正在整理成预览…")
         self.set_current(filename)
 
+    def mark_idle_note(self, message: str) -> None:
+        """扫描面板上的临时说明：不切换状态，只说明当前其实没有任务在跑。"""
+        self.stage_label.setText(message)
+
     def mark_stop_requested(self) -> None:
         """已经收到停止申请，但文件操作还没收尾。"""
         self.stage_label.setText("已申请停止，正在结束当前文件…")

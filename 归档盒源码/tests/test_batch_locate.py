@@ -104,6 +104,20 @@ class BatchLocateLogicTests(unittest.TestCase):
                                 key=["moved", "stayed", "failed",
                                      "pending", "undone"].index))
 
+    def test_batch_time_is_written_for_people(self):
+        from datetime import datetime, timedelta
+        from batch_locate import format_batch_time
+        now = datetime.now()
+        self.assertIn("今天", format_batch_time(
+            now.strftime("%Y-%m-%d %H:%M:%S")))
+        last_week = now - timedelta(days=7)
+        text = format_batch_time(last_week.strftime("%Y-%m-%d %H:%M:%S"))
+        self.assertIn("月", text)
+        self.assertIn(":", text)
+        self.assertEqual(format_batch_time(""), "时间未知")
+        # 解析不了的旧格式也不崩，原样显示。
+        self.assertEqual(format_batch_time("2026/12/07 19:00"), "2026/12/07 19:00")
+
     def test_resolve_inside_rejects_escape(self):
         from batch_locate import resolve_inside
         root = tempfile.mkdtemp(prefix="archivebox_locate_root_")

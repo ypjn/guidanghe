@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Callable, Dict, List, Optional, Sequence
 
 from PySide6.QtCore import Qt
@@ -87,6 +88,31 @@ _STATUS_CATEGORY = {
     STATUS_PAUSED: CATEGORY_PENDING,
     STATUS_CONFLICT: CATEGORY_FAILED,
 }
+
+
+def format_batch_time(value: str) -> str:
+    """把持久化的时间写成人能读的样子：今天 19:47 / 12月06日 09:12。"""
+    text = (value or "").strip()
+    if not text:
+        return "时间未知"
+    parsed = None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            parsed = datetime.strptime(text, fmt)
+            break
+        except ValueError:
+            continue
+    if parsed is None:
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return text
+    now = datetime.now()
+    if parsed.date() == now.date():
+        return f"今天 {parsed:%H:%M}"
+    if parsed.year == now.year:
+        return f"{parsed:%m月%d日 %H:%M}"
+    return f"{parsed:%Y年%m月%d日 %H:%M}"
 
 
 def action_category(action: ActionRecord) -> str:
@@ -360,7 +386,7 @@ class BatchLocateDialog(QDialog):
         self.error_label.hide()
         batch = self.batch
         assert batch is not None
-        created = batch.created_at or "时间未知"
+        created = format_batch_time(batch.created_at)
         self.headline_label.setText(
             f"批次 #{batch.batch_id} · {created} · 来源：{self.root}")
         self.summary_label.setText(summary_text(self.counts))
