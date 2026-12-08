@@ -55,8 +55,10 @@ def main() -> None:
     if names:
         if sys.platform == "darwin":
             assert names[0] == "vision", names
+            assert "windows" not in names, names
+        elif sys.platform == "win32":
+            assert "windows" in names, names
         assert "rapidocr" in names, names
-        assert "windows" not in names, names
         assert "本地模型" in engine_label()
         if sys.platform == "win32":
             assert "Windows" in engine_label()

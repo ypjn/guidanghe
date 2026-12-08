@@ -783,10 +783,17 @@ def main():
             dlg._on_preview()
             call_elapsed = time.time() - t0
 
-            # 0.35 秒内主线程应能持续处理事件（心跳）
+            # 0.35 秒内主线程应能持续处理事件（心跳）。
+            # 这里只验证「主线程没有被占死」：心跳次数取决于机器快慢，
+            # CI 上 2 核 runner 每轮 processEvents 就要 ~25ms，写死 >30 会误报。
             ticks = 0
+            max_gap = 0.0
+            last = time.time()
             while time.time() - t0 < 0.35:
                 app.processEvents()
+                now = time.time()
+                max_gap = max(max_gap, now - last)
+                last = now
                 ticks += 1
                 time.sleep(0.005)
 
@@ -808,13 +815,13 @@ def main():
 
             released = (dlg._worker is None and not registry.workers)
             late_ignored = ("命中文件数" not in impact_text_after_close)
-            ok = (call_elapsed < 0.25 and ticks > 30
+            ok = (call_elapsed < 0.25 and ticks >= 5 and max_gap < 0.2
                   and running_mid and close_elapsed < 0.2
                   and released and late_ignored and dlg._closed)
             rec("T15", "试运行在后台线程执行：界面不阻塞、运行中可关闭、迟到结果丢弃、线程回收",
                 "通过" if ok else "未通过",
                 f"调用返回耗时={call_elapsed:.3f}s（应 <0.25s）\n"
-                f"0.35s 内事件心跳={ticks} 次（应 >30）\n"
+                f"0.35s 内事件心跳={ticks} 次（应 >=5）、最大间隔={max_gap:.3f}s（应 <0.2s）\n"
                 f"中途仍在运行={running_mid}\n"
                 f"关闭返回耗时={close_elapsed:.3f}s（应 <0.2s）\n"
                 f"关闭后迟到结果被忽略={late_ignored}\n"
