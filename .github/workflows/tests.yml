@@ -19,8 +19,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          # 测试按字节算 SHA，换行符必须原样
-          autocrlf: false
 
       - uses: actions/setup-python@v5
         with:
@@ -62,7 +60,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          autocrlf: false
 
       - uses: actions/setup-python@v5
         with:
