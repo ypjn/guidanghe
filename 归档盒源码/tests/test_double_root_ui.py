@@ -22,6 +22,7 @@ SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+import shiboken6
 from PySide6.QtWidgets import QApplication, QDialog
 
 import main  # noqa: E402
@@ -66,9 +67,12 @@ class DoubleRootUiTests(unittest.TestCase):
         self.app.processEvents()
 
     def tearDown(self):
+        # deleteLater 在没有事件循环收尾时可能留到解释器退出，和 QApplication 的
+        # 销毁顺序打架，在 CI 上表现为进程 SIGABRT（exit -6）。这里立即销毁。
         self.window.close()
-        self.window.deleteLater()
         self.app.processEvents()
+        if shiboken6.isValid(self.window):
+            shiboken6.delete(self.window)
 
     def _choose_source(self):
         with patch.object(self.main, "choose_system_folder",

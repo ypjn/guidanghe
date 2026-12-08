@@ -118,7 +118,33 @@ Windows 上 **不要用 `scripts/test.sh`**（那是 bash）。用跨平台入�
 - `tests/test_release_gate.py`：验证发版闸门。Windows 上应全过；如果它失败，说明 `打包\check_release.py` 在 Windows 上的 git 调用有问题，属于必须修的环境问题。
 - 41 个历史脚本现在通过 `tests/_legacy_case.py` 以子进程接入 unittest；它们**仍然可以单独直接运行**（`python tests\test_v13_config.py`）。两边行为要一致，不一致就是 bug。
 
-### 2.5 可选（测试全绿之后）：把 Windows CI 转正
+### 2.5 Windows CI 首跑已知红灯（2026-12-08，供你对照）
+
+Mac 端已经把 Windows job 跑起来了（`0d76806`，run 48065389050）：**524 个用例，57 个文件通过、24 个文件失败**。这不是你环境没配好，是这些测试当时只在 macOS 上验证过。按根因归成 8 类，建议按这个顺序修，前面的类是后面多数的共同原因：
+
+| # | 根因 | 典型报错 | 涉及文件 |
+|---|------|----------|----------|
+| 1 | 测试用 `/` 拼期望 key，产品在 Windows 用 `\` | `KeyError: '数学建模/论文.pdf'`、`KeyError: '大二上/数据结构/作业/a.pdf'`、`KeyError: '课程资料/高数/笔记.pdf'` | `test_contest_rules` `test_general_rules` `test_preview_groups` `test_preview_names` `test_project_outputs` `test_v13_config` `test_v14_single_file` `test_v15_long_term_rules` `test_v17_combined` |
+| 2 | 界面拼路径用 `" / "`，测试按 `"/"` 比 | `'_已整理/未分类课程/文档' != '_已整理 / 未分类课程 / 文档'` | `test_conflict_row` `test_storage_tree` |
+| 3 | 8.3 短路径 + 反斜杠：`realpath` 返回 `RUNNER~1`，界面用 `/` | `'C:\\Users\\RUNNER~1\\…\\高数' not found in '…C:/Users/RUNNER~1/…/复习提纲.pdf'` | `test_first_use_safety` `test_preview_names` `test_stage5_active_learning` |
+| 4 | `test_launch_entry` 造 `.venv` 用的是 POSIX 布局 | `FileNotFoundError: [WinError 2]` | `test_launch_entry` |
+| 5 | 无符号链接权限（WinError 1314） | `3 项落盘检查未通过`、`FAILED (failures=2, errors=11)` | `test_move_boundary` |
+| 6 | sqlite 连接没关就删目录（Windows 不允许） | `PermissionError: [WinError 32] …\\.organizer\\history.db` | `test_recheck_round2_20261114` |
+| 7 | OCR 引擎断言写死 macOS 顺序 | `AssertionError: ['windows', 'rapidocr']` | `test_ocr` |
+| 8 | 其余单点期望 | `AssertionError: 往年题锚点`、`AssertionError: False is not true`、`FAILED (failures=1)` | `test_manifest_tool` `test_review_followup_20261113` `test_product_content` `test_scanned_pdf` `test_v11_e2e` `test_v11_manual_protect` `test_v12_history_task` |
+
+修法原则：
+
+- 第 1、2、3 类是**同一件事**：测试里比较路径前先归一化。推荐在 `tests/` 里加一个小 helper（例如 `tests/_paths.py` 的 `rel(path) -> str`，统一 `os.path.normpath(path).replace(os.sep, "/")`），把断言两边都过一遍，**不要改产品输出格式**。界面上的 `" / "` 是给用户看的展示格式，属于产品行为。
+- 第 5 类：`test_move_boundary` 用 `os.symlink` 造逃逸场景，Windows 无权限时应当 `skipUnless` 而不是 fail（同 `test_product_volume` 的 `HAS_JUNCTION` 写法）。允许在 Windows 上跳过的判据写进 skip reason，回报里说明跳了几项。
+- 第 6 类是**真问题**：测试结束前没关闭 `.organizer/history.db` 的连接。修测试的收尾（`state.close()` / `conn.close()`），别用 `ignore_errors` 掩盖。
+- 第 7 类：按 `sys.platform` 断言各自引擎（mac `vision`、Windows `windows`/`rapidocr`），或只断言 `names` 非空且 label 非空。
+- 第 4 类：Windows venv 是 `.venv\Scripts\python.exe`，不是 `.venv/bin/python`；测试里按 `os.name` 选布局。
+- 第 8 类逐个看：先 `git log -S` 判断是不是测试过期，是产品 bug 的写最小复现，别改断言凑绿。
+
+每修完一类，在 Windows 上重跑 `python scripts\run_tests.py -k <文件>`，全绿后再跑一次全量。**不要**为了绿而删测试。
+
+### 2.6 可选（测试全绿之后）：把 Windows CI 转正
 
 `.github/workflows/tests.yml` 的 `windows` job 目前是观察状态（`continue-on-error: true`，失败不阻断）。你跑通之后：
 

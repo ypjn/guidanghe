@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "归档盒源码"
+LOG_DIR = ROOT / ".tmp" / "test-logs"
 TESTS = SRC / "tests"
 IS_WINDOWS = os.name == "nt"
 
@@ -99,6 +100,7 @@ def main(argv: list[str]) -> int:
         env.pop("ARCHIVEBOX_SLOW", None)
         timeout = 120
 
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     passed = failed = empty = total = 0
     failed_names: list[str] = []
     empty_names: list[str] = []
@@ -135,7 +137,12 @@ def main(argv: list[str]) -> int:
                 failed += 1
                 failed_names.append(name)
                 print(f"FAIL  {name}  (exit {code}, {count} 个用例)")
-                for line in output.splitlines()[-18:]:
+                # 完整输出落盘，CI 上把 .tmp/test-logs 作为 artifact 上传，
+                # 否则末 18 行经常把真正失败的那一项截掉（v15 就是这样丢的）。
+                log_path = LOG_DIR / f"{name}.log"
+                log_path.write_text(output, encoding="utf-8")
+                print(f"      完整输出：{log_path}")
+                for line in output.splitlines()[-60:]:
                     print("      " + line)
             elif count == 0:
                 empty += 1
