@@ -32,7 +32,8 @@
 ### 1.1 拉代码
 
 ```powershell
-git config --global core.autocrlf false      # 必须：测试按字节算 SHA，CRLF 会把它们弄红
+# 仓库根有 .gitattributes（`* -text`），正常检出就是字节一致；
+# 若你之前动过 autocrlf，先执行：git config core.autocrlf false
 cd <你的仓库目录>
 git fetch origin
 git checkout codex/archivebox-ai-workbench
