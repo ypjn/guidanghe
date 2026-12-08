@@ -4,8 +4,8 @@
 > 本机（macOS，M 系列）已完成：测试体系、版本闸门、macOS 构建与原生验收、CI。
 > 本单只覆盖 **Windows 原生验证** 与 **Linux 侧的最低限度验证**；不要顺带改 macOS 专属代码。
 >
-> 代码基线：分支 `codex/archivebox-ai-workbench`，提交 `56b2127`
-> 拉取后先跑 `git rev-parse --short HEAD` 核对，不一致就停下问人，不要自己找相近提交。
+> 代码基线：分支 `codex/archivebox-ai-workbench`，编写时提交 `56b2127`。
+> 用该分支**最新**提交；拉取后跑 `git log --oneline -1` 记下实际 commit 写进回报，回滚到旧提交或换分支前先问人。
 
 ---
 
@@ -38,7 +38,7 @@ cd <你的仓库目录>
 git fetch origin
 git checkout codex/archivebox-ai-workbench
 git pull --ff-only
-git rev-parse --short HEAD                    # 应等于 56b2127
+git rev-parse --short HEAD                    # 记下来，写进回报
 git status --porcelain                        # 必须为空
 ```
 
