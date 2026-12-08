@@ -60,12 +60,31 @@ from storage import Storage
 from executor import execute_plan, undo_latest_batch
 from plan_patch import (
     OverrideValidationError, OverrideParams, ManualOverrideDialog,
-    apply_override_to_plan, revert_auto_override, summarize_manual_overrides,
+    apply_override_to_plan as _apply_override_to_plan,
+    revert_auto_override as _revert_auto_override,
+    summarize_manual_overrides,
 )
 try:
     from ._results import results_path as _results_path
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
+
+
+def _native(path):
+    """测试里的相对路径一直是 `/`，产品按平台分隔符查表，调用前换成本机写法。"""
+    return str(path).replace("/", os.sep)
+
+
+def apply_override_to_plan(plan, rel_path, params):
+    return _apply_override_to_plan(plan, _native(rel_path), params)
+
+
+def revert_auto_override(plan, rel_path):
+    return _revert_auto_override(plan, _native(rel_path))
 
 RESULTS = []
 
@@ -162,25 +181,25 @@ def main():
         sr = scan_directory(root, detect_project_roots=False)
         plan = build_plan(sr, MODE_BY_DIRECTION_SEMESTER, [],
                           compute_duplicates=False)
-        before = {i.file.rel_path: (i.direction, i.category,
-                                   i.target_rel_path, i.rule_applied,
-                                   i.is_manual_overridden)
+        before = {norm_path(i.file.rel_path): (i.direction, i.category,
+                                               i.target_rel_path, i.rule_applied,
+                                               i.is_manual_overridden)
                   for i in plan.items}
         applied = apply_override_to_plan(
             plan, "Code/proj/main.py",
             OverrideParams(direction="课程", semester="大二上",
                            category="软件工程", inner_path=""))
-        after = {i.file.rel_path: (i.direction, i.category,
-                                   i.target_rel_path, i.rule_applied,
-                                   i.is_manual_overridden)
+        after = {norm_path(i.file.rel_path): (i.direction, i.category,
+                                              i.target_rel_path, i.rule_applied,
+                                              i.is_manual_overridden)
                  for i in plan.items}
         e1 = applied.is_manual_overridden
         e2 = applied.direction == "课程" and applied.category == "软件工程"
-        e3 = applied.target_rel_path.startswith("_已整理/课程/")
+        e3 = norm_path(applied.target_rel_path).startswith("_已整理/课程/")
         e4 = "手动修正" in applied.rule_applied
         e5 = before["Code/proj/main.py"][4] is False
         e6 = after["Code/proj/main.py"][4] is True
-        e7 = applied.file.rel_path == "Code/proj/main.py"  # 身份不变
+        e7 = norm_path(applied.file.rel_path) == "Code/proj/main.py"  # 身份不变
         ok = e1 and e2 and e3 and e4 and e5 and e6 and e7
         rec("S01", "修正前后方向/类别/目标/依据一致；文件身份未变",
             "通过" if ok else "未通过",
@@ -262,18 +281,18 @@ def main():
         n, lines = summarize_manual_overrides(plan)
         both_ok = (n == 2
                    and all(i.is_manual_overridden for i in plan.items
-                           if i.file.rel_path in ("Code/proj/main.py",
-                                                  "散落.txt"))
+                           if norm_path(i.file.rel_path) in ("Code/proj/main.py",
+                                                             "散落.txt"))
                    and not any(i.is_manual_overridden for i in plan.items
-                               if i.file.rel_path not in
+                               if norm_path(i.file.rel_path) not in
                                ("Code/proj/main.py", "散落.txt")))
         # 目标路径各自独立正确
         proj_target = next(i.target_rel_path for i in plan.items
-                           if i.file.rel_path == "Code/proj/main.py")
+                           if norm_path(i.file.rel_path) == "Code/proj/main.py")
         tmp_target = next(i.target_rel_path for i in plan.items
-                          if i.file.rel_path == "散落.txt")
-        ok = both_ok and proj_target.startswith("_已整理/项目/") \
-            and tmp_target.startswith("_已整理/校园事务/")
+                          if norm_path(i.file.rel_path) == "散落.txt")
+        ok = both_ok and norm_path(proj_target).startswith("_已整理/项目/") \
+            and norm_path(tmp_target).startswith("_已整理/校园事务/")
         rec("S03", "连续修正两个文件，两项都保留",
             "通过" if ok else "未通过",
             f"手动修正文件数={n}；目标1={proj_target}；目标2={tmp_target}")
@@ -292,9 +311,9 @@ def main():
             plan, "大二上/C++程序设计/作业/dump.txt",
             OverrideParams(direction="项目", semester="", category="cpp_dump"))
         cpp = next(i for i in plan.items
-                   if i.file.rel_path == "大二上/C++程序设计/作业/dump.txt")
+                   if norm_path(i.file.rel_path) == "大二上/C++程序设计/作业/dump.txt")
         ds = next(i for i in plan.items
-                  if i.file.rel_path == "大二上/数据结构/作业/dump.txt")
+                  if norm_path(i.file.rel_path) == "大二上/数据结构/作业/dump.txt")
         ok = (cpp.is_manual_overridden and cpp.direction == "项目"
               and not ds.is_manual_overridden
               and ds.direction == "课程")
@@ -314,12 +333,12 @@ def main():
                           compute_duplicates=False)
         item_rel = "Code/proj/main.py"
         auto_dir_before = next(i for i in plan.items
-                               if i.file.rel_path == item_rel).target_rel_path
+                               if norm_path(i.file.rel_path) == item_rel).target_rel_path
         apply_override_to_plan(plan, item_rel,
                                OverrideParams(direction="校园事务",
                                               semester="", category=""))
         applied = next(i for i in plan.items
-                       if i.file.rel_path == item_rel)
+                       if norm_path(i.file.rel_path) == item_rel)
         assert applied.is_manual_overridden
         assert applied.target_rel_path != auto_dir_before
         reverted = revert_auto_override(plan, item_rel)
@@ -358,14 +377,14 @@ def main():
                                OverrideParams(direction="项目",
                                               semester="", category="实验"))
         both = [i for i in plan2.items
-                if i.file.rel_path in (rel1, rel2)]
+                if norm_path(i.file.rel_path) in (norm_path(rel1), norm_path(rel2))]
         targets = sorted({i.target_rel_path for i in both})
         # 因为 _recompute_unique_names 会给冲突文件加 (1)/(2) 后缀
         ok_A = len(targets) == 2 and all("项目" in t for t in targets)
 
         # 场景 B：磁盘已有文件（已在合成资料里预置 _已整理/.../dump.txt）
         item = next(i for i in plan.items
-                    if i.file.rel_path == "大二上/数据结构/作业/dump.txt")
+                    if norm_path(i.file.rel_path) == "大二上/数据结构/作业/dump.txt")
         ok_B = item.conflict_with_existing is True and "(1)" in item.target_filename \
             or item.conflict_with_existing is True
 
@@ -376,7 +395,7 @@ def main():
                                               semester="", category="dump"))
         revert_auto_override(plan, item_rel)
         restored = next(i for i in plan.items
-                        if i.file.rel_path == item_rel)
+                        if norm_path(i.file.rel_path) == item_rel)
         ok_C = not restored.is_manual_overridden
 
         ok = ok_A and ok_B and ok_C
@@ -742,8 +761,8 @@ def main():
         plan_f = build_plan(sr_f, MODE_BY_DIRECTION_SEMESTER, [],
                             compute_duplicates=False)
         default_item = next(i for i in plan_f.items
-                            if i.file.rel_path == "Code/proj/main.py")
-        assert default_item.target_rel_path == "_已整理/项目/proj/main.py"
+                            if norm_path(i.file.rel_path) == "Code/proj/main.py")
+        assert norm_path(default_item.target_rel_path) == "_已整理/项目/proj/main.py"
         assert default_item.direction == "项目"
         ok = True
         rec("S12", "旧数据库兼容；V1.3 修补默认分类未回退",
@@ -805,7 +824,7 @@ def main():
         # 用 C++程序设计/作业 下的同名文件：无磁盘预置冲突，目标保持原名，
         # 便于验证"恢复自动"能精确回到含「作业」层的自动目标。
         src_rel = "大二上/C++程序设计/作业/dump.txt"
-        item = next(i for i in plan.items if i.file.rel_path == src_rel)
+        item = next(i for i in plan.items if norm_path(i.file.rel_path) == src_rel)
         auto_target = item.target_rel_path
         assert auto_target.endswith(os.path.join("作业", "dump.txt")), auto_target
 

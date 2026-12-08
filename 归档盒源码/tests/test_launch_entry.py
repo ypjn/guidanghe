@@ -21,6 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 try:
     from ._results import results_path as _results_path
@@ -30,7 +31,7 @@ except ImportError:  # 直接执行本文件时没有包上下文
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT = os.path.dirname(SRC)                 # aigc2 项目根
 ENTRY = os.path.join(PROJECT, "启动归档盒.command")
-BASE = "/tmp/_v12r3_launch_check"
+BASE = os.path.join(tempfile.gettempdir(), "_v12r3_launch_check")
 RESULTS: list = []
 
 
@@ -200,6 +201,12 @@ try:
 except ImportError:  # 直接执行本文件时没有包上下文
     from _legacy_case import LegacyScriptCase as _LegacyScriptCase
 
+import unittest
 
+
+@unittest.skipUnless(
+    os.name != "nt",
+    "本套件验证 macOS 的「启动归档盒.command」启动器（zsh/.command/.venv/bin）；"
+    "Windows 的启动器是归档盒.exe / 启动归档盒.bat，由打包验收覆盖")
 class ScriptTests(_LegacyScriptCase):
     script = __file__

@@ -13,6 +13,11 @@ from folder_watch import (  # noqa: E402
     FolderWatch, accept_watch_path, coalesce_watch,
 )
 
+try:
+    from ._paths import make_dir_link
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import make_dir_link
+
 
 class FolderWatchPathTests(unittest.TestCase):
     def test_ignores_own_output_links_and_deletes(self):
@@ -25,7 +30,8 @@ class FolderWatchPathTests(unittest.TestCase):
             outside = os.path.join(tmp, "外面")
             os.makedirs(outside)
             link = os.path.join(root, "逃逸")
-            os.symlink(outside, link, target_is_directory=True)
+            # Windows 没有符号链接权限时用 junction，产品同样按链接处理。
+            make_dir_link(outside, link)
             self.assertTrue(accept_watch_path(root, note, "created"))
             self.assertFalse(accept_watch_path(
                 root, os.path.join(root, "_已整理", "a.txt"), "created"))

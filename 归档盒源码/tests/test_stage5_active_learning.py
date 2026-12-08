@@ -44,6 +44,15 @@ from planner import (  # noqa: E402
 from scanner import scan_directory  # noqa: E402
 from storage import Storage  # noqa: E402
 
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
+
+
+def _native_rel(path):
+    return str(path).replace("/", os.sep)
+
 APP = QApplication.instance() or QApplication([])
 BASE = tempfile.mkdtemp(prefix="stage5_learning_")
 CHECKS = []
@@ -170,8 +179,9 @@ def preview(root):
 
 
 def row_of(win, rel):
+    want = norm_path(rel)
     for idx, item in enumerate(win.current_plan.items):
-        if item.file.rel_path == rel:
+        if norm_path(item.file.rel_path) == want:
             return idx
     return -1
 
@@ -187,7 +197,8 @@ def override(win, rel, direction, category, semester="", inner=""):
 
 
 def skip_with_ambiguity(win, rel):
-    item = next(i for i in win.current_plan.items if i.file.rel_path == rel)
+    item = next(i for i in win.current_plan.items
+                if norm_path(i.file.rel_path) == norm_path(rel))
     item.ambiguity = {
         "reason": "测试：正文指向另一去向",
         "candidates": [
@@ -236,7 +247,8 @@ def plan_for(root, manual=None):
     for item in plan.items:
         item.selected = False
     for rel, spec in manual.items():
-        item = next(i for i in plan.items if i.file.rel_path == rel)
+        item = next(i for i in plan.items
+                    if norm_path(i.file.rel_path) == norm_path(rel))
         item.selected = True
         item.is_manual_overridden = True
         item.auto_direction = item.direction
@@ -262,9 +274,9 @@ def stage4_baseline(root, prefix):
     """学习关闭时的去向：默认配置、不套用任何偏好（阶段四行为）。"""
     plan = generate_plan(scan_directory(root), MODE_BY_DIRECTION_SEMESTER, [],
                          config=default_config())
-    return {item.file.rel_path: item.target_rel_path
+    return {norm_path(item.file.rel_path): norm_path(item.target_rel_path)
             for item in plan.items
-            if item.file.rel_path.startswith(prefix)}
+            if norm_path(item.file.rel_path).startswith(norm_path(prefix))}
 
 
 def make_history_db(path, root, entries):
@@ -337,8 +349,9 @@ def import_with_concurrent_live(root, history_path, rel, after, category):
         "import sys; sys.path.insert(0, {src!r}); import learning; "
         "learning.record_override({root!r}, {rel!r}, {before!r}, "
         "{after!r}, '项目', '', {category!r})"
-    ).format(src=SRC, root=root, rel=rel, before="_已整理/待定",
-             after=after, category=category)
+    ).format(src=SRC, root=root, rel=_native_rel(rel),
+             before=os.path.join("_已整理", "待定"),
+             after=_native_rel(after), category=category)
     started = {"done": False}
 
     def hook(hook_root, source_rel):
@@ -406,10 +419,12 @@ learning._open = lambda root: ConnProxy(_orig_open(root))
 try:
     if mode == "override":
         added = learning.record_override(
-            root, rel, "_已整理/待定", "_已整理/项目/现场目录",
+            root, rel, os.path.join("_已整理", "待定"),
+            os.path.join("_已整理", "项目", "现场目录"),
             "项目", "", "现场类别")
     else:
-        added = learning.record_skip(root, rel, before_target="_已整理/待定")
+        added = learning.record_skip(
+            root, rel, before_target=os.path.join("_已整理", "待定"))
     print("USER_SAVE_OK", added)
     sys.exit(0)
 except Exception as exc:
@@ -642,14 +657,16 @@ def main():
     fail_plan = plan_for(fail_root, {"x.txt": {
         "direction": "项目", "semester": None, "category": "失败项目",
         "target_dir": "_已整理/项目/失败项目"}})
-    learning.record_override(fail_root, "x.txt", "_已整理/待定",
-                             "_已整理/项目/失败项目", "项目", "", "失败项目")
+    learning.record_override(fail_root, "x.txt",
+                             os.path.join("_已整理", "待定"),
+                             os.path.join("_已整理", "项目", "失败项目"),
+                             "项目", "", "失败项目")
     fail_result, _f1, _f2, _fst = execute_and_import(fail_root, fail_plan)
     fail_after = learning.list_feedback(fail_root)
     fail_ok = (
         fail_result.failed >= 1
         and learning.count_judgments(fail_root) == 1
-        and fail_after[0].after_target == "_已整理/项目/失败项目"
+        and norm_path(fail_after[0].after_target) == "_已整理/项目/失败项目"
         and fail_after[0].kind == learning.KIND_JUDGMENT)
 
     # 执行期跳过：预览后源文件消失
@@ -702,7 +719,7 @@ def main():
     close_window(reopened)
     rec("S504", "同一文件连续改单只保留最终去向；刷新、重启、重复导入不增加条数",
         count1 == 1 and count2 == 1
-        and fb.after_target == "_已整理/项目/第二次去向"
+        and norm_path(fb.after_target) == "_已整理/项目/第二次去向"
         and direct_reimport.judgments_added == 0
         and reopened_count == 1,
         f"第一次={count1} 第二次={count2} 最终={fb.after_target} "
@@ -731,7 +748,8 @@ def main():
         and len(set(pending.feedback_ids)) >= 2
         and pending.target_label == CAND_TARGET
         and pending.scope == P.SCOPE_SPACE
-        and pending.space_root == os.path.realpath(LEARN)
+        and os.path.normcase(pending.space_root)
+        == os.path.normcase(os.path.realpath(LEARN))
         and "触发条件：文件名关键词" in detail
         and "相反证据：\n无" in detail,
         detail)
@@ -783,9 +801,10 @@ def main():
     matched_expected = os.path.join(
         "_已整理/项目/归档盒课程项目", "归档盒课程项目第4次.txt")
     rec("S509", "未确认候选时，评分样本预览与阶段四基线一致（命中文件仍不是候选去向）",
-        set(score_baseline) == {SCORE_PREFIX + n for n in SCORE_FILES}
-        and score_baseline.get(SCORE_PREFIX + "归档盒课程项目第4次.txt")
-        != matched_expected,
+        set(score_baseline) == {norm_path(SCORE_PREFIX + n) for n in SCORE_FILES}
+        and norm_path(score_baseline.get(
+            norm_path(SCORE_PREFIX + "归档盒课程项目第4次.txt")))
+        != norm_path(matched_expected),
         f"阶段四基线={score_baseline}")
 
     # ---------- A7/A12：确认、下次预览、文件未移动、重复确认 ----------
@@ -803,7 +822,8 @@ def main():
         os.path.isfile(os.path.join(LEARN, name)) for name in LEARN_CANDIDATES)
     regenerate(confirm_win)
     learn_after = target_map(confirm_win)
-    learn_items = {it.file.rel_path: (it.target_rel_path, bool(it.selected), it.rule_key)
+    learn_items = {norm_path(it.file.rel_path):
+                   (norm_path(it.target_rel_path), bool(it.selected), it.rule_key)
                    for it in confirm_win.current_plan.items}
     close_window(confirm_win)
     # 再确认一次
@@ -817,8 +837,8 @@ def main():
         and confirmed.status == learning.STATUS_CONFIRMED
         and confirmed.preference_id
         and learning_files_still
-        and all(learn_after[name] == os.path.join(
-            "_已整理/项目/归档盒课程项目", name)
+        and all(norm_path(learn_after[name]) == norm_path(os.path.join(
+            "_已整理/项目/归档盒课程项目", name))
             for name in LEARN_CANDIDATES)
         and pref_rows_again == pref_rows_after,
         f"偏好 {pref_rows_before}→{pref_rows_after}→{pref_rows_again}\n"
@@ -826,31 +846,36 @@ def main():
         f"文件仍在={learning_files_still}\n确认后预览={learn_after}")
 
     # ---------- 评分样本阶段五（同一空间，确认后的真实主窗口预览） ----------
-    score_stage5 = {SCORE_PREFIX + name: learn_after[SCORE_PREFIX + name]
-                    for name in SCORE_FILES}
+    score_stage5 = {
+        norm_path(SCORE_PREFIX + name.replace("/", os.sep)):
+            norm_path(learn_after[SCORE_PREFIX + name.replace("/", os.sep)])
+        for name in SCORE_FILES}
     third_win = preview(THIRD)
     third_stage5 = target_map(third_win)
     close_window(third_win)
 
     matched_name = "归档盒课程项目第4次.txt"
     # 学习偏好保存的是 inner_mode="keep"：源文件在「评分样本/」下，目标保留这层子目录。
-    matched_expected = os.path.join("_已整理/项目/归档盒课程项目",
-                                    SCORE_PREFIX, matched_name)
-    matched_ok = score_stage5.get(SCORE_PREFIX + matched_name) == matched_expected
+    matched_expected = norm_path(os.path.join(
+        "_已整理/项目/归档盒课程项目", SCORE_PREFIX, matched_name))
+    matched_ok = (score_stage5.get(norm_path(SCORE_PREFIX + matched_name))
+                  == matched_expected)
 
     def is_neighbor_hint(name):
         """未命中项只允许「沾边归类建议」改路径：那是提示，不勾选、不移动。"""
         target, selected, rule_key = learn_items.get(
-            SCORE_PREFIX + name, ("", True, ""))
+            norm_path(SCORE_PREFIX + name.replace("/", os.sep)),
+            ("", True, ""))
         return rule_key.startswith("neighbor:") and not selected
 
     unmatched_same = all(
-        score_stage5[SCORE_PREFIX + name] == score_baseline[SCORE_PREFIX + name]
+        score_stage5[norm_path(SCORE_PREFIX + name.replace("/", os.sep))]
+        == score_baseline[norm_path(SCORE_PREFIX + name.replace("/", os.sep))]
         or is_neighbor_hint(name)
         for name in SCORE_FILES if name != matched_name)
     excluded_ok = (
-        score_stage5[SCORE_PREFIX + "归档盒课程项目草稿.txt"]
-        == score_baseline[SCORE_PREFIX + "归档盒课程项目草稿.txt"]
+        score_stage5[norm_path(SCORE_PREFIX + "归档盒课程项目草稿.txt")]
+        == score_baseline[norm_path(SCORE_PREFIX + "归档盒课程项目草稿.txt")]
         or is_neighbor_hint("归档盒课程项目草稿.txt"))
     third_same = third_stage5 == third_baseline
 
@@ -859,12 +884,13 @@ def main():
             return "correct"
         if name and is_neighbor_hint(name):
             return "suggested(未勾选)"
-        return "pending" if os.sep + "待定" + os.sep in target + os.sep \
-            else "wrong"
+        return ("pending"
+                if "/待定/" in "/" + norm_path(target) + "/"
+                else "wrong")
 
     rows = []
     for name in SCORE_FILES:
-        key = SCORE_PREFIX + name
+        key = norm_path(SCORE_PREFIX + name.replace("/", os.sep))
         expected = (matched_expected if name == matched_name
                     else score_baseline[key])
         rows.append({
@@ -915,16 +941,17 @@ def main():
     gtarget_win = preview(GLOBAL_TARGET)
     gtarget_after = target_map(gtarget_win)
     close_window(gtarget_win)
-    expected_global = os.path.join(
-        "_已整理/项目/全局学习", "全局学习第9次.txt")
-    global_changed = gtarget_after.get("全局学习第9次.txt") == expected_global
+    expected_global = norm_path(os.path.join(
+        "_已整理/项目/全局学习", "全局学习第9次.txt"))
+    global_changed = (norm_path(gtarget_after.get("全局学习第9次.txt"))
+                      == expected_global)
     global_pref = next((p for p in P.list_global_preferences()
                         if p.preference_id == gcand.candidate_id), None)
     # 清理全局偏好，避免污染后续/其他套件
     if global_pref is not None:
         P.delete_preference(GLOBAL_LEARN, global_pref.preference_id)
     rec("S513", "只有显式选择全局时，另一空间的相同文件才发生变化",
-        gtarget_before.get("全局学习第9次.txt") != expected_global
+        norm_path(gtarget_before.get("全局学习第9次.txt")) != expected_global
         and global_changed and global_pref is not None
         and global_pref.scope == P.SCOPE_GLOBAL,
         f"全局确认前={gtarget_before.get('全局学习第9次.txt')} "
@@ -1008,25 +1035,32 @@ def main():
                           if p.preference_id == confirmed.preference_id), None)
     dis_win2 = preview(LEARN)
     score_disabled_all = target_map(dis_win2)
-    disabled_items = {it.file.rel_path: (it.target_rel_path, bool(it.selected), it.rule_key)
+    disabled_items = {norm_path(it.file.rel_path):
+                      (norm_path(it.target_rel_path), bool(it.selected), it.rule_key)
                       for it in dis_win2.current_plan.items}
     close_window(dis_win2)
-    score_disabled = {SCORE_PREFIX + name: score_disabled_all[SCORE_PREFIX + name]
-                      for name in SCORE_FILES}
+    score_disabled = {
+        norm_path(SCORE_PREFIX + name.replace("/", os.sep)):
+            norm_path(score_disabled_all[SCORE_PREFIX + name.replace("/", os.sep)])
+        for name in SCORE_FILES}
     disabled_cand = next(c for c in learning.list_candidates(LEARN)
                          if c.candidate_id == confirmed.candidate_id)
     # 停用后只验证「偏好不再生效」：命中项不能带 long_term 规则、不能落到偏好目标；
     # 沾边建议（未勾选）仍可能出现，不构成偏好生效。
-    disabled_hit = disabled_items.get(SCORE_PREFIX + "归档盒课程项目第4次.txt",
-                                      ("", False, ""))
+    disabled_hit = disabled_items.get(
+        norm_path(SCORE_PREFIX + "归档盒课程项目第4次.txt"), ("", False, ""))
     pref_not_applied = (
         not disabled_hit[2].startswith("long_term:")
         and disabled_hit[0] != matched_expected)
     disabled_same_or_hint = all(
-        score_disabled[SCORE_PREFIX + name] == score_baseline[SCORE_PREFIX + name]
-        or (disabled_items.get(SCORE_PREFIX + name, ("", True, ""))[2]
-            .startswith("neighbor:")
-            and not disabled_items.get(SCORE_PREFIX + name, ("", True, ""))[1])
+        score_disabled[norm_path(SCORE_PREFIX + name.replace("/", os.sep))]
+        == score_baseline[norm_path(SCORE_PREFIX + name.replace("/", os.sep))]
+        or (disabled_items.get(
+                norm_path(SCORE_PREFIX + name.replace("/", os.sep)),
+                ("", True, ""))[2].startswith("neighbor:")
+            and not disabled_items.get(
+                norm_path(SCORE_PREFIX + name.replace("/", os.sep)),
+                ("", True, ""))[1])
         for name in SCORE_FILES)
     rec("S516", "停用已确认偏好后预览不再采用该偏好，偏好行仍在且 enabled 为假",
         len(space_prefs) == before_disable_prefs
@@ -1226,8 +1260,9 @@ def main():
     live_root = space("history_live_protect")
     write(live_root, "现场文件.txt", "现场\n")
     learning.record_override(
-        live_root, "现场文件.txt", "_已整理/待定",
-        "_已整理/项目/现场去向", "项目", "", "现场去向")
+        live_root, "现场文件.txt", os.path.join("_已整理", "待定"),
+        os.path.join("_已整理", "项目", "现场去向"),
+        "项目", "", "现场去向")
     live_storage = Storage(live_root)
     live_plan = plan_for(live_root, {"现场文件.txt": {
         "direction": "项目", "semester": None, "category": "旧历史去向",
@@ -1247,8 +1282,9 @@ def main():
     live2_root = space("history_live_consistent")
     write(live2_root, "现场一致.txt", "现场一致\n")
     learning.record_override(
-        live2_root, "现场一致.txt", "_已整理/待定",
-        "_已整理/项目/现场一致去向", "项目", "", "现场一致去向")
+        live2_root, "现场一致.txt", os.path.join("_已整理", "待定"),
+        os.path.join("_已整理", "项目", "现场一致去向"),
+        "项目", "", "现场一致去向")
     live2_storage = Storage(live2_root)
     consistent_plan = plan_for(live2_root, {"现场一致.txt": {
         "direction": "项目", "semester": None, "category": "现场一致去向",
@@ -1411,7 +1447,7 @@ def main():
     print()
     print(f"评分样本逐文件：")
     for r in rows:
-        baseline_edits = 1 if r["file"] == SCORE_PREFIX + matched_name else 0
+        baseline_edits = 1 if r["file"] == norm_path(SCORE_PREFIX + matched_name) else 0
         print(f"  {r['file']} | 基线={r['baseline']} | 阶段五={r['stage5']} "
               f"| {r['state']} | 基线改单={baseline_edits} 阶段五改单=0")
     print(f"首次确认候选次数：1（不计入评分文件改单次数）")

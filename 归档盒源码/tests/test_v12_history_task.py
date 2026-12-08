@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import time
 
@@ -46,7 +47,7 @@ try:
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
 
-BASE = "/tmp/_v12_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v12_verify")
 RESULTS: list = []
 
 
@@ -301,8 +302,12 @@ def main():
     d.batch_table.selectRow(0)
     pump(app)
     it = d.item_table.item(0, 1)
-    h12_ok = (it is not None and it.toolTip().startswith(rootA + os.sep)
-              and d.item_table.item(0, 2).toolTip().startswith(rootA + os.sep)
+    h12_ok = (it is not None
+              and os.path.normcase(it.toolTip()).startswith(
+                  os.path.normcase(rootA + os.sep))
+              and os.path.normcase(
+                  d.item_table.item(0, 2).toolTip()).startswith(
+                      os.path.normcase(rootA + os.sep))
               and d.item_table.item(0, 3).text().endswith(("B", "KB", "MB")))
     rec("H12", "逐项明细：原/目标相对路径、大小、悬浮显示完整绝对路径",
         "通过" if h12_ok else "未通过",
@@ -645,7 +650,8 @@ def main():
     wB.on_history()
     pump(app)
     h6c = (wB._history_dialog is not None
-           and wB._history_dialog.root == rootA
+           and os.path.normcase(os.path.realpath(wB._history_dialog.root))
+           == os.path.normcase(os.path.realpath(rootA))
            and wB._history_dialog.batch_table.rowCount() == nA)
     rec("H6", "根目录隔离：不同根目录历史不混用；切换时旧窗口关闭",
         "通过" if (h6a and h6b and h6c) else "未通过",
@@ -1216,9 +1222,11 @@ def main():
                         and wR5._recover_result.batch_id == bidR5
                         and bR5.status == "cancelled_clean")
     # 规范化一致性：尾斜杠/相对形式视为同一目录，大小写不转换
-    norm_ok = (main_mod._norm_root(rootR5 + "/") == main_mod._norm_root(rootR5)
+    norm_ok = (main_mod._norm_root(rootR5 + os.sep) == main_mod._norm_root(rootR5)
                and main_mod._norm_root(wrong_root) != main_mod._norm_root(rootR5)
-               and main_mod._norm_root("/tmp") == main_mod._norm_root("/private/tmp"))
+               and (sys.platform != "darwin"
+                    or main_mod._norm_root("/tmp")
+                    == main_mod._norm_root("/private/tmp")))
     rec("R5", "恢复回调 seq+root 双重校验：错误root的成功/失败/进度均忽略，旧seq忽略，真实结果正常接受",
         "通过" if (r5_done_ignored and r5_fail_ignored and r5_prog_ignored
                   and r5_oldseq_ignored and r5_no_new_task and r5_real_accepted

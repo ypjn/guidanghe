@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import time
 
@@ -39,7 +40,7 @@ try:
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
 
-BASE = "/tmp/_v11_ui_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v11_ui_verify")
 RESULTS: list[dict] = []
 DIALOGS: list[tuple] = []
 

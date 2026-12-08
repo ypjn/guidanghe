@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,7 +47,7 @@ except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
 
 RESULTS = []
-BASE = "/tmp/_v17_duplicates"
+BASE = os.path.join(tempfile.gettempdir(), "_v17_duplicates")
 
 
 def rec(tid, title, ok, evidence=""):

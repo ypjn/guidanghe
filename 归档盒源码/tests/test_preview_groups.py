@@ -27,6 +27,11 @@ from preview_groups import (  # noqa: E402
     group_key_for_item,
 )
 
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
+
 
 def _item(target, selected=True, skipped=False, kind="file"):
     return SimpleNamespace(target_rel_path=target, selected=selected,
@@ -112,9 +117,10 @@ class _WindowFixture(unittest.TestCase):
             "照片/假期.jpg": "_已整理/照片/假期.jpg",
         }
         for item in plan.items:
-            if item.file.rel_path in targets:
+            key = norm_path(item.file.rel_path)
+            if key in targets:
                 item.selected = True
-                item.target_rel_path = targets[item.file.rel_path]
+                item.target_rel_path = targets[key]
         self.assertIsNotNone(skip_plan_item(plan, "随手记.txt"))
         window.scan_result = result
         window.current_plan = plan
@@ -126,8 +132,9 @@ class _WindowFixture(unittest.TestCase):
         return plan
 
     def _row_for(self, plan, rel_path):
+        want = norm_path(rel_path)
         for row, item in enumerate(plan.items):
-            if item.file.rel_path == rel_path:
+            if norm_path(item.file.rel_path) == want:
                 self.window._ensure_plan_row(row)
                 return row
         raise AssertionError(rel_path)
@@ -155,7 +162,8 @@ class _WindowFixture(unittest.TestCase):
         for item in plan.items:
             row = self._row_for(plan, item.file.rel_path)
             hidden = self.window.table.isRowHidden(row)
-            if item.file.rel_path in ("课程资料/高数/笔记.pdf", "项目/笔记.pdf"):
+            if norm_path(item.file.rel_path) in ("课程资料/高数/笔记.pdf",
+                                                 "项目/笔记.pdf"):
                 self.assertTrue(hidden)
             else:
                 self.assertFalse(hidden)

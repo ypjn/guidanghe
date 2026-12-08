@@ -10,6 +10,12 @@ import unittest
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
+# 渲染缓存默认落在用户缓存目录（%LOCALAPPDATA%\归档盒\ocr-models）；
+# 测试写临时目录，既避免污染真实缓存，也让受限环境能跑。
+os.environ.setdefault(
+    "ARCHIVEBOX_OCR_MODELS",
+    tempfile.mkdtemp(prefix="archivebox_ocr_models_"))
+
 from pdf_pages import (  # noqa: E402
     CANCELLED_SCAN_REASON, EMPTY_SCAN_REASON, needs_scan_ocr, recognize_scanned_pdf,
 )
@@ -180,7 +186,6 @@ class ScanSwitchTests(unittest.TestCase):
 
             calls.clear()
             store = IndexStore(os.path.join(tmp, "index.db"))
-            self.addCleanup(store.close)
             spec = register_space(root, "扫描", store=store)
             update_space(spec.space_id, store=store, ocr_scans=False)
             self.assertEqual(calls, [])
@@ -192,6 +197,8 @@ class ScanSwitchTests(unittest.TestCase):
             found = search_files(
                 store, SearchQuery(text="高等数学", scope="body", limit=10))
             self.assertTrue(any(hit.rel_path == "空白.pdf" for hit in found.hits))
+            # 先关连接再退出临时目录：Windows 上打开中的 index.db 删不掉。
+            store.close()
 
     def test_vision_reads_a_one_page_scan(self):
         if sys.platform != "darwin":

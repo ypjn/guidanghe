@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 from collections import Counter
@@ -29,6 +30,10 @@ try:
     from ._results import results_path as _results_path
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
+try:
+    from ._paths import symlinks_supported
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import symlinks_supported
 
 from scanner import scan_directory                        # noqa: E402
 from planner import (                                     # noqa: E402
@@ -40,9 +45,9 @@ from executor import (                                    # noqa: E402
 )
 from utils import sha256_file                             # noqa: E402
 
-BASE = "/tmp/归档盒V10回归"
-OUT = "/tmp/归档盒V10回归_out"
-HARNESS = "/tmp/v10_harness"
+BASE = os.path.join(tempfile.gettempdir(), "归档盒V10回归")
+OUT = os.path.join(tempfile.gettempdir(), "归档盒V10回归_out")
+HARNESS = os.path.join(tempfile.gettempdir(), "v10_harness")
 RESULTS_DIR = os.path.dirname(os.path.abspath(__file__))
 TS = datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -156,9 +161,10 @@ def s01_scan():
     mk(root, "下载/.hidden_file", "隐藏")
     mk(root, ".git/config", "git")
     mk(root, "_已整理/残留/旧输出.txt", "不应被扫描")
-    os.symlink(os.path.join(root, "下载/高等数学_第一章.pdf"),
-               os.path.join(root, "下载/链接.pdf"))
-    os.symlink(os.path.join(root, "下载"), os.path.join(root, "链接目录"))
+    if symlinks_supported():
+        os.symlink(os.path.join(root, "下载/高等数学_第一章.pdf"),
+                   os.path.join(root, "下载/链接.pdf"))
+        os.symlink(os.path.join(root, "下载"), os.path.join(root, "链接目录"))
 
     write_before(root)
 

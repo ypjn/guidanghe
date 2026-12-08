@@ -34,6 +34,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import time
 
@@ -68,8 +69,12 @@ try:
     from ._results import results_path as _results_path
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
+try:
+    from ._paths import by_rel, rel
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import by_rel, rel
 
-BASE = "/tmp/_v13_config_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v13_config_verify")
 RESULTS: list = []
 GATE = threading.Event()
 CAPTURED: dict = {}
@@ -139,7 +144,7 @@ def cfg_with(root, mutate):
 
 
 def targets(plan):
-    return {i.file.rel_path: i.target_rel_path for i in plan.items}
+    return {rel(i.file.rel_path): rel(i.target_rel_path) for i in plan.items}
 
 
 def main():
@@ -162,14 +167,14 @@ def main():
     # ================= C01 默认配置保持原路径结果 =================
     try:
         root = fresh("c01")
-        for rel in [
+        for rel_path in [
             "大二上/数据结构/作业/a.pdf",
             "大一下/已完成期末/高数/f.pdf",
             "Code/proj/x.py",
             "散落.txt",
             "大二上/附件-通知/n.pdf",
         ]:
-            mk(root, rel)
+            mk(root, rel_path)
         sr = scan_directory(root, detect_project_roots=False)
         p_default = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [])
         p_config = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [],
@@ -202,11 +207,11 @@ def main():
     # ================= C02 合成场景：新增学期/课程映射 =================
     try:
         root = fresh("c02_synthetic")
-        rel = "自定义学期/机器人基础/实验一/report.pdf"
-        mk(root, rel)
+        rel_path = "自定义学期/机器人基础/实验一/report.pdf"
+        mk(root, rel_path)
         sr = scan_directory(root, detect_project_roots=False)
         p0 = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [])
-        old_target = targets(p0)[rel]
+        old_target = targets(p0)[rel_path]
 
         def mutate(cfg):
             cfg.semester_rules.append(
@@ -222,11 +227,11 @@ def main():
               # S4 / planner F-13：未登记的顶层目录不压平，内部层级跟着保留
               and old_target ==
               "_已整理/待定/自定义学期/机器人基础/实验一/report.pdf"
-              and item.target_rel_path ==
+              and rel(item.target_rel_path) ==
               "_已整理/课程/2026秋-自定义学期/机器人基础/文档/实验一/report.pdf"
               and item.rule_key == "semester_dir:2026秋-自定义学期/机器人基础"
               and item.semester == "2026秋-自定义学期"
-              and item.inner_path == "实验一")
+              and rel(item.inner_path) == "实验一")
         rec("C02", "合成场景（非真人反馈）：仅通过配置新增学期与课程映射，"
                    "推荐模式结果改变并保留内部目录层级",
             "通过" if ok else "未通过",
@@ -255,14 +260,14 @@ def main():
                 TRIGGER_UNMATCHED))
         cfg = cfg_with(root, mutate)
         plan = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [], config=cfg)
-        by = {i.file.rel_path: i for i in plan.items}
+        by = by_rel(plan.items)
         a = by["Code/proj/a.py"]
         b = by["大二上/数据结构/x.pdf"]
         c = by["零散/report.pdf"]
-        ok = (a.direction == "竞赛" and a.target_rel_path == "_已整理/竞赛/proj/a.py"
+        ok = (a.direction == "竞赛" and rel(a.target_rel_path) == "_已整理/竞赛/proj/a.py"
               and a.rule_key == "top_direction:Code"
               and b.category == "数据结构（实验班）"
-              and b.target_rel_path ==
+              and rel(b.target_rel_path) ==
               "_已整理/课程/大二上/数据结构（实验班）/文档/x.pdf"
               and "数据结构（实验班）" in b.rule_applied
               and c.direction == "项目" and c.category == "机器人实验"
@@ -287,30 +292,30 @@ def main():
                                         for r in c.semester_dir_rules
                                         if r.source == "数据结构"])
         p_on = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [], config=cfg)
-        on_cat = {i.file.rel_path: i.category for i in p_on.items}[
-            "大二上/数据结构/作业/a.pdf"]
+        on_cat = by_rel(p_on.items)[
+            "大二上/数据结构/作业/a.pdf"].category
 
         cfg2 = copy.deepcopy(cfg)
         for r in cfg2.semester_dir_rules:
             if r.source == "数据结构":
                 r.enabled = False
         p_off = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [], config=cfg2)
-        off_item = {i.file.rel_path: i for i in p_off.items}[
+        off_item = by_rel(p_off.items)[
             "大二上/数据结构/作业/a.pdf"]
 
         # 关键词顺序：默认「离散」在「高数」之前；把高数移到最前
         p_kw1 = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [],
                               config=cfg2)
-        kw1 = {i.file.rel_path: i.category for i in p_kw1.items}[
-            "大一下/已完成期末/高数离散复习.pdf"]
+        kw1 = by_rel(p_kw1.items)[
+            "大一下/已完成期末/高数离散复习.pdf"].category
         cfg3 = copy.deepcopy(cfg2)
         hi = next(r for r in cfg3.keyword_rules if "高数" in r.keywords)
         cfg3.keyword_rules.remove(hi)
         cfg3.keyword_rules.insert(0, hi)
         p_kw2 = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [],
                               config=cfg3)
-        kw2 = {i.file.rel_path: i.category for i in p_kw2.items}[
-            "大一下/已完成期末/高数离散复习.pdf"]
+        kw2 = by_rel(p_kw2.items)[
+            "大一下/已完成期末/高数离散复习.pdf"].category
 
         # 停用关键词 → 保留目录名（未细分）
         cfg4 = copy.deepcopy(cfg3)
@@ -318,8 +323,8 @@ def main():
             r.enabled = False
         p_kw3 = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [],
                               config=cfg4)
-        kw3 = {i.file.rel_path: i.category for i in p_kw3.items}[
-            "大一下/已完成期末/高数离散复习.pdf"]
+        kw3 = by_rel(p_kw3.items)[
+            "大一下/已完成期末/高数离散复习.pdf"].category
 
         ok = (on_cat == "数据结构A"
               and off_item.category == "数据结构"
@@ -595,9 +600,9 @@ def main():
     # ================= C10 试运行零副作用 + 共用逻辑 =================
     try:
         root = fresh("c10")
-        for rel in ("自定义学期/机器人基础/实验一/report.pdf",
-                    "大二上/数据结构/a.pdf", "散落.txt"):
-            mk(root, rel)
+        for rel_path in ("自定义学期/机器人基础/实验一/report.pdf",
+                         "大二上/数据结构/a.pdf", "散落.txt"):
+            mk(root, rel_path)
         sr = scan_directory(root, detect_project_roots=False)
 
         def mutate(cfg):
@@ -632,7 +637,7 @@ def main():
         same = (targets(mini) == targets(formal)
                 and {i.file.rel_path: i.rule_key for i in mini.items}
                 == {i.file.rel_path: i.rule_key for i in formal.items})
-        changed_rel = {c.rel_path for c in result.changed}
+        changed_rel = {rel(c.rel_path) for c in result.changed}
         ok = (no_side_effect and sha_calls["n"] == 0 and same
               and "自定义学期/机器人基础/实验一/report.pdf" in changed_rel
               and "未计算 SHA-256" in result.duplicate_note)
@@ -678,6 +683,11 @@ def main():
         app.processEvents()
         w.on_scan()
         wait_until(app, lambda: not w._working and w.scan_result is not None)
+        # 明确前置：本项只验证推荐模式（方向+学期）下的配置快照，
+        # 不吃前面用例可能留在偏好里的模式选择。
+        idx = w.mode_combo.findData(MODE_BY_DIRECTION_SEMESTER)
+        if idx >= 0:
+            w.mode_combo.setCurrentIndex(idx)
 
         GATE.clear()
         CAPTURED.clear()
@@ -691,8 +701,10 @@ def main():
             return REAL_GEN(scan_result, mode, rules, **kwargs)
         main_mod.generate_plan = gated_gen
         w._generate_and_show_plan()
-        started = wait_until(app, lambda: w._plan_worker is not None
-                             and w._plan_worker.isRunning(), timeout=5)
+        # 等后台线程真正走进 generate_plan（配置快照已捕获）再改配置。
+        # 只等 isRunning() 会和线程里的正文读取抢时序：保存配置会取消任务，
+        # 线程可能在生成计划前就退出，快照永远拿不到。
+        started = wait_until(app, lambda: "config" in CAPTURED, timeout=20)
         cfg_b = copy.deepcopy(default_config())
         cfg_b.semester_rules.append(SemesterRule("新配置标记", "新配置标记"))
         w._save_classification_config(root, cfg_b)
@@ -730,7 +742,7 @@ def main():
                         TRIGGER_UNMATCHED)))
         sr = scan_directory(root, protect_dirs=[(protect, "manual", "用户手动保护")])
         plan = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [], config=cfg)
-        rels = [i.file.rel_path for i in plan.items]
+        rels = [rel(i.file.rel_path) for i in plan.items]
         ok = ("个人/高数笔记.pdf" not in rels
               and "公开/高数作业.pdf" in rels
               and sr.protected_count == 1
@@ -898,31 +910,31 @@ def main():
         formal_plan = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [],
                                     config=loaded)
         by_plan = {
-            "preview": {i.file.rel_path: i for i in preview_plan.items},
-            "formal": {i.file.rel_path: i for i in formal_plan.items},
+            "preview": by_rel(preview_plan.items),
+            "formal": by_rel(formal_plan.items),
         }
         robot_items = {k: v[robot_rel] for k, v in by_plan.items()}
         default_items = {k: v[default_rel] for k, v in by_plan.items()}
         each_ok = all(
             i.direction == "项目" and i.category == "机器人实验"
-            and i.target_rel_path == "_已整理/项目/机器人实验/robot.pdf"
+            and rel(i.target_rel_path) == "_已整理/项目/机器人实验/robot.pdf"
             and i.rule_key.startswith("keyword_subdir:")
             and "项目/机器人实验" in i.rule_applied
             for i in robot_items.values())
         default_ok = all(
             i.direction == "课程" and i.category == "高等数学"
-            and i.target_rel_path ==
+            and rel(i.target_rel_path) ==
             "_已整理/课程/大一下/高等数学/文档/高数/f.pdf"
             for i in default_items.values())
 
         import rule_preview
         impact = rule_preview.preview_impact(
             sr, loaded, default_config(), MODE_BY_DIRECTION_SEMESTER, [])
-        changed = next((c for c in impact.changed if c.rel_path == robot_rel),
+        changed = next((c for c in impact.changed if rel(c.rel_path) == robot_rel),
                        None)
         preview_ok = (changed is not None
-                      and changed.new_target == "_已整理/项目/机器人实验/robot.pdf"
-                      and "项目/机器人实验" in changed.new_reason)
+                      and rel(changed.new_target) == "_已整理/项目/机器人实验/robot.pdf"
+                      and "项目/机器人实验" in rel(changed.new_reason))
         ok = (source == "custom" and each_ok and default_ok and preview_ok)
         rec("C15", "类别留空目录命中关键词规则时，配置方向与目标类别都真正生效"
                    "（合成场景，非真人反馈）",

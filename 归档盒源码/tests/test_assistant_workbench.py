@@ -584,9 +584,13 @@ def test_templates_use_current_files():
 def test_close_does_not_abort():
     env = os.environ.copy()
     env["QT_QPA_PLATFORM"] = "offscreen"
+    # 子进程按 UTF-8 输出，父进程也按 UTF-8 解码；Windows 默认 GBK 控制台会解码失败。
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     proc = subprocess.run(
         [sys.executable, os.path.abspath(__file__), "--lifecycle"],
         env=env, capture_output=True, text=True, timeout=30, cwd=SRC,
+        encoding="utf-8", errors="replace",
     )
     output = proc.stdout + "\n" + proc.stderr
     check(

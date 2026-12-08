@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import tempfile
 import time
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,12 +40,16 @@ def wait_loaded(item, timeout=2.0):
     return False
 
 RESULTS = []
-BASE = "/tmp/_storage_tree"
+BASE = os.path.join(tempfile.gettempdir(), "_storage_tree")
 
 
 def rec(tid, title, ok, evidence=""):
-    RESULTS.append(ok)
-    print(f"[{'PASS' if ok else 'FAIL'}] {tid} {title}")
+    if ok == "未测":
+        status, passed = "SKIP", True
+    else:
+        status, passed = ("PASS" if ok else "FAIL"), bool(ok)
+    RESULTS.append(passed)
+    print(f"[{status}] {tid} {title}")
     for line in str(evidence).splitlines():
         print("        " + line)
 
@@ -58,24 +63,30 @@ def main():
         setattr(QMessageBox, name, staticmethod(lambda *a, **k: QMessageBox.Ok))
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
 
-    try:
-        root = os.path.join(BASE, "root")
-        volumes = os.path.join(BASE, "Volumes")
-        os.makedirs(os.path.join(root, "Users"))
-        os.makedirs(volumes)
-        os.symlink(root, os.path.join(volumes, "Macintosh HD"))
-        os.makedirs(os.path.join(volumes, "Data"))
-        os.makedirs(os.path.join(volumes, "Recovery"))
-        places = posix_drives(root, volumes)
-        names = [p.name for p in places]
-        ok = (names[0] == "Macintosh HD"
-              and os.path.normcase(places[0].path) == os.path.normcase(os.path.realpath(root))
-              and "Data" in names
-              and "Recovery" not in names)
-        rec("S01", "启动盘用用户看到的名字，恢复分区不进侧栏", ok,
-            f"名称={names}")
-    except Exception as e:
-        rec("S01", "磁盘列表", False, f"异常：{e}")
+    if os.name == "nt":
+        rec("S01", "启动盘用用户看到的名字，恢复分区不进侧栏", "未测",
+            "posix_drives 解析的是 macOS 的 /Volumes 布局（需要符号链接）；"
+            "Windows 的磁盘列表与侧栏由 S04/S05 覆盖")
+    else:
+        try:
+            root = os.path.join(BASE, "root")
+            volumes = os.path.join(BASE, "Volumes")
+            os.makedirs(os.path.join(root, "Users"))
+            os.makedirs(volumes)
+            os.symlink(root, os.path.join(volumes, "Macintosh HD"))
+            os.makedirs(os.path.join(volumes, "Data"))
+            os.makedirs(os.path.join(volumes, "Recovery"))
+            places = posix_drives(root, volumes)
+            names = [p.name for p in places]
+            ok = (names[0] == "Macintosh HD"
+                  and os.path.normcase(places[0].path)
+                  == os.path.normcase(os.path.realpath(root))
+                  and "Data" in names
+                  and "Recovery" not in names)
+            rec("S01", "启动盘用用户看到的名字，恢复分区不进侧栏", ok,
+                f"名称={names}")
+        except Exception as e:
+            rec("S01", "磁盘列表", False, f"异常：{e}")
 
     try:
         folder = os.path.join(BASE, "kids")

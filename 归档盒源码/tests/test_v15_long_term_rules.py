@@ -68,9 +68,13 @@ try:
     from ._results import results_path as _results_path
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
+try:
+    from ._paths import by_rel, rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import by_rel, rel as norm_path
 
 RESULTS = []
-BASE = "/tmp/_v15_long_term_rules"
+BASE = os.path.join(tempfile.gettempdir(), "_v15_long_term_rules")
 
 
 def rec(tid, title, status, evidence=""):
@@ -112,10 +116,11 @@ def plan_of(root, cfg=None, compute_duplicates=False):
 
 
 def item_of(plan, rel):
-    for i in plan.items:
-        if i.file.rel_path == rel:
-            return i
-    raise AssertionError(f"计划中缺少 {rel}")
+    index = by_rel(plan.items)
+    key = norm_path(rel)
+    if key not in index:
+        raise AssertionError(f"计划中缺少 {rel}")
+    return index[key]
 
 
 def dir_rule(name, source, direction, category="", sub=True,
@@ -145,7 +150,7 @@ def main():
         mk(root, "大二上/数据结构/作业/a.pdf", "t01-a")
         sr, plan = plan_of(root)
         rel = "大二上/数据结构/作业/a.pdf"
-        apply_override_to_plan(plan, rel, OverrideParams(
+        apply_override_to_plan(plan, norm_path(rel).replace("/", os.sep), OverrideParams(
             direction="项目", semester="", category="临时改判"))
         it = item_of(plan, rel)
         in_plan = (it.is_manual_overridden and it.direction == "项目"
@@ -220,8 +225,8 @@ def main():
         ok = (old_key.startswith("semester_dir:")
               and new.rule_key.startswith("long_term:")
               and new.direction == "项目"
-              and new.target_rel_path.startswith(
-                  os.path.join("_已整理", "项目", "数据大创"))
+              and norm_path(new.target_rel_path).startswith(
+                  "_已整理/项目/数据大创")
               and new.inner_path == "作业"
               and new.target_rel_path != old_target)
         rec("T03", "长期规则覆盖已命中「学期内目录」映射的文件",
@@ -402,7 +407,8 @@ def main():
                 real_changed += 1
         for rel, _old_t, new_t, why in impact.samples:
             actual = item_of(real_plan, rel)
-            if actual.target_rel_path != new_t or actual.rule_applied != why:
+            if norm_path(actual.target_rel_path) != norm_path(new_t) \
+                    or actual.rule_applied != why:
                 sample_ok = False
                 mismatches.append(rel)
         ok = (impact.error == ""
@@ -604,7 +610,7 @@ def main():
         plan = build_plan(sr, MODE_BY_DIRECTION_SEMESTER, [],
                           config=default_config(), compute_duplicates=False)
         rel = "大二上/数据结构/作业/a.pdf"
-        apply_override_to_plan(plan, rel, OverrideParams(
+        apply_override_to_plan(plan, norm_path(rel).replace("/", os.sep), OverrideParams(
             direction="项目", semester="", category="生命周期验证"))
         it = item_of(plan, rel)
 

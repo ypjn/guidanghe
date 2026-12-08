@@ -36,7 +36,7 @@ except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
 
 RESULTS = []
-BASE = "/tmp/_v10_exitcode_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v10_exitcode_verify")
 
 SCENARIOS = [
     "s01_scan", "s02_plan", "s03_preview_change", "s04_e2e",

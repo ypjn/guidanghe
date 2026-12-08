@@ -20,6 +20,11 @@ from planner import (  # noqa: E402
 )
 from scanner import scan_directory  # noqa: E402
 
+try:
+    from ._paths import by_rel
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import by_rel
+
 
 def _plan(paths):
     root = tempfile.mkdtemp(prefix="archivebox_contest_")
@@ -32,7 +37,7 @@ def _plan(paths):
             f.write("x")
     scan = scan_directory(root, detect_project_roots=False)
     items, _ = classify_entries(scan, MODE_BY_DIRECTION_SEMESTER, [])
-    return {item.file.rel_path: item for item in items}
+    return by_rel(items)
 
 
 def main() -> None:

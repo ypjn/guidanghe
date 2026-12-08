@@ -24,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,8 +42,12 @@ try:
     from ._results import results_path as _results_path
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
 
-BASE = "/tmp/_v11_manual_protect_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v11_manual_protect_verify")
 RESULTS: list[dict] = []
 
 
@@ -80,7 +85,7 @@ def mk(root, *parts, content=None):
 
 def plan_rel_paths(scan_result):
     plan = generate_plan(scan_result, MODE_BY_TYPE, [])
-    return {i.file.rel_path for i in plan.items}
+    return {norm_path(i.file.rel_path) for i in plan.items}
 
 
 DEFAULT_SPEC = lambda p: (p, "default", "默认保护（归档盒源码）")

@@ -30,6 +30,11 @@ from conflict_dialog import (  # noqa: E402
     files_look_similar, format_compare_summary, human_size,
 )
 
+try:
+    from ._paths import display
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import display
+
 
 class ConflictDialogTests(unittest.TestCase):
     @classmethod
@@ -165,10 +170,10 @@ class ConflictDialogTests(unittest.TestCase):
 
     def test_dir_options_are_readable(self):
         dialog = self._dialog()
-        texts = [dialog.dir_combo.itemText(i)
+        texts = [display(dialog.dir_combo.itemText(i))
                  for i in range(dialog.dir_combo.count())]
-        self.assertEqual(texts[0], "_已整理 / 未分类课程 / 文档")
-        self.assertIn("_已整理 / 照片", texts)
+        self.assertEqual(texts[0], display("_已整理 / 未分类课程 / 文档"))
+        self.assertIn(display("_已整理 / 照片"), texts)
         self.assertEqual(len(texts), 2)  # 当前目录只出现一次
         dialog.deleteLater()
 

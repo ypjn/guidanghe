@@ -23,6 +23,11 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from preview_names import shortest_unique_names, wrap_path_for_tip  # noqa: E402
 
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
+
 
 class ShortestNameTests(unittest.TestCase):
     def test_unique_basename_stays_plain(self):
@@ -105,8 +110,9 @@ class _WindowFixture(unittest.TestCase):
 
     @staticmethod
     def _find_row(window, plan, rel_path):
+        want = norm_path(rel_path)
         for row, item in enumerate(plan.items):
-            if item.file.rel_path == rel_path:
+            if norm_path(item.file.rel_path) == want:
                 window._ensure_plan_row(row)
                 return row
         raise AssertionError(f"计划里没有 {rel_path}")
@@ -124,7 +130,7 @@ class PreviewLocationTests(_WindowFixture):
         source_texts = {}
         for item in plan.items:
             row = self._find_row(self.window, plan, item.file.rel_path)
-            source_texts[item.file.rel_path] = self.window.table.item(row, 1).text()
+            source_texts[norm_path(item.file.rel_path)] = self.window.table.item(row, 1).text()
         self.assertEqual(source_texts["课程资料/高数/笔记.pdf"], "高数/笔记.pdf")
         self.assertEqual(source_texts["项目/笔记.pdf"], "项目/笔记.pdf")
         self.assertEqual(source_texts["随手记.txt"], "随手记.txt")
@@ -155,9 +161,9 @@ class PreviewLocationTests(_WindowFixture):
         current = self.window._hover_path_text(item, 1)
         target = self.window._hover_path_text(item, 2)
         self.assertIn("现在的位置", current)
-        self.assertIn(item.file.abs_path, current.replace("\n", ""))
+        self.assertIn(norm_path(item.file.abs_path), norm_path(current.replace("\n", "")))
         self.assertIn("整理后的位置", target)
-        self.assertIn(self.root, target.replace("\n", ""))
+        self.assertIn(norm_path(self.root), norm_path(target.replace("\n", "")))
 
     def test_cancel_hover_clears_pending_tip(self):
         plan = self._load_plan()

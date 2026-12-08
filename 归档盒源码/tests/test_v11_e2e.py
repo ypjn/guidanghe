@@ -29,8 +29,12 @@ try:
     from ._results import results_path as _results_path
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
 
-BASE = "/tmp/_v11_e2e_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v11_e2e_verify")
 RESULTS = []
 
 def rec(tid, title, status, evidence=""):
@@ -86,8 +90,10 @@ def t_paths():
 
     sr = scan_directory(root, detect_project_roots=False)
     plan = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [])
-    tmap = {i.file.rel_path: i.target_rel_path for i in plan.items}
-    imap = {i.file.rel_path: i.inner_path for i in plan.items}
+    tmap = {norm_path(i.file.rel_path): norm_path(i.target_rel_path)
+            for i in plan.items}
+    imap = {norm_path(i.file.rel_path): norm_path(i.inner_path)
+            for i in plan.items}
 
     cases = [
         # (源, 期望目标, 描述)
@@ -122,8 +128,8 @@ def t_paths():
 
     all_ok = True
     for idx, (src, exp_dst, desc) in enumerate(cases, 1):
-        got = tmap.get(src, "<缺失>")
-        ok = got == exp_dst
+        got = tmap.get(norm_path(src), "<缺失>")
+        ok = got == norm_path(exp_dst)
         if not ok:
             all_ok = False
             rec(f"P{idx}", desc, "未通过",
@@ -230,7 +236,10 @@ def t_protect_explicit():
     # 显式保护归档盒源码目录（模拟 main.py 会做的事）
     # 源码目录不在 root 下面，所以不会被 root.startswith(...) 匹配
     # 但 root 就是源码目录的情况... 让我们测一下 protect_dirs 指向外部目录
-    sr3 = scan_directory(root, protect_dirs=["/tmp/某个不存在的外部目录"], detect_project_roots=False)
+    sr3 = scan_directory(
+        root, protect_dirs=[os.path.join(tempfile.gettempdir(),
+                                         "某个不存在的外部目录")],
+        detect_project_roots=False)
     rec("PE3", "protect_dirs 指向 root 外部目录不报错", "通过"
         if sr3.protected_count == 0 else "未通过")
 

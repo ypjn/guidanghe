@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ZipPath,
     [Parameter(Mandatory = $true)][string]$EvidenceDir,
@@ -149,7 +149,7 @@ foreach ($Command in $AcceptanceCommands) {
     $Proc = Start-Process -FilePath $CurrentExe `
         -ArgumentList @("--product-acceptance", $Command, $WorkDir) `
         -WorkingDirectory (Split-Path $CurrentExe -Parent) `
-        -PassThru -Wait -NoNewWindow
+        -PassThru -Wait
     $Code = $Proc.ExitCode
     if ($null -eq $Code) { $Code = -1 }
     Add-Check "${Command}_exit" ($Code -eq 0) "exit=$Code exe=$CurrentExe"

@@ -32,6 +32,11 @@ from backup_service import (  # noqa: E402
 )
 from tests.manifest_tool import compare_manifests, fs_manifest  # noqa: E402
 
+try:
+    from ._paths import make_dir_link, symlinks_supported
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import make_dir_link, symlinks_supported
+
 
 def _sha(path: str) -> str:
     h = hashlib.sha256()
@@ -314,14 +319,18 @@ class ProductBackupTests(unittest.TestCase):
             names.extend(filenames)
         self.assertFalse(any(name.endswith(".restoring") for name in names))
 
+    @unittest.skipUnless(
+        symlinks_supported(),
+        "该用例验证「目录链接被排除」；Windows 无符号链接权限时 junction "
+        "不算链接（产品不识别为 link），用例不适用")
     def test_preview_records_skipped_directories(self):
         os.makedirs(os.path.join(self.source, "empty"))
         _write(self.source, ".git/config", "git\n")
         outside = os.path.join(self.tmp, "link-target")
         os.makedirs(outside)
         _write(outside, "secret.txt", "不要跟进去\n")
-        os.symlink(
-            outside, os.path.join(self.source, "linkdir"), target_is_directory=True)
+        # Windows 没有符号链接权限时用 junction，同样是非实体目录链接。
+        make_dir_link(outside, os.path.join(self.source, "linkdir"))
         preview = preview_backup(self.source, self.vault)
         reasons = {item["path"]: item["reason"] for item in preview.exclusions}
         self.assertIn("empty", reasons)

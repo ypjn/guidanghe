@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,8 +36,12 @@ try:
     from ._results import results_path as _results_path
 except ImportError:  # 直接执行本文件时没有包上下文
     from _results import results_path as _results_path
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
 
-BASE = "/tmp/_v17_combined"
+BASE = os.path.join(tempfile.gettempdir(), "_v17_combined")
 RESULTS = []
 
 
@@ -97,11 +102,12 @@ def main():
     # 扫描 + 范围筛选
     raw = scan_directory(root, detect_project_roots=False)
     resolution = intake.resolve(root, raw)
-    effective_files = [f for f in raw.files if f.rel_path in resolution.included]
+    included = {norm_path(p) for p in resolution.included}
+    effective_files = [f for f in raw.files if norm_path(f.rel_path) in included]
     effective = type(raw)(root=raw.root, files=effective_files)
     plan = build_plan(effective, MODE_BY_DIRECTION_SEMESTER, [],
                       config=cfg_loaded, compute_duplicates=True)
-    plan_rels = {i.file.rel_path for i in plan.items}
+    plan_rels = {norm_path(i.file.rel_path) for i in plan.items}
     scope_ok = plan_rels == {"included/a.txt", "included/sub/b.txt",
                              "outside/c.txt"}
 
@@ -119,8 +125,8 @@ def main():
 
     # 5. 选择执行项 + 修正一个分类
     for item in plan.items:
-        item.selected = item.file.rel_path != "included/sub/b.txt"
-    apply_override_to_plan(plan, "outside/c.txt", OverrideParams(
+        item.selected = norm_path(item.file.rel_path) != "included/sub/b.txt"
+    apply_override_to_plan(plan, os.path.join("outside", "c.txt"), OverrideParams(
         direction="竞赛", semester="", category="组合修正"))
     selected = [i for i in plan.items if i.selected]
 
@@ -133,7 +139,7 @@ def main():
     # 7. 重开历史
     st = Storage(root)
     acts = st.get_actions(result.batch_id)
-    by_rel = {a.source_rel: a for a in acts}
+    by_rel = {norm_path(a.source_rel): a for a in acts}
     rules_ok = (
         by_rel.get("included/a.txt") is not None
         and by_rel["included/a.txt"].rule_key == "long_term:lt-combined"

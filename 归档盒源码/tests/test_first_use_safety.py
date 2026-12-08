@@ -29,6 +29,11 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 import main as main_mod  # noqa: E402
 
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
+
 
 def _wait_until(predicate, app, timeout=20.0):
     deadline = time.monotonic() + timeout
@@ -198,8 +203,8 @@ class FirstUseSafetyTests(unittest.TestCase):
         self.assertEqual(len(recorded), 1)
         expected = window.table.viewport().mapToGlobal(local + QPoint(14, 18))
         self.assertEqual(recorded[0], expected)
-        self.assertIn(os.path.dirname(item.file.abs_path),
-                      text.replace("\n", ""))
+        self.assertIn(norm_path(os.path.dirname(item.file.abs_path)),
+                      norm_path(text.replace("\n", "")))
 
 
 if __name__ == "__main__":

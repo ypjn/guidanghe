@@ -69,10 +69,30 @@ class DoubleRootUiTests(unittest.TestCase):
     def tearDown(self):
         # deleteLater 在没有事件循环收尾时可能留到解释器退出，和 QApplication 的
         # 销毁顺序打架，在 CI 上表现为进程 SIGABRT（exit -6）。这里立即销毁。
-        self.window.close()
+        # Windows 上还多一层：QThread 在运行中被销毁会直接 fail-fast
+        # （0xC0000409 / "QThread: Destroyed while thread is still running"），
+        # 所以先请后台任务停下并等线程真正退出，再删窗口。
+        from PySide6.QtCore import QThread
+        window = self.window
+        for worker in window.findChildren(QThread):
+            if not worker.isRunning():
+                continue
+            for name in ("request_cancel", "cancel"):
+                cancel = getattr(worker, name, None)
+                if callable(cancel):
+                    try:
+                        cancel()
+                    except Exception:
+                        pass
+            worker.wait(5000)
+            if worker.isRunning():
+                worker.terminate()
+                worker.wait(1000)
+        window.close()
         self.app.processEvents()
-        if shiboken6.isValid(self.window):
-            shiboken6.delete(self.window)
+        if shiboken6.isValid(window):
+            shiboken6.delete(window)
+        self.app.processEvents()
 
     def _choose_source(self):
         with patch.object(self.main, "choose_system_folder",
