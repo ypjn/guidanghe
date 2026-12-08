@@ -161,4 +161,4 @@ cd 归档盒源码 && QT_QPA_PLATFORM=offscreen python3 tests/desktop_check_ai_c
 
 ## 还没做
 
-Apple 开发者签名/公证，Windows 代码签名，Windows 真盘拔插与原生窗口完整点击验收。同步、NAS 和手机不在这一版里。
+Apple 开发者签名/公证，Windows 代码签名，Windows 真盘拔插与原生窗口完整点击验收（清单见 [交接单](docs/handoff/Windows-Linux-交接单.md)）。同步、NAS 和手机不在这一版里。

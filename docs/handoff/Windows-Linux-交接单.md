@@ -94,7 +94,7 @@ Windows 上 **不要用 `scripts/test.sh`**（那是 bash）。用跨平台入�
 ### 2.2 达标线与合理差异
 
 - 达标：`失败 0` 且 `未接入 0`。
-- 用例总数不一定等于 524：Windows 上 8 个仅在 Windows 跑的分支会由 skip 变为真跑，数字会变，**以失败数为准**。
+- 用例总数不一定等于 524：Windows 上还有一批只在 Windows 生效的用例会由 skip 变为真跑，数字会变，**以失败数为准**。
 - 明确会「多跑」的 Windows 专属项：
   - `tests/test_product_volume.py`：卷序列号身份、junction 逃逸（mac 上 skip）
   - `tests/test_scan_cache_fixes.py`：NTFS ChangeTime 缓存复用（mac 上 skip）
@@ -117,6 +117,15 @@ Windows 上 **不要用 `scripts/test.sh`**（那是 bash）。用跨平台入�
 
 - `tests/test_release_gate.py`：验证发版闸门。Windows 上应全过；如果它失败，说明 `打包\check_release.py` 在 Windows 上的 git 调用有问题，属于必须修的环境问题。
 - 41 个历史脚本现在通过 `tests/_legacy_case.py` 以子进程接入 unittest；它们**仍然可以单独直接运行**（`python tests\test_v13_config.py`）。两边行为要一致，不一致就是 bug。
+
+### 2.5 可选（测试全绿之后）：把 Windows CI 转正
+
+`.github/workflows/tests.yml` 的 `windows` job 目前是观察状态（`continue-on-error: true`，失败不阻断）。你跑通之后：
+
+1. 删掉 `continue-on-error: true` 那一行；
+2. 把 job 的 `name` 从 `Windows (x64, Python 3.14) [观察中]` 改成 `Windows (x64, Python 3.14)`；
+3. 推一个 commit，确认 Actions 页面上这个 job 变绿；
+4. 在回报里写明「Windows CI 已转正」。
 
 ---
 

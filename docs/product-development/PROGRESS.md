@@ -381,3 +381,19 @@ python3 -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资�
 
 相对路径 `打包\_tools\go\bin\go.exe` 在脚本进入 `win-launcher` 后加载失败（`CouldNotAutoLoadModule`）。成功的这一次用的是同一支 `go.exe` 的绝对路径，Python 与嵌入式压缩包仍是这台机器上一次打通的那两份。
 
+
+## Mac 1.8.4-dev 构建与验收（2026-12-08，提交 5cd7d59）
+
+1.8.3 之后的工程收口，Mac 侧一次做完：
+
+- 测试：`scripts/run_tests.py` 81 个文件 / 524 个用例 / 0 失败（约 7 分半）；Windows 用同一份入口，`scripts/test.sh` 只是薄封装。
+- CI：`.github/workflows/tests.yml`，macOS 必过并校验「跑完测试后工作树不变脏」；Windows 先以 `continue-on-error` 观察。
+- 版本闸门：`打包/check_release.py`，构建脚本一律 `--strict` 调用；`APP_VERSION` 为 `1.8.4-dev`。
+- 构建：干净工作树 + 闸门通过后，`打包/build_mac.sh` 出包；包内 `build_identity.json` 的 commit 与构建时 HEAD 一致。
+- 文件：`打包/dist/归档盒-1.8.4-dev-macos-arm64.dmg`（131 MB）
+- SHA-256：`320ca70b674824bd35382fff13b4d27e540f745987bacc7e2bea4ccbfeb29968`
+- `accept_mac_app.sh`：挂载/只读校验/八项进程退出码全 0/卸载后仍通过；包指纹运行前后都是 1181 条。
+- `打包/verify_release_features.py`：`ok: true`（搜索反例、两版备份恢复、索引 schema 2→3 升级）。
+- 证据：`.tmp/out/mac-accept-5cd7d59/`（未入库）；Windows/Linux 交给另一台机器的清单见 `docs/handoff/Windows-Linux-交接单.md`。
+
+未做：Apple 开发者签名与公证；Windows 原生点击验收（已备交接单）；Linux 桌面支持不在承诺范围。
