@@ -1,6 +1,8 @@
 # 归档盒
 
-本地桌面文件整理工具，当前版本 **V1.8.3（1.8.3）**。用 Python、PySide6 和 SQLite。默认离线：不调用付费接口，不上传文件正文，也不做云盘。
+[![tests](https://github.com/ypjn/guidanghe/actions/workflows/tests.yml/badge.svg)](https://github.com/ypjn/guidanghe/actions/workflows/tests.yml)
+
+本地桌面文件整理工具，当前开发版本 **V1.8.4-dev（1.8.4-dev）**，对外发布版为 V1.8.3。用 Python、PySide6 和 SQLite。默认离线：不调用付费接口，不上传文件正文，也不做云盘。
 
 选一个文件夹后，可以预览整理方案，确认后才移动文件。每次移动都有历史，可以撤销。模型和建议只生成方案，文件变更仍然走预览、确认、执行和撤销。
 
@@ -106,10 +108,20 @@ cd 归档盒源码
 ./scripts/test.sh -k preview   # 只跑文件名含 preview 的模块
 ```
 
+Windows 上不依赖 bash，用同一个跨平台入口：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_tests.py
+```
+
+`scripts/test.sh` 只是 `scripts/run_tests.py` 的薄封装，两边行为一致。GitHub Actions 在 macOS 与 Windows 上各跑一遍（Windows 任务目前是观察状态，见 [交接单](docs/handoff/Windows-Linux-交接单.md)）。
+
 输出末尾一行 `文件：通过 N ｜ 失败 M ｜ 未接入 K    用例总数 T`，`M>0` 时退出码为 1。
 「未接入」是 unittest 下跑 0 个用例的文件；现在应为 0——早期用 `main()`/`check()` 写的历史脚本通过 `tests/_legacy_case.py` 以子进程方式接入，仍可单独 `python tests/<文件>.py` 运行并保留原来的逐项输出。
 
-用别的解释器时：`PYTHON=/path/to/python ./scripts/test.sh`。
+用别的解释器时：`PYTHON=/path/to/python ./scripts/test.sh`，或 `python scripts/run_tests.py --python /path/to/python`。
+
+CI 在跑完测试后还会检查 `git status --porcelain` 是否为空：测试把产物写回被跟踪文件会立刻变红。
 
 AI 顾问全流程（假传输 + 截图证据）：
 
@@ -137,6 +149,7 @@ cd 归档盒源码 && QT_QPA_PLATFORM=offscreen python3 tests/desktop_check_ai_c
 - `资料库/`：本机目录服务，测试和桌面整理分开
 - `docs/handbooks/`：分类手册
 - `docs/product-development/`：桌面产品进度、验收与证据（含 AI 顾问截图）
+- `docs/handoff/`：Windows / Linux 端交接单（交给另一台机器上的 DSH 执行）
 
 根目录里这些是历史记录或另一份页面，不是 1.8.3 的成品：
 
