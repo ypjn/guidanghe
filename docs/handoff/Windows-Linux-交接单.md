@@ -94,6 +94,7 @@ Windows 上 **不要用 `scripts/test.sh`**（那是 bash）。用跨平台入�
 ### 2.2 达标线与合理差异
 
 - 达标：`失败 0` 且 `未接入 0`。
+- macOS 参照基线（GitHub Actions，run 48070444801，commit `dd95b23`）：`文件：通过 81 ｜ 失败 0 ｜ 未接入 0    用例总数 524`，工作区干净检查也通过。
 - 用例总数不一定等于 524：Windows 上还有一批只在 Windows 生效的用例会由 skip 变为真跑，数字会变，**以失败数为准**。
 - 明确会「多跑」的 Windows 专属项：
   - `tests/test_product_volume.py`：卷序列号身份、junction 逃逸（mac 上 skip）
@@ -120,7 +121,7 @@ Windows 上 **不要用 `scripts/test.sh`**（那是 bash）。用跨平台入�
 
 ### 2.5 Windows CI 首跑已知红灯（2026-12-08，供你对照）
 
-Mac 端已经把 Windows job 跑起来了（`0d76806`，run 48065389050）：**524 个用例，57 个文件通过、24 个文件失败**。这不是你环境没配好，是这些测试当时只在 macOS 上验证过。按根因归成 8 类，建议按这个顺序修，前面的类是后面多数的共同原因：
+Mac 端已经把 Windows job 跑起来了（`dd95b23`，run 48070444801）：**524 个用例，56 个文件通过、25 个文件失败**（上一轮 `0d76806` 是 24 个，多出来的一个是 `test_double_root_ui`）。这不是你环境没配好，是这些测试当时只在 macOS 上验证过。按根因归成 9 类，建议按这个顺序修，第 1–8 类是共性问题（修前面几类会连带修好后面多数），第 9 类是单点崩溃：
 
 | # | 根因 | 典型报错 | 涉及文件 |
 |---|------|----------|----------|
@@ -132,6 +133,7 @@ Mac 端已经把 Windows job 跑起来了（`0d76806`，run 48065389050）：**5
 | 6 | sqlite 连接没关就删目录（Windows 不允许） | `PermissionError: [WinError 32] …\\.organizer\\history.db` | `test_recheck_round2_20261114` |
 | 7 | OCR 引擎断言写死 macOS 顺序 | `AssertionError: ['windows', 'rapidocr']` | `test_ocr` |
 | 8 | 其余单点期望 | `AssertionError: 往年题锚点`、`AssertionError: False is not true`、`FAILED (failures=1)` | `test_manifest_tool` `test_review_followup_20261113` `test_product_content` `test_scanned_pdf` `test_v11_e2e` `test_v11_manual_protect` `test_v12_history_task` |
+| 9 | `test_double_root_ui` 在 Windows 上**没有任何输出就退出**，怀疑 Qt 启动/销毁崩溃（需在 Windows 上单独查，Mac 无法复现） | 日志为空、进程非零退出 | `test_double_root_ui` |
 
 修法原则：
 

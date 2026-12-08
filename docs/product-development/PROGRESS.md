@@ -397,3 +397,10 @@ python3 -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资�
 - 证据：`.tmp/out/mac-accept-5cd7d59/`（未入库）；Windows/Linux 交给另一台机器的清单见 `docs/handoff/Windows-Linux-交接单.md`。
 
 未做：Apple 开发者签名与公证；Windows 原生点击验收（已备交接单）；Linux 桌面支持不在承诺范围。
+
+## CI 转绿（2026-12-08）
+
+- GitHub Actions：`macos` job 全绿（run 48070444801，commit `dd95b23`）——`文件：通过 81 ｜ 失败 0 ｜ 未接入 0    用例总数 524`，工作区干净检查通过。
+- 两处 CI 专属红灯已修：`test_double_root_ui` 退出 SIGABRT（改为 `shiboken6.delete` 立即销毁窗口）、`test_v15_long_term_rules` 的 T15 心跳写死 `>30`（改为「心跳 ≥5 且最大间隔 <0.2s」，测响应性而不是测机器快慢）。
+- `windows` job 仍为观察状态（`continue-on-error: true`）：`dd95b23` 上 25 个文件失败，根因分类见 `docs/handoff/Windows-Linux-交接单.md` 第 2.5 节。
+- 失败时 `run_tests.py` 会把完整输出写到 `.tmp/test-logs/`，工作流上传 `test-logs-<os>` artifact。
