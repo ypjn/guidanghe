@@ -11,7 +11,7 @@ _PAGE = """
 <p>云端和本机是两种连接，在「设置 → 配置 AI 接口…」里分开选。</p>
 <ol>
 <li>云端：到厂商自己的控制台创建 Key，粘贴到 API Key。归档盒不提供 Key，也不会把 Key 放进工作台记录。</li>
-<li>DeepSeek 可粘贴 Key 或文档里的 curl。地址一般是 <code>https://api.deepseek.com/v1</code>，模型是 <code>deepseek-chat</code>。</li>
+<li>DeepSeek 可粘贴 Key 或文档里的 curl。地址一般是 <code>https://api.deepseek.com/v1</code>，模型是 <code>deepseek-flash</code>。</li>
 <li>本机 Ollama 是选装。只有当前模型和这次试跑都成功，才能在本地模型窗口里启用。换模型或试跑失败后，不能沿用上一次的就绪。</li>
 <li>工作台里点「确认发送」才会按当时列出的文件和字段外发。回车只是提交问题。</li>
 <li>关闭这份说明会回到配置窗口，已经填写的地址、模型和 Key 还在。</li>

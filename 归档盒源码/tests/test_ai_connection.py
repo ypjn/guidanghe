@@ -18,15 +18,49 @@ ROOT = os.path.dirname(HERE)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+import json as _json  # noqa: E402
+import tempfile  # noqa: E402
+from unittest.mock import patch as _patch  # noqa: E402
+
 from ai_fallback import (  # noqa: E402
-    AiSettings, AiStop, is_loopback_api, test_ai_connection,
-    valid_api_base_url,
+    DEEPSEEK_MODEL, AiSettings, AiStop, detect_from_paste, is_loopback_api,
+    load_settings, test_ai_connection, valid_api_base_url,
 )
 
 
 def _reply(text="OK"):
     return io.BytesIO(
         json.dumps({"choices": [{"message": {"content": text}}]}).encode("utf-8"))
+
+
+class ModelDefaultTests(unittest.TestCase):
+    def _load(self, payload):
+        directory = tempfile.mkdtemp(prefix="archivebox_ai_model_")
+        path = os.path.join(directory, "ai.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            _json.dump(payload, handle, ensure_ascii=False)
+        with _patch("ai_fallback._settings_path", return_value=path):
+            return load_settings()
+
+    def test_default_model_is_flash(self):
+        self.assertEqual(DEEPSEEK_MODEL, "deepseek-flash")
+        self.assertEqual(AiSettings().model, "deepseek-flash")
+
+    def test_legacy_name_migrates_only_on_official_deepseek(self):
+        legacy = {"provider_id": "deepseek", "model": "deepseek-chat",
+                  "base_url": "https://api.deepseek.com/v1"}
+        self.assertEqual(self._load(legacy).model, "deepseek-flash")
+        custom = {"provider_id": "custom", "model": "deepseek-chat",
+                  "base_url": "https://api.example.com/v1"}
+        self.assertEqual(self._load(custom).model, "deepseek-chat")
+        lookalike = {"provider_id": "deepseek", "model": "deepseek-chat",
+                     "base_url": "https://api.deepseek.com.cn/v1"}
+        self.assertEqual(self._load(lookalike).model, "deepseek-chat")
+
+    def test_paste_detection_also_gets_current_model(self):
+        detected = detect_from_paste(
+            "https://api.deepseek.com/v1  sk-0123456789abcdef")
+        self.assertEqual(detected.model, "deepseek-flash")
 
 
 class ApiUrlGuardTests(unittest.TestCase):

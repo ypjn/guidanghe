@@ -41,7 +41,9 @@ _result_cache: dict[tuple, tuple] = {}
 _result_cache_order: list[tuple] = []
 _result_cache_lock = threading.Lock()
 DEEPSEEK_BASE = "https://api.deepseek.com/v1"
-DEEPSEEK_MODEL = "deepseek-chat"
+DEEPSEEK_MODEL = "deepseek-flash"
+# 旧版内置名：只在 DeepSeek 官方地址上迁移，避免改到别人的同名模型。
+_LEGACY_DEEPSEEK_MODELS = {"deepseek-chat", "deepseek-reasoner"}
 _REQUEST_TIMEOUT = 20
 _IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg",
                ".jpeg": "image/jpeg", ".webp": "image/webp"}
@@ -233,6 +235,17 @@ def is_loopback_api(url: str) -> bool:
     return bool(parts and parts.hostname in {"127.0.0.1", "localhost", "::1"})
 
 
+def _migrate_builtin_model(provider_id: str, url: str, model: str) -> str:
+    """只改「DeepSeek 官方地址 + 旧版内置名」这一种情况。"""
+    parts = _api_url_parts(url)
+    if (provider_id == "deepseek" and parts and parts.scheme == "https"
+            and parts.hostname == "api.deepseek.com" and parts.port in {None, 443}
+            and parts.path.rstrip("/") in {"", "/v1"}
+            and model in _LEGACY_DEEPSEEK_MODELS):
+        return DEEPSEEK_MODEL
+    return model
+
+
 def _is_local_loopback(settings: AiSettings) -> bool:
     """本机地址按 loopback 处理；与 is_local_ollama 的 ollama 特例并行。"""
     return is_loopback_api(settings.base_url)
@@ -342,7 +355,8 @@ def detect_from_paste(text: str) -> DetectedAiConfig:
         provider_id=spec.id,
         provider_name=spec.name if spec.id != "custom" else "自定义 OpenAI 兼容",
         base_url=resolved_url or DEEPSEEK_BASE,
-        model=resolved_model or DEEPSEEK_MODEL,
+        model=_migrate_builtin_model(
+            spec.id, resolved_url, resolved_model or DEEPSEEK_MODEL),
         api_key=api_key,
         confidence=confidence,
         notes=notes,
@@ -407,7 +421,9 @@ def load_settings() -> AiSettings:
     enabled = bool(data.get("enabled")) and bool(base_url) and (bool(key) or local)
     return AiSettings(
         base_url=base_url or DEEPSEEK_BASE,
-        model=model or DEEPSEEK_MODEL,
+        model=_migrate_builtin_model(provider_id or "deepseek",
+                                     base_url or DEEPSEEK_BASE,
+                                     model or DEEPSEEK_MODEL),
         api_key=key,
         enabled=enabled,
         provider_id=provider_id or "deepseek",
@@ -828,7 +844,7 @@ def default_transport(settings: AiSettings, messages) -> str:
 
 
 def _ask(settings, item, pairs, transport) -> str:
-    # deepseek-chat 只收文字。识别失败时带上失败说明，不附图片。
+    # 内置 DeepSeek 模型只收文字。识别失败时带上失败说明，不附图片。
     return transport(settings, _messages(item, pairs, with_image=False))
 
 
