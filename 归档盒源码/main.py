@@ -416,11 +416,12 @@ class ScanWorker(QThread):
     failed = Signal(int, str)               # seq, error
 
     def __init__(self, root_path: str, protect_dirs=None, only_paths=None,
-                 parent=None, seq: int = 0):
+                 parent=None, seq: int = 0, include_subdirectories: bool = True):
         super().__init__(parent)
         self.root_path = root_path
         self.protect_dirs = protect_dirs or []
         self.only_paths = list(only_paths or [])
+        self.include_subdirectories = bool(include_subdirectories)
         self.seq = seq
         self.cancel_event = threading.Event()
 
@@ -446,7 +447,8 @@ class ScanWorker(QThread):
                 r = scan_directory(self.root_path, protect_dirs=self.protect_dirs,
                                    cancel_event=self.cancel_event,
                                    progress_cb=self._progress,
-                                   stage_cb=self._stage)
+                                   stage_cb=self._stage,
+                                   include_subdirectories=self.include_subdirectories)
             self.finished_ok.emit(self.seq, r)
         except Exception as e:
             _log_worker_failure("扫描", e)
@@ -475,7 +477,8 @@ class PlanWorker(QThread):
                  cache_note: str = "", merge_cache: bool = False,
                  handbook_pack: str = "",
                  load_cache: bool = False,
-                 prepare_preferences: bool = False):
+                 prepare_preferences: bool = False,
+                 prefer_existing_directories: bool = False):
         super().__init__(parent)
         self.seq = seq
         self.scan_result = scan_result
@@ -491,6 +494,7 @@ class PlanWorker(QThread):
         self.merge_cache = merge_cache
         self.load_cache = load_cache
         self.prepare_preferences = prepare_preferences
+        self.prefer_existing_directories = prefer_existing_directories
         self.preference_prep = None
         self.cancel_event = threading.Event()
 
@@ -673,6 +677,8 @@ class PlanWorker(QThread):
                 cache_stats=stats,
                 stage_cb=_stage,
                 byte_cb=_bytes,
+                **({'prefer_existing_directories': True}
+                   if self.prefer_existing_directories else {}),
             )
 
             if self.cancel_event.is_set():
@@ -2704,7 +2710,7 @@ class MainWindow(QMainWindow):
 
         # V1.7：日常整理入口与重复文件查看
         self._full_scan_result = None      # 整空间原始扫描（范围筛选前）
-        self._plan_scope = "space"         # space / intake
+        self._plan_scope = "space"         # top / space / intake
         self._plan_scope_note = ""
         self.intake = IntakeList()
         self._intake_resolution = None
@@ -3417,6 +3423,14 @@ class MainWindow(QMainWindow):
         self.btn_scan.clicked.connect(self.on_scan)
         toolbar.addWidget(self.btn_scan)
         center.addWidget(command)
+
+        self.include_subdirs_check = QCheckBox("同时整理子文件夹")
+        self.include_subdirs_check.setToolTip(
+            "去掉勾选后只整理这个文件夹第一层的文件；勾选则连子文件夹一起整理。"
+            "只改变下次生成预览的范围，不会移动文件。")
+        self.include_subdirs_check.setChecked(True)
+        self.include_subdirs_check.toggled.connect(self._change_scan_scope)
+        center.addWidget(self.include_subdirs_check)
 
         self.operation_feedback = OperationFeedback(center_host, show_bar=False)
         self.operation_feedback.layout().setContentsMargins(9, 4, 9, 4)
@@ -4732,7 +4746,7 @@ class MainWindow(QMainWindow):
         self.scan_result = None
         self._full_scan_result = None
         self._scope_guard = None      # 换目录后旧范围守卫作废
-        self._plan_scope = "space"
+        self._plan_scope = self._scan_scope_value()
         self._plan_scope_note = ""
         self.intake.clear()
         self._intake_resolution = None
@@ -4884,10 +4898,11 @@ class MainWindow(QMainWindow):
             self._carry_skipped_rels = []
             self._carry_unchecked_rels = []
         self._quiet_drop_scan = False
-        self._plan_scope = "space"
+        self._plan_scope = self._scan_scope_value()
         self._plan_scope_note = ""
         self._update_scope_label()
-        return self._start_scan(root)
+        return self._start_scan(
+            root, include_subdirectories=self._plan_scope != "top")
 
     def on_scan_intake(self):
         """只扫描待整理清单指定的范围。"""
@@ -4908,7 +4923,31 @@ class MainWindow(QMainWindow):
         self._update_scope_label()
         self._start_scan(root)
 
-    def _start_scan(self, root: str, only_paths=None) -> bool:
+    def _scan_scope_value(self) -> str:
+        check = getattr(self, "include_subdirs_check", None)
+        return "space" if (check is not None and check.isChecked()) else "top"
+
+    def _scan_include_subdirectories(self) -> bool:
+        return self._scan_scope_value() == "space"
+
+    def _change_scan_scope(self, include: bool) -> None:
+        """只改范围：旧预览立即作废，必须重新扫描。"""
+        if getattr(self, "_closing", False):
+            return
+        self._plan_scope = "space" if include else "top"
+        self._plan_scope_note = ""
+        self.scan_result = None
+        self._full_scan_result = None
+        self._abandon_plan_generation()
+        if self.current_plan is not None or self._plan_valid:
+            self._discard_plan("整理范围已变，旧预览已失效；请重新扫描")
+        self._forget_scan_snapshot()
+        self.invalid_label.setText("整理范围已变，请再点「扫描」。")
+        self.btn_scan.setText("扫描")
+        self._update_scope_label()
+
+    def _start_scan(self, root: str, only_paths=None, *,
+                    include_subdirectories: bool = True) -> bool:
         """真正启动扫描。返回值表示是否已把扫描任务排上（供整页显示失败原因）。"""
         if unsafe_root_reason(root):
             self._warn_unsafe_root(root)
@@ -4935,12 +4974,13 @@ class MainWindow(QMainWindow):
         # F1：记下本次扫描参数，扫描完成后用于执行前的范围核对。
         # 新扫描开始时旧守卫立即作废，避免拿旧快照比较新扫描参数。
         self._scope_guard = None
-        self._pending_scope_args = (root, only_paths, list(protect))
+        self._pending_scope_args = (root, only_paths, list(protect),
+                                    bool(include_subdirectories))
 
         try:
             self._scan_worker = ScanWorker(
                 root, protect_dirs=protect, only_paths=only_paths, parent=self,
-                seq=seq)
+                seq=seq, include_subdirectories=include_subdirectories)
             self._scan_worker.finished_ok.connect(self._on_scan_done)
             self._scan_worker.failed.connect(self._on_scan_failed)
             self._scan_worker.finished.connect(
@@ -5026,11 +5066,12 @@ class MainWindow(QMainWindow):
         # F1：用这次扫描的快照和参数建立范围守卫；执行前按同样参数重扫比对
         pending = getattr(self, "_pending_scope_args", None)
         if pending is not None:
-            scan_root, only_paths, protect = pending
+            scan_root, only_paths, protect, include_subdirectories = pending
             # 清单模式：扫描的是整个空间，但只有清单之内的变化才会影响这份预览
             within = self.intake.paths() if self._plan_scope == "intake" else None
             self._set_scope_guard(scan_root, only_paths, protect, result,
-                                  within=within)
+                                  within=within,
+                                  include_subdirectories=include_subdirectories)
         else:
             self._scope_guard = None
         self._scan_generation += 1
@@ -5128,8 +5169,9 @@ class MainWindow(QMainWindow):
             return None
         if self._plan_scope != "intake":
             self._intake_resolution = None
-            self._plan_scope_note = (
-                f"整个整理空间（扫描纳入 {len(raw.files)} 个文件）")
+            space = ("本文件夹第一层（不含子文件夹）"
+                     if self._plan_scope == "top" else "整个整理空间")
+            self._plan_scope_note = f"{space}（扫描纳入 {len(raw.files)} 个文件）"
             return raw
         res = self.intake.resolve(raw.root, raw)
         self._intake_resolution = res
@@ -5171,7 +5213,8 @@ class MainWindow(QMainWindow):
             self.scope_label.hide()
             return
         if self._full_scan_result is None and self.scan_result is None:
-            kind = "待整理清单" if self._plan_scope == "intake" else "整个整理空间"
+            kind = {"intake": "待整理清单", "top": "本文件夹第一层"}.get(
+                self._plan_scope, "整个整理空间（含子文件夹）")
             text = f"本次范围：{kind}（尚未扫描）"
         else:
             text = "本次范围：" + (self._plan_scope_note or "整个整理空间")
@@ -7283,6 +7326,7 @@ class MainWindow(QMainWindow):
                 ai_settings=(self._ai_snapshot() if use_ai else None),
                 parent=self,
                 merge_cache=(self._plan_scope != "space"),
+                prefer_existing_directories=(self._plan_scope == "top"),
                 handbook_pack=self._selected_pack(),
                 load_cache=True,
                 prepare_preferences=plan_config is not None)
@@ -9693,6 +9737,8 @@ class MainWindow(QMainWindow):
         if pick is not None:
             pick.setEnabled(not busy)
         self.btn_scan.setEnabled(bool(not busy and self.path_edit.text()))
+        if hasattr(self, "include_subdirs_check"):
+            self.include_subdirs_check.setEnabled(not busy)
 
         exec_worker = getattr(self, "_exec_worker", None)
         exec_cancelable = (
@@ -10504,7 +10550,8 @@ class MainWindow(QMainWindow):
             guard["within"] = None
 
     def _set_scope_guard(self, root, only_paths, protect, result,
-                         within=None, origin="scan"):
+                         within=None, origin="scan",
+                         include_subdirectories=True):
         """记录一次完整扫描的范围守卫。
 
         root / protect 必须是扫描实际使用的那一套（同一种路径写法），否则重扫时
@@ -10515,6 +10562,7 @@ class MainWindow(QMainWindow):
         self._scope_guard = {
             "root": os.path.abspath(root),
             "only_paths": list(only_paths) if only_paths else None,
+            "include_subdirectories": bool(include_subdirectories),
             "protect": list(protect or []),
             "snapshot": scope_snapshot(result),
             "errors": set(getattr(result, "errors", None) or []),
@@ -10552,7 +10600,8 @@ class MainWindow(QMainWindow):
             current, errors = rescan_snapshot_detail(
                 guard["root"], only_paths=guard["only_paths"],
                 protect_dirs=guard["protect"], cancel_event=cancel_event,
-                progress_cb=progress_cb)
+                progress_cb=progress_cb,
+                include_subdirectories=guard.get("include_subdirectories", True))
             if cancel_event is not None and cancel_event.is_set():
                 # 扫描被取消时快照不完整，不能据此比较
                 return ("cancelled", "")

@@ -584,9 +584,11 @@ def scan_directory(
     cancel_event=None,
     progress_cb=None,
     stage_cb=None,
+    *,
+    include_subdirectories: bool = True,
 ) -> ScanResult:
     """
-    递归扫描目录，返回普通文件列表。
+    扫描目录，返回普通文件列表。include_subdirectories=False 时只看第一层。
 
     扫描规则：
     - 跳过 .git、_已整理、.organizer 目录
@@ -640,7 +642,11 @@ def scan_directory(
         rel_dir = os.path.relpath(dirpath, walk_root)
         depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
 
-        _prune_dirnames(result, dirpath, dirnames)
+        if include_subdirectories:
+            _prune_dirnames(result, dirpath, dirnames)
+        else:
+            # 只看第一层：清空子目录，os.walk 不再往下走。
+            dirnames.clear()
         for fname in filenames:
             full = os.path.join(dirpath, fname)
             _consider_file(result, root, full)
@@ -869,7 +875,10 @@ def scope_diff(old: Dict[str, Tuple[int, int]],
 def rescan_snapshot_detail(root: str, only_paths=None,
                            protect_dirs: Optional[List[str]] = None,
                            cancel_event=None,
-                           progress_cb=None) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
+                           progress_cb=None,
+                           *,
+                           include_subdirectories: bool = True,
+                           ) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
     """同 rescan_snapshot，另外返回扫描报告里的错误（根目录不存在、读取失败等）。
     调用方应把「新出现的错误」当作无法核对，而不是把读不到的文件当成已删除。"""
     if only_paths:
@@ -877,19 +886,24 @@ def rescan_snapshot_detail(root: str, only_paths=None,
                             cancel_event=cancel_event, progress_cb=progress_cb)
     else:
         result = scan_directory(root, protect_dirs=protect_dirs,
-                                cancel_event=cancel_event, progress_cb=progress_cb)
+                                cancel_event=cancel_event, progress_cb=progress_cb,
+                                include_subdirectories=include_subdirectories)
     return scope_snapshot(result), list(result.errors)
 
 
 def rescan_snapshot(root: str, only_paths=None,
                     protect_dirs: Optional[List[str]] = None,
                     cancel_event=None,
-                    progress_cb=None) -> Dict[str, Tuple[int, int]]:
+                    progress_cb=None,
+                    *,
+                    include_subdirectories: bool = True,
+                    ) -> Dict[str, Tuple[int, int]]:
     """用与计划相同的扫描参数重扫，返回当前快照。取消时返回的快照不完整，
     调用方必须先检查 cancel_event 再比较。progress_cb(已检查数, 当前路径) 用于界面进度。"""
     snapshot, _errors = rescan_snapshot_detail(
         root, only_paths=only_paths, protect_dirs=protect_dirs,
-        cancel_event=cancel_event, progress_cb=progress_cb)
+        cancel_event=cancel_event, progress_cb=progress_cb,
+        include_subdirectories=include_subdirectories)
     return snapshot
 
 

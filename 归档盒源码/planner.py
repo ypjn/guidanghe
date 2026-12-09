@@ -12,7 +12,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from scanner import ScanResult, FileEntry, classify_type
+from scanner import (ScanResult, FileEntry, classify_type, _prune_dirnames,
+                     _looks_like_project_root)
 from utils import sha256_file
 from classification_config import (
     ClassificationConfig, CompiledConfig, classify_context, compile_config,
@@ -888,6 +889,64 @@ _INBOX_DIRS = frozenset({
 })
 
 
+def _prefer_existing_course_directories(items, scan_result, compiled):
+    """复用已经存在的唯一课程文件夹，避免同一门课再建一个同名目录。
+
+    只在「第一层范围」下由主界面开启：文件本来就在课程文件夹里时，多一个同名
+    目录只会让用户下次找不到。多个同名候选、或候选是项目/受保护目录时一律不动，
+    交给用户手动选。
+    """
+    candidates = {}
+    root = os.path.abspath(scan_result.root)
+    protected = [os.path.normcase(os.path.realpath(path))
+                 for path in (scan_result.protected_roots or {})]
+
+    def allowed(path):
+        key = os.path.normcase(os.path.realpath(path))
+        return (not any(key == p or key.startswith(p + os.sep) for p in protected)
+                and not _looks_like_project_root(path))
+
+    def names(directory):
+        try:
+            with os.scandir(directory) as entries:
+                result = [e.name for e in entries if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            return []
+        _prune_dirnames(ScanResult(root=root), directory, result)
+        return result
+
+    def add(name, path, semester=""):
+        if allowed(path):
+            candidates.setdefault(name.casefold(), []).append((semester, path))
+
+    for name in names(root):
+        path = os.path.join(root, name)
+        semester_rule = compiled.semester_by_source.get(name.casefold())
+        if semester_rule is None:
+            add(name, path)
+        elif allowed(path):
+            for child in names(path):
+                add(child, os.path.join(path, child), semester_rule.semester)
+
+    for item in items:
+        if (item.direction != "课程" or not item.category or item.ambiguity
+                or os.path.dirname(item.file.rel_path)
+                or (item.rule_key or "").startswith("long_term:")):
+            continue
+        matches = candidates.get(item.category.casefold(), [])
+        semester = item.semester or ""
+        if semester and semester != "未识别学期":
+            matches = [(term, path) for term, path in matches if term == semester]
+        if len(matches) == 1:
+            _, destination = matches[0]
+            item.target_dir_rel = os.path.relpath(destination, root)
+            item.rule_applied += "；优先使用现有课程文件夹"
+            item.auto_rule_applied = item.rule_applied
+        elif len(matches) > 1:
+            item.selected = False
+            item.rule_applied += "；找到多个同名现有目录，默认不移动，请手动选去向"
+
+
 def _leave_unchecked(rel_path: str, mode: str, target_dir_rel: str) -> bool:
     """按类型、按课程再按类型时，自有文件夹里的文件默认不勾选。
 
@@ -1201,6 +1260,7 @@ def classify_entries(
     ocr_errors: Optional[Dict[str, str]] = None,
     content_texts: Optional[Dict[str, str]] = None,
     content_errors: Optional[Dict[str, str]] = None,
+    prefer_existing_directories: bool = False,
 ) -> Tuple[List[PlanItem], Optional[CompiledConfig]]:
     """按模式与显式配置分类，并构造目标目录（不做 SHA / 重复检测）。
 
@@ -1408,6 +1468,8 @@ def classify_entries(
             and not (cancel_event and cancel_event.is_set())):
         _group_unregistered_with_neighbors(items, root)
         _detect_ambiguities(items, compiled)
+        if prefer_existing_directories:
+            _prefer_existing_course_directories(items, scan_result, compiled)
 
     # 手动保护保持原位。自动识别的项目另成不勾选的整包建议。
     items.extend(keep_items_for_scan(scan_result))
@@ -1475,6 +1537,7 @@ def build_plan(
     cache_stats: Optional[dict] = None,
     stage_cb=None,
     byte_cb=None,
+    prefer_existing_directories: bool = False,
 ) -> OrganizePlan:
     """构造计划。compute_duplicates=False 时跳过 SHA-256（试运行/影响预览用）。
 
@@ -1517,6 +1580,7 @@ def build_plan(
         progress_cb=progress_cb,
         ocr_texts=ocr_texts, ocr_errors=ocr_errors,
         content_texts=content_texts, content_errors=content_errors,
+        prefer_existing_directories=prefer_existing_directories,
     )
 
     rel_to_group: dict = {}
@@ -1555,6 +1619,7 @@ def generate_plan(
     cache_stats: Optional[dict] = None,
     stage_cb=None,
     byte_cb=None,
+    prefer_existing_directories: bool = False,
 ) -> OrganizePlan:
     """生成正式计划（含 SHA-256 与内容重复检测）。
 
@@ -1569,6 +1634,7 @@ def generate_plan(
         content_texts=content_texts, content_errors=content_errors,
         known_sha=known_sha, cache_stats=cache_stats, stage_cb=stage_cb,
         byte_cb=byte_cb,
+        prefer_existing_directories=prefer_existing_directories,
     )
 
 

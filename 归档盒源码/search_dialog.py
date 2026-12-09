@@ -83,6 +83,11 @@ class SearchDialog(QDialog):
         self.summary = QLabel("只查找，不移动。尚未做语义检索。")
         self.summary.setWordWrap(True)
         self.spaces = QComboBox()
+        self.index_help = QLabel()
+        self.index_help.setWordWrap(True)
+        self.index_setup = QPushButton("添加文件夹或建立索引")
+        self.index_setup.clicked.connect(self._open_index_setup)
+        self._space_specs = []
         self.status = QLabel("输入后搜索。结果按页显示，不会一次装入全部正文。")
         self.status.setWordWrap(True)
         self.results = QListWidget()
@@ -114,25 +119,81 @@ class SearchDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(self.summary)
+        setup_row = QHBoxLayout()
+        setup_row.addWidget(self.index_help, 1)
+        setup_row.addWidget(self.index_setup)
+        layout.addLayout(setup_row)
         layout.addWidget(self.results, 1)
         layout.addWidget(self.status)
         layout.addLayout(actions)
         self.feedback = install(layout, self.status)
+        self.spaces.currentIndexChanged.connect(self._show_index_help)
         self._load_spaces()
 
     def _load_spaces(self) -> None:
-        self.spaces.clear()
-        self.spaces.addItem("全部空间", "")
+        """重读空间列表；顺手反映「是否已索引」，让新手知道为什么要先建索引。"""
+        selected = self.spaces.currentData()
+        self._space_specs = []
+        self.spaces.blockSignals(True)
         try:
-            specs = self.store.list_spaces()
+            self.spaces.clear()
+            self.spaces.addItem("全部空间", "")
+            self._space_specs = self.store.list_spaces()
+            for spec in self._space_specs:
+                state = "暂停" if not spec.enabled else (
+                    "已索引" if spec.last_indexed_at else "未索引")
+                self.spaces.addItem(f"{spec.name}（{state}）", spec.space_id)
+            idx = self.spaces.findData(selected)
+            if idx >= 0:
+                self.spaces.setCurrentIndex(idx)
         except Exception as exc:
             self.status.setText(f"索引暂时打不开：{exc}")
-            return
-        for spec in specs:
-            state = "启用" if spec.enabled else "暂停"
-            self.spaces.addItem(f"{spec.name}（{state}）", spec.space_id)
+        finally:
+            self.spaces.blockSignals(False)
+        self._show_index_help()
+
+    def _index_hint(self) -> str:
+        selected = self.spaces.currentData()
+        specs = [s for s in self._space_specs
+                 if not selected or s.space_id == selected]
+        if not specs:
+            return "还没有可搜索的文件夹。先添加文件夹，再点「刷新索引」。"
+        if not any(s.enabled for s in specs):
+            return "所选文件夹已暂停搜索。请在文件空间中重新启用。"
+        if not any(s.enabled and s.last_indexed_at for s in specs):
+            return "文件夹还未建立搜索索引。打开文件空间，选中文件夹并点「刷新索引」。"
+        return ""
+
+    def _show_index_help(self, *_):
+        hint = self._index_hint()
+        self.index_help.setText(hint)
+        self.index_help.setVisible(bool(hint))
+        self.index_setup.setVisible(bool(hint))
+
+    def _open_index_setup(self):
+        parent = self.parent()
+        action = getattr(parent, "on_index_spaces", None)
+        if callable(action):
+            action()
+            dialog = getattr(parent, "_index_dialog", None)
+            if dialog is not None:
+                if getattr(self, "_connected_index_dialog", None) is not dialog:
+                    self._connected_index_dialog = dialog
+                    dialog.finished.connect(self._reload_after_index_setup)
+        else:
+            from index_dialog import IndexSpacesDialog
+            dialog = IndexSpacesDialog(self)
+            dialog.finished.connect(self._reload_after_index_setup)
+            dialog.open()
+
+    def _reload_after_index_setup(self, *_):
+        if not self._closing:
+            self._load_spaces()
+            if self.query.text().strip():
+                self.start_search(0)
 
     def start_search(self, offset: int) -> None:
+        self._load_spaces()
         self.offset = max(0, offset)
         token = self.session.begin()
         self.understood = understand(self.query.text())
@@ -150,6 +211,7 @@ class SearchDialog(QDialog):
 
     def search_blocking(self) -> None:
         """测试和需要立即看到结果时使用。仍遵守查询代次。"""
+        self._load_spaces()
         self.offset = 0
         token = self.session.begin()
         self.understood = understand(self.query.text())
@@ -175,7 +237,11 @@ class SearchDialog(QDialog):
         self.hits = list(page.hits)
         self.results.clear()
         if not self.hits:
-            self.results.addItem("没有匹配的文件")
+            hint = self._index_hint()
+            self.results.addItem(hint or "没有匹配的文件")
+            if hint:
+                self.status.setText(hint)
+                return
         for hit in self.hits:
             state = {
                 "complete": "已索引",
