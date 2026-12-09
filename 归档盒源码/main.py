@@ -2710,7 +2710,7 @@ class MainWindow(QMainWindow):
 
         # V1.7：日常整理入口与重复文件查看
         self._full_scan_result = None      # 整空间原始扫描（范围筛选前）
-        self._plan_scope = "space"         # top / space / intake
+        self._plan_scope = "top"           # top / space / intake
         self._plan_scope_note = ""
         self.intake = IntakeList()
         self._intake_resolution = None
@@ -3424,11 +3424,11 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.btn_scan)
         center.addWidget(command)
 
-        self.include_subdirs_check = QCheckBox("同时整理子文件夹")
+        self.include_subdirs_check = QCheckBox("同时整理子文件夹（默认不动）")
         self.include_subdirs_check.setToolTip(
-            "去掉勾选后只整理这个文件夹第一层的文件；勾选则连子文件夹一起整理。"
+            "默认只整理这个文件夹第一层的文件；勾选后连子文件夹一起整理。"
             "只改变下次生成预览的范围，不会移动文件。")
-        self.include_subdirs_check.setChecked(True)
+        self.include_subdirs_check.setChecked(False)
         self.include_subdirs_check.toggled.connect(self._change_scan_scope)
         center.addWidget(self.include_subdirs_check)
 

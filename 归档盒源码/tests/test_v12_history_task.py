@@ -50,6 +50,16 @@ BASE = "/tmp/_v12_verify"
 RESULTS: list = []
 
 
+def _scan_all_subdirs(window):
+    """这些流程测试覆盖目录内部结构：显式要求连子文件夹一起扫描。"""
+    check = window.include_subdirs_check
+    check.blockSignals(True)
+    check.setChecked(True)
+    check.blockSignals(False)
+    window._plan_scope = "space"
+    return window
+
+
 def rec(tid, title, status, evidence=""):
     RESULTS.append({"id": tid, "title": title, "status": status,
                     "evidence": evidence})
@@ -105,6 +115,7 @@ def run_execute(w, app):
 
 def make_window(app, root):
     w = MainWindow()
+    _scan_all_subdirs(w)
     w.path_edit.setText(root)
     w._reset_for_new_dir(root)
     w.show()

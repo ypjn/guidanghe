@@ -80,24 +80,23 @@ class WindowScopeTests(unittest.TestCase):
         self.win.deleteLater()
         self.app.processEvents()
 
-    def test_default_scope_is_recursive(self):
-        # 老用户界面默认保持原来的递归扫描；新手第一层整理由勾选框切换
-        self.assertTrue(self.win.include_subdirs_check.isChecked())
-        self.assertEqual(self.win._plan_scope, "space")
-        self.assertTrue(self.win._scan_include_subdirectories())
-
-    def test_unchecking_box_switches_to_first_level(self):
-        self.win.include_subdirs_check.setChecked(False)
+    def test_default_scope_is_first_level(self):
+        self.assertFalse(self.win.include_subdirs_check.isChecked())
         self.assertEqual(self.win._plan_scope, "top")
         self.assertFalse(self.win._scan_include_subdirectories())
+
+    def test_checking_box_switches_to_recursive(self):
         self.win.include_subdirs_check.setChecked(True)
         self.assertEqual(self.win._plan_scope, "space")
+        self.assertTrue(self.win._scan_include_subdirectories())
+        self.win.include_subdirs_check.setChecked(False)
+        self.assertEqual(self.win._plan_scope, "top")
 
     def test_scope_change_discards_preview_and_asks_rescan(self):
         self.win.current_plan = object()
         self.win._plan_valid = True
         with patch.object(self.win, "_discard_plan") as discard:
-            self.win.include_subdirs_check.setChecked(False)
+            self.win.include_subdirs_check.setChecked(True)
         discard.assert_called_once()
         self.assertIsNone(self.win.scan_result)
         self.assertIsNone(self.win._full_scan_result)

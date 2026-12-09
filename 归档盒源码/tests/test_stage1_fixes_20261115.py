@@ -40,6 +40,16 @@ _APP = None
 _MAIN = None
 
 
+def _scan_all_subdirs(window):
+    """这些流程测试覆盖目录内部结构：显式要求连子文件夹一起扫描。"""
+    check = window.include_subdirs_check
+    check.blockSignals(True)
+    check.setChecked(True)
+    check.blockSignals(False)
+    window._plan_scope = "space"
+    return window
+
+
 def app():
     global _APP, _MAIN
     if _APP is None:
@@ -152,6 +162,8 @@ def check_ambiguity_panel_enabled_after_scan():
     write(root, "项目/AIGC/跳过.md", "高等数学 极限 导数")
 
     window = _MAIN.MainWindow()
+
+    _scan_all_subdirs(window)
     try:
         window.path_edit.setText(root)
         window.on_scan()
@@ -177,6 +189,8 @@ def check_skipped_not_reselected_and_execute_undo():
     before_apply = sha256_file(apply_src)
 
     window = _MAIN.MainWindow()
+
+    _scan_all_subdirs(window)
     try:
         window.path_edit.setText(root)
         window.on_scan()
@@ -397,6 +411,8 @@ def check_mixed_drop_keeps_skipped_in_new_plan():
     before_skip = sha256_file(skip_src)
 
     window = _MAIN.MainWindow()
+
+    _scan_all_subdirs(window)
     try:
         window.path_edit.setText(root)
         window.on_scan()
@@ -523,6 +539,8 @@ def check_dropped_skipped_stays_in_place():
     before = {p: sha256_file(p) for p in (skip_src, apply_src)}
 
     window = _MAIN.MainWindow()
+
+    _scan_all_subdirs(window)
     try:
         window.path_edit.setText(root)
         window.on_scan()

@@ -76,6 +76,16 @@ CHECKS = []
 _ANSWER = {"question": QMessageBox.No}
 
 
+def _scan_all_subdirs(window):
+    """这些流程测试覆盖目录内部结构：显式要求连子文件夹一起扫描。"""
+    check = window.include_subdirs_check
+    check.blockSignals(True)
+    check.setChecked(True)
+    check.blockSignals(False)
+    window._plan_scope = "space"
+    return window
+
+
 def _fake_question(*args, **kwargs):
     return _ANSWER["question"]
 
@@ -157,6 +167,7 @@ def sha256(path: str) -> str:
 
 def open_window(root: str) -> MainWindow:
     win = MainWindow()
+    _scan_all_subdirs(win)
     win.path_edit.setText(root)
     win._reset_for_new_dir(root)
     win.show()

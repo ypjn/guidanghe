@@ -52,6 +52,16 @@ BASE = tempfile.mkdtemp(prefix="stage4_daily_")
 CHECKS = []
 
 
+def _scan_all_subdirs(window):
+    """这些流程测试覆盖目录内部结构：显式要求连子文件夹一起扫描。"""
+    check = window.include_subdirs_check
+    check.blockSignals(True)
+    check.setChecked(True)
+    check.blockSignals(False)
+    window._plan_scope = "space"
+    return window
+
+
 def rec(tid, title, ok, evidence=""):
     CHECKS.append((tid, title, bool(ok), evidence))
     print(f"[{'PASS' if ok else 'FAIL'}] {tid} {title}")
@@ -190,6 +200,7 @@ def test_scan_progress_and_seq():
 
     # 旧扫描的完成信号不能写入新扫描
     window = main_mod.MainWindow()
+    _scan_all_subdirs(window)
     window._current_scan_seq = 2
     window._close_pending = True
     old_result = scan_directory(root)
@@ -370,6 +381,8 @@ def test_preview_filter_and_selection():
         write(root, f"下载/课程{index}.txt", f"高等数学 作业 {index}\n")
 
     window = main_mod.MainWindow()
+
+    _scan_all_subdirs(window)
     window.path_edit.setText(root)
     window._reset_for_new_dir(root)
     window.show()
@@ -584,6 +597,8 @@ def test_open_space_history_undo_ready():
     storage.close()
 
     window = main_mod.MainWindow()
+
+    _scan_all_subdirs(window)
     opened = window._open_recent_space(root)
     process(0.2)
     history_enabled = window.btn_history.isEnabled()
@@ -698,6 +713,8 @@ def test_history_selection_accessibility():
     execute_plan(plan, Storage(root))
 
     window = main_mod.MainWindow()
+
+    _scan_all_subdirs(window)
     window._open_recent_space(root)
     window.on_history()
     process(0.3)
@@ -816,6 +833,8 @@ def test_history_row_picker_clipped_to_viewport():
     execute_plan(plan, Storage(root))
 
     window = main_mod.MainWindow()
+
+    _scan_all_subdirs(window)
     window.show()
     process(0.2)
     window._open_recent_space(root)

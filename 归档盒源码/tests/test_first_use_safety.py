@@ -30,6 +30,16 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 import main as main_mod  # noqa: E402
 
 
+def _scan_all_subdirs(window):
+    """这些流程测试覆盖目录内部结构：显式要求连子文件夹一起扫描。"""
+    check = window.include_subdirs_check
+    check.blockSignals(True)
+    check.setChecked(True)
+    check.blockSignals(False)
+    window._plan_scope = "space"
+    return window
+
+
 def _wait_until(predicate, app, timeout=20.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -77,6 +87,7 @@ class FirstUseSafetyTests(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(text)
         self.window = main_mod.MainWindow()
+        _scan_all_subdirs(self.window)
         self.window.resize(1280, 800)
         self.window.show()
         self.app.processEvents()

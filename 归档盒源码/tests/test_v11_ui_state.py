@@ -49,6 +49,16 @@ ENTERED = threading.Event()   # 计划线程真的进到 generate_plan 里了（
 REAL_GEN = real_generate_plan
 
 
+def _scan_all_subdirs(window):
+    """这些流程测试覆盖目录内部结构：显式要求连子文件夹一起扫描。"""
+    check = window.include_subdirs_check
+    check.blockSignals(True)
+    check.setChecked(True)
+    check.blockSignals(False)
+    window._plan_scope = "space"
+    return window
+
+
 def gated_generate_plan(scan_result, mode, rules, **kwargs):
     """转发全部关键字参数：PlanWorker 会传 ocr_texts / stage_cb 等，
     这里写死旧签名会让「计划生成」直接 TypeError，掩盖真正要测的界面状态。"""
@@ -123,6 +133,7 @@ def wait_until(app, cond, timeout=8):
 
 def make_window(root, files=None):
     w = MainWindow()
+    _scan_all_subdirs(w)
     w.path_edit.setText(root)
     w.scan_result = scan_directory(root, detect_project_roots=False) if files is None else files
     w.show()                       # offscreen 下也需 show，子控件的 isVisible 才准确
@@ -689,6 +700,7 @@ def main():
         mk(t9, "课程A", f"f_{i:03d}.txt", "q" * 256)
     try:
         w9 = MainWindow()
+        _scan_all_subdirs(w9)
         w9.path_edit.setText(t9)
         w9.scan_result = None
         w9._storage = Storage(t9)
@@ -756,6 +768,7 @@ def main():
     for i in range(8):
         mk(t10, "大一下", "高数", f"p_{i}.pdf", "z" * 512)
     w10 = MainWindow()
+    _scan_all_subdirs(w10)
     w10.path_edit.setText(t10)
     # 程序 setText 不会触发 textEdited，扫描按钮仍停在初始禁用态，按真实输入后的方式刷新
     w10._refresh_busy_ui()

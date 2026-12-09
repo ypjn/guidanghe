@@ -75,6 +75,16 @@ GATE = threading.Event()
 CAPTURED: dict = {}
 
 
+def _scan_all_subdirs(window):
+    """这些流程测试覆盖目录内部结构：显式要求连子文件夹一起扫描。"""
+    check = window.include_subdirs_check
+    check.blockSignals(True)
+    check.setChecked(True)
+    check.blockSignals(False)
+    window._plan_scope = "space"
+    return window
+
+
 def rec(tid, title, status, evidence=""):
     RESULTS.append({"id": tid, "title": title, "status": status,
                     "evidence": evidence})
@@ -342,6 +352,7 @@ def main():
         saved = cfg_with(root, lambda c: c.semester_rules.append(
             SemesterRule("自定义学期", "自定义学期")))
         w = MainWindow()
+        _scan_all_subdirs(w)
         w.path_edit.setText(root)
         w._reset_for_new_dir(root)
         w.show()
@@ -382,6 +393,7 @@ def main():
         mk(root, "自定义学期/机器人基础/实验一/report.pdf")
         mk(root, "散落.txt")
         w = MainWindow()
+        _scan_all_subdirs(w)
         w.path_edit.setText(root)
         w._reset_for_new_dir(root)
         w.show()
@@ -454,6 +466,7 @@ def main():
         c1, s1 = load_config(r1)
         c2, s2 = load_config(r2)
         w = MainWindow()
+        _scan_all_subdirs(w)
         w.path_edit.setText(r1)
         w._reset_for_new_dir(r1)
         first = [r.source for r in w.classification_config.semester_rules]
@@ -672,6 +685,7 @@ def main():
         for i in range(30):
             mk(root, f"自定义学期/机器人基础/f{i:02d}.pdf", "y" * 256)
         w = MainWindow()
+        _scan_all_subdirs(w)
         w.path_edit.setText(root)
         w._reset_for_new_dir(root)
         w.show()
@@ -1002,6 +1016,7 @@ def main():
         p["semester_map"][0]["enabled"] = "false"
         write_payload(p)
         w = MainWindow()
+        _scan_all_subdirs(w)
         w.path_edit.setText(root)
         w._reset_for_new_dir(root)
         w.show()
@@ -1055,6 +1070,7 @@ def main():
             mk(root, f"大二上/数据结构/f{i}.pdf", "z" * 64)
         sr = scan_directory(root, detect_project_roots=False)
         w = MainWindow()
+        _scan_all_subdirs(w)
         w.path_edit.setText(root)
         w._reset_for_new_dir(root)
         w.show()
@@ -1130,6 +1146,7 @@ def main():
             # 迟到失败 / 旧 seq / 错误 root：都不发布；正常结果仍可接受
             opened["n"], critical["n"] = 0, 0
             w2 = MainWindow()
+            _scan_all_subdirs(w2)
             w2.path_edit.setText(root)
             w2._reset_for_new_dir(root)
             w2.show()
@@ -1203,6 +1220,7 @@ def main():
             mk(root, f"大二上/数据结构/f{i}.pdf", "q" * 64)
         sr = scan_directory(root, detect_project_roots=False)
         w = MainWindow()
+        _scan_all_subdirs(w)
         w.path_edit.setText(root)
         w._reset_for_new_dir(root)
         w.show()
