@@ -138,7 +138,7 @@ class AiSettings:
     def ready(self) -> bool:
         if not (self.base_url.strip() and self.model.strip()):
             return False
-        if is_local_ollama(self):
+        if is_local_ollama(self) or is_local_service(self):
             return True
         return bool(self.api_key.strip())
 
@@ -152,7 +152,7 @@ class AiSettings:
         return self.provider().name
 
     def status_text(self) -> str:
-        if is_local_ollama(self):
+        if is_local_ollama(self) or is_local_service(self):
             if self.enabled:
                 return f"本地模型已开启 · {self.model}"
             return f"本地模型已就绪 · {self.model}"
@@ -207,6 +207,41 @@ def normalize_base_url(url: str) -> str:
             lowered = raw.lower()
             break
     return raw.rstrip("/")
+
+
+def _api_url_parts(url: str):
+    try:
+        parts = urllib.parse.urlsplit((url or "").strip())
+        # 读 port 同时校验端口写法；非法端口直接判无效。
+        if parts.port == 0:
+            return None
+        if (parts.scheme not in {"http", "https"} or not parts.hostname
+                or parts.username is not None or parts.password is not None
+                or parts.query or parts.fragment):
+            return None
+        return parts
+    except ValueError:
+        return None
+
+
+def valid_api_base_url(url: str) -> bool:
+    return _api_url_parts(url) is not None
+
+
+def is_loopback_api(url: str) -> bool:
+    parts = _api_url_parts(url)
+    return bool(parts and parts.hostname in {"127.0.0.1", "localhost", "::1"})
+
+
+def _is_local_loopback(settings: AiSettings) -> bool:
+    """本机地址按 loopback 处理；与 is_local_ollama 的 ollama 特例并行。"""
+    return is_loopback_api(settings.base_url)
+
+
+def is_local_service(settings: AiSettings) -> bool:
+    """地址写在本机且填了模型名：不需要 API Key。"""
+    return (_is_local_loopback(settings)
+            and bool(str(getattr(settings, "model", "") or "").strip()))
 
 
 def detect_provider_from_url(url: str) -> ProviderSpec | None:
@@ -367,7 +402,8 @@ def load_settings() -> AiSettings:
             base_url = spec.base_url or DEEPSEEK_BASE
         if not model:
             model = spec.model or DEEPSEEK_MODEL
-    local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
+    local = (provider_id == "ollama" and loopback_host(base_url) and bool(model)) \
+        or (is_loopback_api(base_url) and bool(model))
     enabled = bool(data.get("enabled")) and bool(base_url) and (bool(key) or local)
     return AiSettings(
         base_url=base_url or DEEPSEEK_BASE,
@@ -717,31 +753,65 @@ def _image_part(item):
     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
 
 
+class _NoApiRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # 不让本机请求跟随重定向离开本机。
+        return None
+
+
+def test_ai_connection(settings: AiSettings) -> None:
+    """只发送固定试句；不读目录、文件或历史，也不自动重试。"""
+    answer = chat_completion(
+        settings, [{"role": "user", "content": "这是连接测试。只回复 OK。"}],
+        timeout=12, max_tokens=32)
+    if not answer.strip():
+        raise AiStop("AI 已响应，但本次没有返回可读的文字。")
+
+
 def chat_completion(settings: AiSettings, messages, *,
                     temperature: float = 0,
-                    timeout: float | None = None) -> str:
+                    timeout: float | None = None,
+                    max_tokens: int | None = None) -> str:
     """调用用户配置的 OpenAI 兼容 chat/completions。"""
     if settings is None or not settings.ready():
         raise AiStop("还没有配置可用的 AI 接口密钥。")
     url = settings.base_url.strip().rstrip("/") + "/chat/completions"
-    body = json.dumps({
+    data = {
         "model": settings.model.strip(),
         "temperature": float(temperature),
         "messages": messages,
-    }, ensure_ascii=False).encode("utf-8")
+    }
+    if max_tokens is not None:
+        data["max_tokens"] = max_tokens
+        # DeepSeek 默认思考可能把连接测试的短输出额度用在推理上。
+        parts = _api_url_parts(settings.base_url)
+        if parts and parts.hostname == "api.deepseek.com":
+            data["thinking"] = {"type": "disabled"}
+    body = json.dumps(data, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(url, data=body, method="POST")
     request.add_header("Content-Type", "application/json")
     if settings.api_key.strip() and not is_local_ollama(settings):
         request.add_header("Authorization", "Bearer " + settings.api_key.strip())
     wait = _REQUEST_TIMEOUT if timeout is None else float(timeout)
     try:
-        with urllib.request.urlopen(request, timeout=wait) as response:
+        opener = urllib.request.urlopen
+        if _is_local_loopback(settings):
+            # 本机服务不走系统代理，也不跟随重定向离开本机。
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), _NoApiRedirect()).open
+        with opener(request, timeout=wait) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             raise AiStop("AI 接口拒绝了密钥。") from exc
         if exc.code == 400:
-            raise AiStop("AI 接口不接受这次请求。") from exc
+            raise AiStop("AI 接口不接受这次请求，请核对模型名。") from exc
+        if exc.code == 402:
+            raise AiStop("AI 账户余额不足，请到提供商的账单页面查看。") from exc
+        if exc.code == 404:
+            raise AiStop("找不到接口或模型，请核对地址和模型名。") from exc
+        if exc.code == 429:
+            raise AiStop("AI 接口当前限流，请稍后再手动试一次。") from exc
         raise AiStop(f"AI 接口返回 {exc.code}。") from exc
     except urllib.error.URLError as exc:
         raise AiStop(f"连不上 AI 接口（{settings.base_url.strip()}）。") from exc

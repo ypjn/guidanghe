@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import threading
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -22,14 +24,18 @@ from operation_feedback import install
 from fit_combo import FitComboBox as QComboBox
 from ai_fallback import (
     AiSettings,
+    AiStop,
     apply_provider_defaults,
     detect_from_paste,
     get_provider,
     is_local_ollama,
+    is_loopback_api,
     loopback_host,
     normalize_base_url,
     provider_choices,
     save_settings,
+    test_ai_connection,
+    valid_api_base_url,
 )
 
 
@@ -46,6 +52,11 @@ class AiSettingsDialog(QDialog):
             provider_id=settings.provider_id,
             setup_dismissed=settings.setup_dismissed,
         )
+        self._test_run = None
+        self._test_timer = QTimer(self)
+        self._test_timer.setInterval(100)
+        self._test_timer.timeout.connect(self._poll_connection_test)
+        self.finished.connect(self._test_timer.stop)
         self._build_ui()
         self._load_into_form()
 
@@ -122,6 +133,20 @@ class AiSettingsDialog(QDialog):
         form.addRow("", self.enabled_check)
         root.addLayout(form)
 
+        test_row = QHBoxLayout()
+        self.btn_test = QPushButton("测试连接")
+        self.btn_test.setAutoDefault(False)
+        self.btn_test.clicked.connect(self._on_test_connection)
+        self.test_hint = QLabel("")
+        self.test_hint.setWordWrap(True)
+        self.test_hint.setStyleSheet("color:#475569;font-size:12px;")
+        test_row.addWidget(self.btn_test)
+        test_row.addWidget(self.test_hint, stretch=1)
+        root.addLayout(test_row)
+        self.base_url_edit.textChanged.connect(self._update_connection_help)
+        self.key_edit.textChanged.connect(self._update_connection_help)
+        self._update_connection_help()
+
         tip = QLabel(
             "本地「AI 管家」仍可离线使用；这里的密钥只用于联网补充分类。"
             "密钥保存在本机应用数据目录，权限尽量收紧，不会上传到归档盒服务器。"
@@ -179,15 +204,89 @@ class AiSettingsDialog(QDialog):
             f"识别结果：{detected.provider_name}。"
             + (" ".join(detected.notes) if detected.notes else ""))
 
+    def _form_settings(self) -> AiSettings:
+        provider_id = str(self.provider_combo.currentData() or "custom")
+        spec = get_provider(provider_id)
+        return AiSettings(
+            base_url=normalize_base_url(self.base_url_edit.text()) or spec.base_url,
+            model=self.model_edit.text().strip() or spec.model,
+            api_key=self.key_edit.text().strip(),
+            enabled=self.enabled_check.isChecked(),
+            provider_id=provider_id,
+            setup_dismissed=True,
+        )
+
+    def _update_connection_help(self, *_args) -> None:
+        settings = self._form_settings()
+        local = is_loopback_api(settings.base_url)
+        self.key_edit.setPlaceholderText(
+            "本机服务未开启鉴权时留空" if local else "你自己的 API Key")
+        if self._test_run is not None:
+            return
+        self.test_hint.setText(
+            "本机服务：先在运行软件中启动模型；未开启鉴权不用填 Key。"
+            if local else "云端服务：需自己的 API Key；测试不读取文件。")
+
+    def _validation_error(self, settings: AiSettings) -> str:
+        if not valid_api_base_url(settings.base_url):
+            return "请填写有效的接口地址。"
+        if not settings.model:
+            return "请填写服务中实际可用的模型名。"
+        if not is_loopback_api(settings.base_url) and not settings.api_key:
+            return "云端接口需要你自己的 API Key。"
+        return ""
+
+    def _on_test_connection(self) -> None:
+        if self._test_run is not None:
+            return
+        settings = self._form_settings()
+        problem = self._validation_error(settings)
+        if problem:
+            self.test_hint.setText(problem)
+            return
+        # 工作者只持有配置快照和普通容器，不访问 Qt 控件；关窗不等网络。
+        result = {}
+
+        def run() -> None:
+            try:
+                test_ai_connection(settings)
+                result["message"] = "连接成功，模型已返回文字。还没保存设置。"
+            except AiStop as exc:
+                result["message"] = str(exc)
+            except Exception:
+                result["message"] = "连接测试没完成，请核对模型和服务。"
+
+        worker = threading.Thread(
+            target=run, daemon=True, name="archivebox-ai-connection-test")
+        self._test_run = (settings, result, worker)
+        self.btn_test.setEnabled(False)
+        self.test_hint.setText("正在发送一条固定试句……")
+        worker.start()
+        self._test_timer.start()
+
+    def _poll_connection_test(self) -> None:
+        if self._test_run is None:
+            return
+        settings, result, worker = self._test_run
+        if worker.is_alive():
+            return
+        self._test_timer.stop()
+        self._test_run = None
+        self.btn_test.setEnabled(True)
+        if settings != self._form_settings():
+            self.test_hint.setText("配置已更改，请按新配置重新测试。")
+            return
+        self.test_hint.setText(result.get("message", "连接测试没完成。"))
+
     def _on_save(self) -> None:
         provider_id = str(self.provider_combo.currentData() or "custom")
         base_url = normalize_base_url(self.base_url_edit.text())
         model = self.model_edit.text().strip()
         api_key = self.key_edit.text().strip()
         enabled = bool(self.enabled_check.isChecked())
-        local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
+        local = is_loopback_api(base_url) and bool(model)
         if enabled and not api_key and not local:
-            self.feedback.reflect("要启用联网 AI，请先填写 API Key。本机回环上的 Ollama 不需要密钥。")
+            self.feedback.reflect("要启用联网 AI，请先填写 API Key。地址在本机上的服务不需要密钥。")
             QMessageBox.warning(self, "配置 AI 接口", "要启用联网 AI，请先填写 API Key。")
             return
         if enabled and not base_url:
@@ -198,7 +297,7 @@ class AiSettingsDialog(QDialog):
             apply_provider_defaults(self._settings, provider_id)
             base_url = base_url or self._settings.base_url
             model = model or self._settings.model
-            local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
+            local = is_loopback_api(base_url) and bool(model)
         self._settings.provider_id = provider_id
         self._settings.base_url = base_url
         self._settings.model = model
