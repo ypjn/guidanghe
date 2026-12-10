@@ -381,3 +381,19 @@ python3 -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资�
 
 相对路径 `打包\_tools\go\bin\go.exe` 在脚本进入 `win-launcher` 后加载失败（`CouldNotAutoLoadModule`）。成功的这一次用的是同一支 `go.exe` 的绝对路径，Python 与嵌入式压缩包仍是这台机器上一次打通的那两份。
 
+## Linux 目录模式验收（2026-12-10）
+
+结果：未通过。机器是 `Darwin 27.2.0 arm64`，不是 Ubuntu。Python 3.14.8。分支 `product/desktop-finish-win`，提交 `63bb9e6`。
+
+资料库测试在仓库根目录，进程退出码 0。47 项里 2 项跳过，都是 Windows junction。
+
+放置代理、热度、安全根、打包身份在 `归档盒源码` 下用 `QT_QPA_PLATFORM=offscreen` 跑，进程退出码 1。46 项里失败 1 项：`tests.test_library_agent.LibraryAgentTests.test_offline_archive_does_not_delete_the_large_file`。失败在 `_indexed_space` 建索引时，离线归档的断言还没执行到：
+
+```text
+路径仍指向「空间」，但卷身份与登记时不一致（登记 label-dev:空间:16777234，当前 uuid:9979ba39-1d73-42a4-9e89-1b5b4b5f41e2）。不能当作同一外置盘打开，请核对后重新登记或改回正确路径。
+```
+
+这一项单独再跑，1.016 秒通过，退出码 0。整组墙钟约 40 分钟，其中 Qt 补字体别名写了一次 952154 ms。
+
+目录命令回环 `127.0.0.1:8787`：`init`、`upload`、`status`、`fetch` 退出码都是 0。`status` 输出 `通`。原目录里的 `笔记.txt` 还在，`$HOME/笔记-取回.txt` 的内容是 `linux验收`。服务已停。`$HOME/归档盒库-linux验收` 留在本机，没有提交。
+
