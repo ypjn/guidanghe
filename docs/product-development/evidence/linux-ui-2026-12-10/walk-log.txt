@@ -1,0 +1,109 @@
+SCREEN eDP-1 1536x960 dpr=2.5 platform=xcb
+SIZE natural 2288,89 1279x780 screen=eDP-1 hint=795x570 min=820x460
+SHOT 01-empty.png 3198x1950 visible=True screen=True title='归档盒 V1.8.3'
+AUDIT cols 0=72 1=283 2=283 3=200 4=84 5=92 viewport=1014 last_right=1014
+AUDIT window=1279x780 table_hscroll=False side=232 table=1016x452
+AUDIT 按钮偏窄 '选择文件夹' 宽89 需要约103
+AUDIT 按钮偏窄 '重新扫描' 宽80 需要约88
+AUDIT 按钮偏窄 '配置 AI 接口' 宽95 需要约108
+AUDIT 按钮偏窄 '稍后再说' 宽80 需要约88
+AUDIT 按钮偏窄 '开始整理' 宽80 需要约88
+ROWS 0
+STATUS 请先选择文件夹，再重新扫描。
+COUNTS 
+IMPACT 
+SIZE refit 1279x780
+SHOT 01b-refit.png 3198x1950 visible=True screen=True title='归档盒 V1.8.3'
+SCAN ok=True plan=7
+SHOT 02-preview.png 3198x1950 visible=True screen=True title='归档盒 V1.8.3'
+AUDIT cols 0=72 1=283 2=283 3=200 4=84 5=92 viewport=1014 last_right=1014
+AUDIT window=1279x780 table_hscroll=False side=232 table=1016x384
+AUDIT 按钮偏窄 '选择文件夹' 宽89 需要约103
+AUDIT 按钮偏窄 '重新扫描' 宽80 需要约88
+AUDIT 按钮偏窄 '配置 AI 接口' 宽95 需要约108
+AUDIT 按钮偏窄 '稍后再说' 宽80 需要约88
+AUDIT 按钮偏窄 '开始整理' 宽80 需要约88
+ROWS 7
+ROW 下载/这是一个非常长的中文文件名用来检查目标列会不会把学期和课程名裁掉.txt | _已整理/课程/未识别学期/线性代数/文档/这是一个非常长的中文文件名用来检查目标列会不会把学期和课程名裁掉.txt | 关键词兜底「线性代数」→ 课程/线性代数（正文）；依据：正文片段；相对路径：父目录「下载」 | 将移动 | 23 B
+ROW 下载/高数笔记.txt | _已整理/课程/未识别学期/高等数学/文档/高数笔记.txt | 关键词兜底「高数」→ 课程/高等数学；相对路径：父目录「下载」 | 将移动 | 32 B
+ROW 备份/副本B.txt | _已整理/待定/备份/副本B.txt | 未登记顶层目录「备份」；相对路径：父目录「备份」 | 待定 | 34 B
+ROW 大二上/数据结构/作业/hw1.txt | _已整理/课程/大二上/数据结构/文档/作业/hw1.txt | 学期「大二上」/「数据结构」→ 课程/数据结构；相对路径：课程目录「大二上/数据结构」 | 将移动 | 29 B
+ROW 大二上/数据结构/实验一说明.txt | _已整理/课程/大二上/数据结构/文档/实验一说明.txt | 学期「大二上」/「数据结构」→ 课程/数据结构；相对路径：课程目录「大二上/数据结构」 | 将移动 | 23 B
+ROW 资料/副本A.txt | _已整理/待定/资料/副本A.txt | 未登记顶层目录「资料」；相对路径：父目录「资料」 | 待定 | 34 B
+ROW 随机.txt | _已整理/待定/随机.txt | 顶层散落文件；相对路径：根目录散落文件 | 待定 | 28 B
+STATUS ✓ 计划 7 个文件，已选 4 | 类型分布：文档 7（仍可更改，点击「开始整理」才会移动文件）
+COUNTS 计划 7｜可见 7｜已勾选 4｜隐藏但仍勾选 0
+IMPACT 将移动 4｜跳过 3
+SHOT 03-inspector.png 3198x1950 visible=True screen=True title='归档盒 V1.8.3'
+AUDIT cols 0=72 1=150 2=149 3=200 4=84 5=92 viewport=747 last_right=747
+AUDIT window=1279x780 table_hscroll=False side=232 table=749x351
+AUDIT 按钮偏窄 '选择文件夹' 宽89 需要约103
+AUDIT 按钮偏窄 '重新扫描' 宽80 需要约88
+AUDIT 按钮偏窄 '配置 AI 接口' 宽95 需要约108
+AUDIT 按钮偏窄 '稍后再说' 宽80 需要约88
+AUDIT 按钮偏窄 '开始整理' 宽80 需要约88
+ROWS 7
+ROW 下载/这是一个非常长的中文文件名用来检查目标列会不会把学期和课程名裁掉.txt | _已整理/课程/未识别学期/线性代数/文档/这是一个非常长的中文文件名用来检查目标列会不会把学期和课程名裁掉.txt | 关键词兜底「线性代数」→ 课程/线性代数（正文）；依据：正文片段；相对路径：父目录「下载」 | 将移动 | 23 B
+ROW 下载/高数笔记.txt | _已整理/课程/未识别学期/高等数学/文档/高数笔记.txt | 关键词兜底「高数」→ 课程/高等数学；相对路径：父目录「下载」 | 将移动 | 32 B
+ROW 备份/副本B.txt | _已整理/待定/备份/副本B.txt | 未登记顶层目录「备份」；相对路径：父目录「备份」 | 待定 | 34 B
+ROW 大二上/数据结构/作业/hw1.txt | _已整理/课程/大二上/数据结构/文档/作业/hw1.txt | 学期「大二上」/「数据结构」→ 课程/数据结构；相对路径：课程目录「大二上/数据结构」 | 将移动 | 29 B
+ROW 大二上/数据结构/实验一说明.txt | _已整理/课程/大二上/数据结构/文档/实验一说明.txt | 学期「大二上」/「数据结构」→ 课程/数据结构；相对路径：课程目录「大二上/数据结构」 | 将移动 | 23 B
+ROW 资料/副本A.txt | _已整理/待定/资料/副本A.txt | 未登记顶层目录「资料」；相对路径：父目录「资料」 | 待定 | 34 B
+ROW 随机.txt | _已整理/待定/随机.txt | 顶层散落文件；相对路径：根目录散落文件 | 待定 | 28 B
+STATUS ✓ 计划 7 个文件，已选 4 | 类型分布：文档 7（仍可更改，点击「开始整理」才会移动文件）
+COUNTS 计划 7｜可见 7｜已勾选 4｜隐藏但仍勾选 0
+IMPACT 将移动 4｜跳过 3
+SHOT 04-filter-pending.png 3198x1950 visible=True screen=True title='归档盒 V1.8.3'
+SHOT 05-narrow.png 2250x1598 visible=True screen=True title='归档盒 V1.8.3'
+AUDIT cols 0=72 1=39 2=39 3=54 4=84 5=92 viewport=380 last_right=380
+AUDIT window=900x639 table_hscroll=False side=232 table=396x142
+AUDIT 按钮偏窄 '选择文件夹' 宽89 需要约103
+AUDIT 按钮偏窄 '重新扫描' 宽80 需要约88
+AUDIT 按钮偏窄 '配置 AI 接口' 宽95 需要约108
+AUDIT 按钮偏窄 '稍后再说' 宽80 需要约88
+AUDIT 按钮偏窄 '开始整理' 宽80 需要约88
+AUDIT 裁切 QCheckBox '' 框281,640 14x15
+ROWS 7
+ROW 下载/这是一个非常长的中文文件名用来检查目标列会不会把学期和课程名裁掉.txt | _已整理/课程/未识别学期/线性代数/文档/这是一个非常长的中文文件名用来检查目标列会不会把学期和课程名裁掉.txt | 关键词兜底「线性代数」→ 课程/线性代数（正文）；依据：正文片段；相对路径：父目录「下载」 | 将移动 | 23 B
+ROW 下载/高数笔记.txt | _已整理/课程/未识别学期/高等数学/文档/高数笔记.txt | 关键词兜底「高数」→ 课程/高等数学；相对路径：父目录「下载」 | 将移动 | 32 B
+ROW 备份/副本B.txt | _已整理/待定/备份/副本B.txt | 未登记顶层目录「备份」；相对路径：父目录「备份」 | 待定 | 34 B
+ROW 大二上/数据结构/作业/hw1.txt | _已整理/课程/大二上/数据结构/文档/作业/hw1.txt | 学期「大二上」/「数据结构」→ 课程/数据结构；相对路径：课程目录「大二上/数据结构」 | 将移动 | 29 B
+ROW 大二上/数据结构/实验一说明.txt | _已整理/课程/大二上/数据结构/文档/实验一说明.txt | 学期「大二上」/「数据结构」→ 课程/数据结构；相对路径：课程目录「大二上/数据结构」 | 将移动 | 23 B
+ROW 资料/副本A.txt | _已整理/待定/资料/副本A.txt | 未登记顶层目录「资料」；相对路径：父目录「资料」 | 待定 | 34 B
+ROW 随机.txt | _已整理/待定/随机.txt | 顶层散落文件；相对路径：根目录散落文件 | 待定 | 28 B
+STATUS ✓ 计划 7 个文件，已选 4 | 类型分布：文档 7（仍可更改，点击「开始整理」才会移动文件）
+COUNTS 计划 7｜可见 7｜已勾选 4｜隐藏但仍勾选 0
+IMPACT 将移动 4｜跳过 3
+SHOT 06-target-tree.png 2150x1598 visible=True screen=True title='目标目录结构（仅预览，不创建真实目录）'
+SHOT 07-relation.png 1800x1298 visible=True screen=True title='卷宗关系 — 当前预览'
+SHOT 08-duplicates.png 2625x1750 visible=True screen=True title='重复文件查看 — 只读核对'
+SHOT 09-protect.png 1600x1148 visible=True screen=True title='保护目录 / 不拆分'
+SHOT 10-learning.png 2300x1550 visible=True screen=True title='学习建议'
+SHOT 11-scheme.png 2498x1700 visible=True screen=True title='整理方案库 — 导入、导出与应用'
+SHOT 12-ai-settings.png 1400x1033 visible=True screen=True title='配置 AI 接口'
+SHOT 13-about.png 1250x715 visible=True screen=True title='关于 归档盒 V1.8.3'
+SHOT 14-search.png 2150x1398 visible=True screen=True title='搜索'
+SHOT 15-override.png 1600x1300 visible=True screen=True title='修正分类 — 仅本次计划生效'
+SHOT 16-confirm.png 1600x1298 visible=True screen=True title='确认整理计划'
+ACCEPT 16-confirm.png via=button
+EXECUTE done_box=True status=成功 4 | 批次 #1 已记录，可撤销
+SHOT 17-execute-success.png 870x515 visible=True screen=True title='归档盒'
+SHOT 18-after-execute.png 3198x1950 visible=True screen=True title='归档盒 V1.8.3'
+AUDIT cols 0=72 1=283 2=283 3=200 4=84 5=92 viewport=1014 last_right=1014
+AUDIT window=1279x780 table_hscroll=False side=232 table=1016x384
+AUDIT 按钮偏窄 '选择文件夹' 宽89 需要约103
+AUDIT 按钮偏窄 '重新扫描' 宽80 需要约88
+AUDIT 按钮偏窄 '配置 AI 接口' 宽95 需要约108
+AUDIT 按钮偏窄 '稍后再说' 宽80 需要约88
+AUDIT 按钮偏窄 '开始整理' 宽80 需要约88
+AUDIT 裁切 QPushButton '知道了' 框3000,532 80x30
+AUDIT 裁切 QPushButton '撤销上一次' 框2885,532 109x30
+AUDIT 裁切 QLabel '整理完成！\n\n成功 4\n\n\n批次 #1 已保存至 .organizer/hist' 框2821,378 259x142
+ROWS 0
+STATUS 成功 4 | 批次 #1 已记录，可撤销
+COUNTS 
+IMPACT 
+SHOT 19-history.png 2698x1800 visible=True screen=True title='操作历史 — /tmp/ab-ui-demo'
+SHOT 20-undo.png 1220x480 visible=True screen=True title='撤销上一次'
+SHOT 21-final-main.png 3198x1950 visible=True screen=True title='归档盒 V1.8.3'
+WALK_DONE

@@ -980,12 +980,16 @@ _HISTORY_BATCH_COLUMNS = ["批次", "时间", "分类模式", "状态",
 
 
 def _fit_dialog(dlg, width: int, height: int,
-                min_width: int = 820, min_height: int = 440) -> None:
+                min_width: int = 820, min_height: int = 440,
+                screen=None) -> None:
     """S3 / guib F-05/F-06：窗口按可用屏幕缩小，并设置最小尺寸。
 
     1366×768 / 150% 缩放下也保证主按钮在屏幕内；放不下时由内部滚动兜底。
+    screen 用来指定目标屏幕。主窗口在摆到主屏之前，dlg.screen()
+    往往还是坐标原点那块屏，不能拿来决定首次尺寸。
     """
-    screen = dlg.screen() or QApplication.primaryScreen()
+    if screen is None:
+        screen = dlg.screen() or QApplication.primaryScreen()
     avail = screen.availableGeometry() if screen is not None else None
     dlg.setMinimumSize(min_width, min_height)
     if avail is None:
@@ -1560,6 +1564,7 @@ class HistoryDialog(QDialog):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._layout_row_pickers()
+        self._fit_history_columns()
 
     def eventFilter(self, obj, event):
         # viewport 可能只移动不缩放（筛选栏换行、批次配置标签出现时），
@@ -1570,9 +1575,57 @@ class HistoryDialog(QDialog):
             self._layout_row_pickers()
         return super().eventFilter(obj, event)
 
+    def _fit_history_columns(self):
+        """批次表和明细表在窄窗口里先保住计数、状态和大小。"""
+        batch = getattr(self, "batch_table", None)
+        if batch is not None and batch.isVisible():
+            viewport = batch.viewport().width()
+            widths = [70, 150, 170, 110, 60, 60, 60, 60, 60, 240]
+            extra = sum(widths) - viewport
+            if viewport > 200 and extra > 0:
+                for index, floor in ((9, 96), (2, 96), (1, 120)):
+                    shrink = min(extra, widths[index] - floor)
+                    if shrink > 0:
+                        widths[index] -= shrink
+                        extra -= shrink
+                for index, width in enumerate(widths):
+                    batch.setColumnWidth(index, width)
+        items = getattr(self, "item_table", None)
+        if items is None or not items.isVisible():
+            return
+        viewport = items.viewport().width()
+        if viewport < 200:
+            return
+        fm = items.horizontalHeader().fontMetrics()
+        size_w = max(70, fm.horizontalAdvance("1024.0 KB") + 24)
+        status_w = max(88, fm.horizontalAdvance("已移动") + 24)
+        source_w = max(80, fm.horizontalAdvance("长期规则") + 24)
+        seq_w = 46
+        reason_pref = 200
+        fixed = seq_w + size_w + status_w + source_w
+        rest = viewport - fixed
+        if rest >= 180 + reason_pref:
+            reason_w = reason_pref
+        else:
+            reason_w = max(72, min(reason_pref, rest // 3 if rest > 0 else 72))
+        header = items.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Fixed)
+        items.setColumnWidth(0, seq_w)
+        header.setSectionResizeMode(3, QHeaderView.Fixed)
+        items.setColumnWidth(3, size_w)
+        header.setSectionResizeMode(4, QHeaderView.Fixed)
+        items.setColumnWidth(4, status_w)
+        header.setSectionResizeMode(5, QHeaderView.Interactive)
+        items.setColumnWidth(5, reason_w)
+        header.setSectionResizeMode(6, QHeaderView.Fixed)
+        items.setColumnWidth(6, source_w)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+
     def showEvent(self, event):
         super().showEvent(event)
         QTimer.singleShot(0, self._layout_row_pickers)
+        QTimer.singleShot(0, self._fit_history_columns)
 
     def _turn_page(self, delta: int):
         self._page = max(0, self._page + delta)
@@ -1902,8 +1955,10 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        # S3 / guib F-05：按可用屏幕缩小，1366×768 / 150% 也能看到「开始整理」
-        _fit_dialog(self, 1280, 780, min_width=820, min_height=460)
+        # S3 / guib F-05：按主屏可用区域缩小，1366×768 / 150% 也能看到「开始整理」。
+        # 不能用此时的 dlg.screen()：窗口还在 (0, 0)，会落到左边那块竖屏上。
+        _fit_dialog(self, 1280, 780, min_width=820, min_height=460,
+                    screen=QApplication.primaryScreen())
         self._center_window()
 
         # V1.2: 统一任务状态来源（_working/_plan_working 是它的属性）
@@ -2197,9 +2252,13 @@ class MainWindow(QMainWindow):
                 "本次整理不受影响。")
 
     def _center_window(self):
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move((screen.width() - self.width()) // 2,
-                  (screen.height() - self.height()) // 2)
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        self.move(
+            area.x() + max(0, (area.width() - self.width()) // 2),
+            area.y() + max(0, (area.height() - self.height()) // 2))
 
 
     def _build_ui(self):
@@ -2753,6 +2812,8 @@ class MainWindow(QMainWindow):
         self.table.setPalette(table_pal)
         self.table.itemSelectionChanged.connect(self._update_button_states)
         self._suppress_cell_signals = False
+        self._fitting_columns = False
+        self.table.viewport().installEventFilter(self)
         center.addWidget(self.table, stretch=1)
 
         footer = QHBoxLayout()
@@ -2906,6 +2967,7 @@ class MainWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         QTimer.singleShot(0, self._reset_sidebar_scroll)
+        QTimer.singleShot(0, self._fit_preview_columns)
 
     def _reset_sidebar_scroll(self):
         scroll = getattr(self, "side_scroll", None)
@@ -3103,6 +3165,7 @@ class MainWindow(QMainWindow):
                 sizes[2] = 0
                 splitter.setSizes(sizes)
             inspector.hide()
+            self._fit_preview_columns()
             return
         self._set_inspector_handle_locked(False)
         if not inspector.isHidden():
@@ -3116,6 +3179,7 @@ class MainWindow(QMainWindow):
         pane_width = floor if room < floor else max(floor, min(preferred, room))
         inspector.show()
         splitter.setSizes([side, max(table_min, table - pane_width), pane_width])
+        self._fit_preview_columns()
 
     def _show_inspector_content(self, item):
         """显示正文摘录或读取失败原因；图片走「图片文字」那一栏。"""
@@ -4173,6 +4237,10 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, event):
         etype = event.type()
+        table = getattr(self, "table", None)
+        if (table is not None and obj is table.viewport()
+                and etype == QEvent.Type.Resize):
+            self._fit_preview_columns()
         if obj is getattr(self, "path_edit", None):
             if etype == QEvent.Type.FocusIn:
                 self._path_focus_token += 1
@@ -5684,6 +5752,63 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, 5, size_item)
         self._suppress_cell_signals = False
         self._apply_plan_filters()
+        self._fit_preview_columns()
+
+    def _fit_preview_columns(self):
+        """窄表格先保住「状态」和「大小」，再把分类依据让给路径列。
+
+        分类依据固定 200 时，打开右侧说明或窗口只有八百多宽，
+        原位置/目标位置会被挤成一个字，大小列标题也被裁掉。
+        """
+        table = getattr(self, "table", None)
+        if table is None or not self.isVisible() or table.columnCount() < 6:
+            return
+        if getattr(self, "_fitting_columns", False):
+            return
+        viewport = table.viewport().width()
+        if viewport < 160:
+            return
+        fm = table.horizontalHeader().fontMetrics()
+
+        def need(text: str) -> int:
+            return fm.horizontalAdvance(text) + 24
+
+        check_w = max(72, need("全选") + 16)
+        status_w = max(need(text) for text in (
+            "状态", "将移动", "将改名", "已跳过", "待确认", "已改选",
+            "手动修正", "待定", "留在原处", "未勾选"))
+        size_w = max(need("大小"), need("1024.0 KB"))
+        path_w = max(need("原位置"), need("目标位置"))
+        reason_floor = max(48, need("依据"))
+        rest = viewport - check_w - status_w - size_w
+        if rest >= path_w * 2 + 200:
+            reason_w = 200
+        elif rest > reason_floor + 48:
+            reason_w = min(200, rest - path_w)
+            reason_w = max(reason_floor, reason_w)
+        else:
+            # 状态和大小优先占满。分类依据再让，路径列至少留一点。
+            reason_w = max(36, rest - 48)
+        reason_w = min(reason_w, max(0, rest))
+        header = table.horizontalHeader()
+        self._fitting_columns = True
+        try:
+            header.blockSignals(True)
+            header.setMinimumSectionSize(12)
+            header.setSectionResizeMode(0, QHeaderView.Fixed)
+            table.setColumnWidth(0, check_w)
+            header.setSectionResizeMode(3, QHeaderView.Interactive)
+            table.setColumnWidth(3, max(reason_floor, reason_w))
+            header.setSectionResizeMode(4, QHeaderView.Fixed)
+            table.setColumnWidth(4, status_w)
+            header.setSectionResizeMode(5, QHeaderView.Fixed)
+            table.setColumnWidth(5, size_w)
+            header.setSectionResizeMode(1, QHeaderView.Stretch)
+            header.setSectionResizeMode(2, QHeaderView.Stretch)
+        finally:
+            header.blockSignals(False)
+            self._fitting_columns = False
+        self._place_header_select_all()
 
     def _on_check_changed(self, row: int, state: int):
         if self._suppress_cell_signals:
