@@ -12,7 +12,8 @@
 import os, sys, tempfile, shutil, threading, time, json
 from collections import Counter
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 from scanner import scan_directory, _find_all_project_roots, _looks_like_project_root
@@ -321,23 +322,32 @@ def t_e2e():
     rec("TE1", "端到端计划生成 5 项", "通过" if plan.total == 5 else "未通过",
         f"plan.total={plan.total}")
 
+    # 待定项默认不勾选，不进入本次移动。其余没有保护的文件应全部移动。
+    pending = [i.file.rel_path for i in plan.items if not i.selected]
+    selected_n = plan.selected_count
+
     # 执行
     st = Storage(root)
     er = execute_plan(plan, st)
     st.close()
 
-    # 所有文件都应该被移动（没保护）
-    rec("TE2", "执行后 5 个文件成功移动", "通过" if er.moved == 5 else "未通过",
-        f"moved={er.moved} failed={er.failed} skipped={er.skipped}")
+    te2_ok = (er.moved == selected_n == 4 and er.failed == 0
+              and er.skipped == 0 and len(pending) == 1
+              and "随机" in pending[0])
+    rec("TE2", "执行后勾选的 4 个文件成功移动，待定的随机文件留在原处",
+        "通过" if te2_ok else "未通过",
+        f"moved={er.moved} failed={er.failed} skipped={er.skipped} "
+        f"未勾选={pending}")
 
-    # 归档目录里有 5 个文件
     after_move = fp_map(root, exclude={".organizer"})
-    # 已移动的源不在了，归档目录里有新文件
-    moved_ok = sum(1 for p in after_move if p.startswith("_已整理")) == 5
-    src_gone = all(not os.path.isfile(os.path.join(root, k)) for k in before
-                   if not k.startswith("_已整理"))
-    rec("TE3", "源目录文件消失 + 归档目录出现", "通过" if moved_ok else "未通过",
-        f"归档目录文件={sum(1 for p in after_move if p.startswith('_已整理'))}")
+    archived = sum(1 for p in after_move if p.startswith("_已整理"))
+    moved_sources = [k for k in before if "随机" not in k]
+    src_gone = all(not os.path.isfile(os.path.join(root, k)) for k in moved_sources)
+    pending_stays = any(
+        os.path.isfile(os.path.join(root, k)) for k in before if "随机" in k)
+    rec("TE3", "勾选文件进入归档目录，待定文件仍在原处",
+        "通过" if archived == 4 and src_gone and pending_stays else "未通过",
+        f"归档目录文件={archived} 源已离开={src_gone} 待定仍在={pending_stays}")
 
     # 撤销
     st2 = Storage(root)

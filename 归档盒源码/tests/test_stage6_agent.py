@@ -164,7 +164,7 @@ def close_window(win):
 
 def ask(win, instruction):
     """从主窗口打开 AI 管家并完成一次查找。"""
-    win.on_agent()
+    win.on_agent_quick()
     dlg = win._agent_dialog
     assert dlg is not None, "AI 管家窗口没有打开"
     dlg.set_instruction(instruction)
@@ -208,7 +208,7 @@ def cancel_race_case(root, order):
     """两次查找途中取消；按指定顺序放行，返回可断言的结果。"""
     before = snapshot(root)
     win = open_window(root)
-    win.on_agent()
+    win.on_agent_quick()
     dlg = win._agent_dialog
     gates = []
     entered = []
@@ -250,7 +250,7 @@ def cancel_race_case(root, order):
         batch_count = len(batches(root))
 
         # 重新打开管家，按最新保护设置应仍能出正常方案。
-        win.on_agent()
+        win.on_agent_quick()
         new_dlg = win._agent_dialog
         new_dlg.set_instruction("帮我找这学期的数据结构实验报告")
         new_dlg.start_search()
@@ -555,7 +555,7 @@ def main():
     # ---------------- 5. 窗口冒烟：入口按钮、表格文本、取消/应用 ----------------
     from agent_dialog import AgentDialog
     swin = open_window(make_normal_space("smoke"))
-    swin.on_agent()
+    swin.on_agent_quick()
     sdlg = swin._agent_dialog
     rec("S618",
         "主界面 AI 管家入口可打开非模态窗口，并显示输入框与两个结果表",
@@ -820,7 +820,7 @@ def main():
     flight_protected_abs = os.path.join(flight_root, "大二上/受保护的实验")
 
     fwin = open_window(flight_root)
-    fwin.on_agent()
+    fwin.on_agent_quick()
     fdlg = fwin._agent_dialog
     gate = threading.Event()
     entered = threading.Event()

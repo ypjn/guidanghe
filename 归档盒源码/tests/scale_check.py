@@ -26,7 +26,8 @@ import threading
 import time
 from collections import Counter
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -67,6 +68,10 @@ def dump(path, manifest):
 
 
 def main():
+    if not os.path.isdir(COPY_ROOT):
+        print(f"未测：真实资料副本不存在：{COPY_ROOT}")
+        print("这台机器没有从 NEU 资料复制的规模样本，不把缺失样本记成产品失败。")
+        return 2
     os.makedirs(OUT_DIR, exist_ok=True)
     app = QApplication([])
     QMessageBox.information = staticmethod(lambda *a, **kw: QMessageBox.Ok)

@@ -27,7 +27,8 @@ import shutil
 import sys
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -131,7 +132,8 @@ def main():
     # ==== 注入空操作：recover_batch 什么都不做 ====
     calls = []
 
-    def noop_recover(storage, batch_id=None, progress_cb=None):
+    def noop_recover(storage, batch_id=None, progress_cb=None,
+                     cancel_event=None):
         calls.append(batch_id)
         return RecoverResult()   # 空结果：不改库、不核对磁盘
 

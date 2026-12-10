@@ -421,6 +421,70 @@ class VolumeIndexTests(unittest.TestCase):
         if fstype:
             self.assertEqual(source_info.filesystem, fstype)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux tmpfs volume identity")
+    def test_linux_tmpfs_is_not_the_root_volume(self):
+        """没有 UUID 的临时文件系统用设备号，并且和根卷不是同一块盘。"""
+        from volume_identity import probe_volume
+
+        shm = "/dev/shm"
+        if not os.path.isdir(shm):
+            self.skipTest("本机没有 /dev/shm")
+        shm_info = probe_volume(shm)
+        root_info = probe_volume("/")
+        self.assertIsNotNone(shm_info)
+        self.assertIsNotNone(root_info)
+        self.assertNotEqual(shm_info.volume_id, root_info.volume_id)
+        self.assertNotEqual(shm_info.dev, root_info.dev)
+        child = os.path.join(shm, "archivebox-vol-child")
+        os.makedirs(child, exist_ok=True)
+        self.addCleanup(os.rmdir, child)
+        child_info = probe_volume(child)
+        self.assertEqual(child_info.volume_id, shm_info.volume_id)
+        self.assertEqual(child_info.filesystem, shm_info.filesystem)
+        self.assertTrue(
+            shm_info.volume_id.startswith("dev:")
+            or shm_info.volume_id.startswith("uuid:"),
+            shm_info.volume_id,
+        )
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux renameat2")
+    def test_linux_same_volume_rename_keeps_inode_and_refuses_overwrite(self):
+        """同卷移动保留 inode；目标已存在时不覆盖。跨卷退回不支持。"""
+        from executor import _rename_no_replace
+
+        src = os.path.join(self.tmp, "原件.txt")
+        dst = os.path.join(self.tmp, "归档", "原件.txt")
+        os.makedirs(os.path.dirname(dst))
+        payload = "same-volume payload\n".encode()
+        with open(src, "wb") as handle:
+            handle.write(payload)
+        src_ino = os.stat(src).st_ino
+        status, detail = _rename_no_replace(src, dst)
+        self.assertEqual(status, "ok", detail)
+        self.assertFalse(os.path.exists(src))
+        self.assertEqual(os.stat(dst).st_ino, src_ino)
+        with open(dst, "rb") as handle:
+            self.assertEqual(handle.read(), payload)
+
+        other = os.path.join(self.tmp, "另一份.txt")
+        with open(other, "wb") as handle:
+            handle.write(b"do-not-overwrite\n")
+        status, detail = _rename_no_replace(other, dst)
+        self.assertEqual(status, "exists", detail)
+        self.assertTrue(os.path.exists(other))
+        with open(dst, "rb") as handle:
+            self.assertEqual(handle.read(), payload)
+
+        if os.path.isdir("/dev/shm") and os.stat("/dev/shm").st_dev != os.stat(self.tmp).st_dev:
+            cross = os.path.join("/dev/shm", "archivebox-cross-rename")
+            with open(cross, "wb") as handle:
+                handle.write(b"cross-device\n")
+            self.addCleanup(lambda: os.path.exists(cross) and os.remove(cross))
+            status, detail = _rename_no_replace(
+                cross, os.path.join(self.tmp, "cross.txt"))
+            self.assertEqual(status, "unsupported", detail)
+            self.assertTrue(os.path.exists(cross))
+
     @unittest.skipIf(os.name == "nt", "POSIX directory symlink escape check")
     def test_directory_symlink_outside_space_not_indexed(self):
         """目录符号链接指向空间外时，索引不得把哨兵登记成空间内文件。"""

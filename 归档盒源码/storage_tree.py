@@ -299,11 +299,15 @@ class StorageTree(QTreeWidget):
         self._load(item)
 
     def _on_clicked(self, item: QTreeWidgetItem, _column: int):
+        if item is None:
+            return
         path = item.data(0, ROLE_PATH)
         if path:
             self.folderHighlighted.emit(path)
 
     def _on_double_clicked(self, item: QTreeWidgetItem, _column: int):
+        if item is None:
+            return
         self._emit_activated(item)
 
     def _emit_activated(self, item: QTreeWidgetItem):

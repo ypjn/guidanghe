@@ -22,7 +22,8 @@ import shutil
 import sys
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 from PySide6.QtWidgets import QApplication, QMessageBox, QDialog
@@ -33,9 +34,17 @@ from main import MainWindow
 from classification_config import config_path
 from config_dialog import ClassificationConfigDialog, _check_item, _text_item
 
+
+def _shot_dir_for_host(mac_path: str) -> str:
+    """Mac 验收目录不存在时，截图改写到本机临时目录，避免在 Linux 上建 /Users。"""
+    if os.path.isdir(os.path.dirname(mac_path)):
+        return mac_path
+    return os.path.join("/tmp", "归档盒Linux验收", os.path.basename(mac_path))
+
 BASE = "/tmp/_v13_desktop_check"
 SHOT_DIR = ("/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒-项目设计/"
             "验收截图_20261108_V13")
+SHOT_DIR = _shot_dir_for_host(SHOT_DIR)
 RESULTS = []
 
 

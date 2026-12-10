@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import time
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
@@ -20,7 +21,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from intake_model import normalize_path
 from main import MainWindow
 from storage_tree import (
-    ROLE_PATH, Place, StorageTree, list_child_dirs, list_places, posix_drives,
+    ROLE_LOADED, ROLE_PATH, Place, StorageTree, list_child_dirs, list_places,
+    posix_drives,
 )
 
 RESULTS = []
@@ -87,6 +89,11 @@ def main():
         ]
         tree = StorageTree(places)
         home_item = tree.topLevelItem(1)
+        app = QApplication.instance()
+        deadline = time.time() + 5
+        while time.time() < deadline and home_item.childCount() == 0:
+            app.processEvents()
+            time.sleep(0.01)
         shown = [home_item.child(i).text(0) for i in range(home_item.childCount())]
         highlighted = []
         activated = []
@@ -103,11 +110,19 @@ def main():
                     and not current.isExpanded())
         empty = tree.topLevelItem(0)
         tree.expandItem(empty)
+        deadline = time.time() + 5
+        while time.time() < deadline and not empty.data(0, ROLE_LOADED):
+            app.processEvents()
+            time.sleep(0.01)
         empty_child = None
         for i in range(empty.childCount()):
             if empty.child(i).text(0) == "空文件夹":
                 empty_child = empty.child(i)
         tree.expandItem(empty_child)
+        deadline = time.time() + 5
+        while time.time() < deadline and not empty_child.data(0, ROLE_LOADED):
+            app.processEvents()
+            time.sleep(0.01)
         no_arrow = (empty_child.childCount() == 0
                     and empty_child.childIndicatorPolicy()
                     == empty_child.ChildIndicatorPolicy.DontShowIndicator)
@@ -149,10 +164,13 @@ def main():
         w._open_sidebar_space(other)
         blocked = os.path.normcase(os.path.realpath(w.path_edit.text().strip())) == (
             os.path.normcase(os.path.realpath(target)))
-        ok = home_name in labels and opened and blocked and "Macintosh HD" in labels or (
-            sys.platform == "win32")
-        if sys.platform != "win32":
-            ok = home_name in labels and "Macintosh HD" in labels and opened and blocked
+        if sys.platform == "darwin":
+            disk_ok = "Macintosh HD" in labels
+        elif sys.platform == "linux":
+            disk_ok = "本机磁盘" in labels
+        else:
+            disk_ok = True
+        ok = home_name in labels and disk_ok and opened and blocked
         rec("S05", "主窗口侧栏显示磁盘，双击入口会切换且忙碌时拒绝", ok,
             f"顶层={labels} 已打开={opened} 忙碌拒绝={blocked}")
         w.close()

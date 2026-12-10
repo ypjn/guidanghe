@@ -521,12 +521,35 @@ def _format_neighbor_reason(
     return "".join(lines)
 
 
+def _neighbor_blob(item: PlanItem, limit: int) -> str:
+    parts = [item.file.filename or ""]
+    if item.ocr_text:
+        parts.append(item.ocr_text[:limit])
+    if item.content_text:
+        parts.append(item.content_text[:limit])
+    return "\n".join(parts)
+
+
+def _common_neighbor_phrases(items: List[PlanItem]) -> set:
+    """出现在多个文件里的短句是套话，不能当成和旁边是同一类的证据。"""
+    counts: dict = {}
+    for item in items:
+        seen = set()
+        for phrase in _CJK_RUN.findall(_neighbor_blob(item, 2000)):
+            if phrase in _NEIGHBOR_GENERIC or phrase in seen:
+                continue
+            seen.add(phrase)
+            counts[phrase] = counts.get(phrase, 0) + 1
+    return {phrase for phrase, count in counts.items() if count >= 3}
+
+
 def _group_unregistered_with_neighbors(items: List[PlanItem], root: str) -> None:
     """没登记的文件对照旁边已经归好的文件。
 
     只看文件名、图片文字、对方的类别名，以及可选的拍摄设备/日期软提示。
     对得上同一类，就归进那一类，并留下原来的目录，避免把整夹无关照片
     一起拖走。两边都能对上时不改。EXIF 单独命中不足以归类。
+    好几个文件都有的同一句正文不算重合。
     """
     try:
         from media_hints import capture_hint, is_image_path
@@ -534,6 +557,7 @@ def _group_unregistered_with_neighbors(items: List[PlanItem], root: str) -> None
         capture_hint = None  # type: ignore
         is_image_path = lambda _p: False  # noqa: E731
 
+    common_phrases = _common_neighbor_phrases(items)
     for _ in range(4):
         donors: dict = {}
         for item in items:
@@ -552,14 +576,11 @@ def _group_unregistered_with_neighbors(items: List[PlanItem], root: str) -> None
                 bucket["stems"].add(stem)
             if not bucket["sample"]:
                 bucket["sample"] = item.file.filename
-            blob = item.file.filename
-            if item.ocr_text:
-                blob = blob + "\n" + item.ocr_text[:500]
-            if item.content_text:
-                blob = blob + "\n" + item.content_text[:500]
+            blob = _neighbor_blob(item, 500)
             if len(bucket["phrases"]) < 80:
                 for phrase in _CJK_RUN.findall(blob):
-                    if phrase not in _NEIGHBOR_GENERIC:
+                    if (phrase not in _NEIGHBOR_GENERIC
+                            and phrase not in common_phrases):
                         bucket["phrases"].add(phrase)
                     if len(bucket["phrases"]) >= 80:
                         break

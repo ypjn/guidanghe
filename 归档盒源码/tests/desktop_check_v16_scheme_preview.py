@@ -34,9 +34,17 @@ from planner import build_plan, MODE_BY_DIRECTION_SEMESTER
 from scanner import scan_directory
 from target_tree_dialog import TargetTreeDialog
 
+
+def _shot_dir_for_host(mac_path: str) -> str:
+    """Mac 验收目录不存在时，截图改写到本机临时目录，避免在 Linux 上建 /Users。"""
+    if os.path.isdir(os.path.dirname(mac_path)):
+        return mac_path
+    return os.path.join("/tmp", "归档盒Linux验收", os.path.basename(mac_path))
+
 BASE = os.path.join("/tmp", "_v16_desktop_check")
 SHOT_DIR = ("/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒-项目设计/"
             "验收截图_20261109_V16方案与预览")
+SHOT_DIR = _shot_dir_for_host(SHOT_DIR)
 RESULTS = []
 
 

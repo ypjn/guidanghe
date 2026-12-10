@@ -19,7 +19,8 @@ import sys
 import threading
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -44,16 +45,15 @@ GATE = threading.Event()
 REAL_GEN = real_generate_plan
 
 
-def gated_generate_plan(scan_result, mode, rules, cancel_event=None,
-                        progress_cb=None, config=None):
+def gated_generate_plan(*args, **kwargs):
+    scan_result = args[0] if args else kwargs["scan_result"]
+    progress_cb = kwargs.get("progress_cb")
     total = max(1, len(scan_result.files))
     if progress_cb:
         first = scan_result.files[0].rel_path if scan_result.files else ""
         progress_cb(1, total, first)
     GATE.wait(timeout=30)          # 测试放行后才继续
-    return REAL_GEN(scan_result, mode, rules,
-                    cancel_event=cancel_event, progress_cb=progress_cb,
-                    config=config)
+    return REAL_GEN(*args, **kwargs)
 
 
 def boom_generate_plan(*args, **kwargs):
@@ -174,8 +174,8 @@ def main():
     # 夹具：每场景 160 个文件，保证计划生成既有真实内容又不会太久
     t1 = fresh("scan_vs_plan")
     for i in range(160):
-        mk(t1, "课程A", f"doc_{i:03d}.docx", "v" * 2048)
-        mk(t1, "课程B", f"doc_{i:03d}.pdf", "p" * 2048)
+        mk(t1, "大一下", "高数", f"doc_{i:03d}.docx", "v" * 2048)
+        mk(t1, "大一下", "英语", f"doc_{i:03d}.pdf", "p" * 2048)
 
     t2 = fresh("cancel_scenario")
     for i in range(160):
@@ -188,6 +188,7 @@ def main():
     GATE.clear()
     w1 = make_window(t1)
     windows.append(w1)
+    w1._storage = Storage(t1)
     w1._set_working(True, "扫描中……")
     w1._generate_and_show_plan()
 
@@ -253,6 +254,7 @@ def main():
     w2 = make_window(t2)
     windows.append(w2)
     w2._storage = Storage(t2)
+    w2.mode = w2.mode_combo.currentData()
     old_plan = REAL_GEN(w2.scan_result, w2.mode, w2.rules)
     w2.current_plan = old_plan
     w2._plan_valid = True
@@ -269,9 +271,10 @@ def main():
 
     # 用户点取消按钮（真实走 on_cancel_execute -> _cancel_plan_generation）
     w2.btn_cancel.click()
-    pump(app, 0.05)
+    # 取消标记只在生成相位保留。结束信号一处理就会清掉，所以在处理事件前读取。
     p2_cancel_requested = w2._plan_cancel_requested
     p2_cancel_btn_disabled = not w2.btn_cancel.isEnabled()
+    pump(app, 0.05)
 
     GATE.set()
     stopped = wait_until(app, lambda: not w2._plan_working
@@ -313,6 +316,8 @@ def main():
     cleanup_window(w2, app)
 
     # ========== P3: 过期 seq 的信号必须全部丢弃 ==========
+    # 按类型整理时，自有课程文件夹默认不勾选。放一个收件箱文件，计划才有可执行项。
+    mk(t1, "下载", "inbox.pdf", "z" * 2048)
     w3 = make_window(t1)
     windows.append(w3)
     w3._storage = Storage(t1)

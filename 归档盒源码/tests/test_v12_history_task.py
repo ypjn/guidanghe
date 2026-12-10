@@ -26,7 +26,8 @@ import sys
 import threading
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -164,15 +165,20 @@ def main():
     # ---- H1: 空历史（此时还没执行，先验证再执行） ----
     w.on_history()
     d = w._history_dialog
-    h1_ok = (d is not None and d.batch_table.rowCount() == 0
+    empty_note = d.batch_table.item(0, 0) if d is not None else None
+    h1_ok = (d is not None and not d._batches
+             and empty_note is not None
+             and empty_note.text() == "这个文件夹还没有整理记录"
              and not d.btn_undo.isEnabled()
              and not d.btn_recover.isEnabled()
              and not d.btn_export.isEnabled()
              and d.item_table.rowCount() == 0)
-    rec("H1", "空历史：无批次、撤销/恢复/导出均不可用",
+    rec("H1", "空历史：说明没有记录，撤销/恢复/导出均不可用",
         "通过" if h1_ok else "未通过",
-        f"批次行数={d.batch_table.rowCount()}；撤销={d.btn_undo.isEnabled()}；"
-        f"恢复={d.btn_recover.isEnabled()}；导出={d.btn_export.isEnabled()}")
+        f"说明={empty_note.text() if empty_note else None}；"
+        f"批次数={len(d._batches) if d else None}；"
+        f"撤销={d.btn_undo.isEnabled()}；恢复={d.btn_recover.isEnabled()}；"
+        f"导出={d.btn_export.isEnabled()}")
     d.close()
     pump(app)
 
@@ -529,14 +535,14 @@ def main():
     ur = undo_latest_batch(st)
     acts_u = {a.action_index: a for a in st.get_actions(bid)}
     st.close()
-    h9f_ok = (ur.restored >= 1
-              and acts_u[0].status == "undone"
-              and os.path.isfile(src_a) and not os.path.isfile(tgt_a)
-              and _sha(src_a) == sha_a
+    # 批次里还有 planned/paused 时，撤销整批拒绝，避免在状态未定的批次上搬文件。
+    h9f_ok = (ur.refused and ur.restored == 0 and not ur.is_complete
+              and acts_u[0].status == "moved"
+              and os.path.isfile(tgt_a) and not os.path.isfile(src_a)
               and acts_u[2].status == "paused" and acts_u[3].status == "paused"
               and os.path.isfile(tgt_c) and os.path.isfile(src_d)
               and os.path.isfile(tgt_d))
-    rec("H9f", "后续撤销：已确认 moved 项路径与内容恢复；paused 项保持现状",
+    rec("H9f", "批次仍有暂停项时拒绝撤销，已移动和暂停的文件都保持原状",
         "通过" if h9f_ok else "未通过",
         f"撤销恢复 {ur.restored} 项；动作0={acts_u[0].status}，"
         f"源回位={os.path.isfile(src_a)}，内容一致={_sha(src_a) == sha_a}，"
@@ -995,8 +1001,7 @@ def main():
         QTimer.singleShot(60, lambda: timer_fired.append(True))
         pump(app, 0.3)
         r1_busy = (wR1.task.kind == "recover" and wR1.task.root == rootR1
-                   and not wR1.task.cancelable
-                   and not wR1.btn_cancel.isVisible()
+                   and wR1.task.cancelable
                    and not wR1.btn_scan.isEnabled())
         r1_responsive = bool(timer_fired)
         # 忙碌期间不产生重叠任务
@@ -1175,9 +1180,11 @@ def main():
                         and wR5._recover_result.batch_id == bidR5
                         and bR5.status == "cancelled_clean")
     # 规范化一致性：尾斜杠/相对形式视为同一目录，大小写不转换
+    tmp_real = os.path.realpath("/tmp")
     norm_ok = (main_mod._norm_root(rootR5 + "/") == main_mod._norm_root(rootR5)
                and main_mod._norm_root(wrong_root) != main_mod._norm_root(rootR5)
-               and main_mod._norm_root("/tmp") == main_mod._norm_root("/private/tmp"))
+               and main_mod._norm_root("/tmp") == tmp_real
+               and main_mod._norm_root("/tmp/") == tmp_real)
     rec("R5", "恢复回调 seq+root 双重校验：错误root的成功/失败/进度均忽略，旧seq忽略，真实结果正常接受",
         "通过" if (r5_done_ignored and r5_fail_ignored and r5_prog_ignored
                   and r5_oldseq_ignored and r5_no_new_task and r5_real_accepted
@@ -1231,18 +1238,18 @@ def main():
                  refresh=dM.btn_refresh.isEnabled(),
                  export=dM.btn_export.isEnabled())
     st = Storage(rootM)
-    has_pending = st.get_pending_batch() is not None
+    has_undoable = st.get_undoable_batch() is not None
     st.close()
     h18_ok = (undo_enabled_before and ok_m
               and not any(busy_snapshot.values())
               and "任务进行中" in hint_busy
               and ok_m_end and after["refresh"] and after["export"]
-              and after["undo"] == has_pending)
+              and after["undo"] == has_undoable)
     rec("H18", "历史先打开→从历史启动撤销：忙碌期间撤销/恢复/导出/刷新全部禁用，结束后按真实条件恢复",
         "通过" if h18_ok else "未通过",
         f"启动前撤销可用={undo_enabled_before}；忙碌期按钮={busy_snapshot}（应全 False）；"
         f"提示={hint_busy}；结束后刷新={after['refresh']} 导出={after['export']} "
-        f"撤销={after['undo']}（数据库仍有可撤销批次={has_pending}）")
+        f"撤销={after['undo']}（数据库仍有可撤销批次={has_undoable}）")
 
     # H19：历史先打开→主窗口启动执行；忙碌期重开历史同样禁用
     rootN = fresh("rootN")
@@ -1325,16 +1332,19 @@ def main():
     fail_after = dict(refresh=dP.btn_refresh.isEnabled(),
                       export=dP.btn_export.isEnabled(),
                       undo=dP.btn_undo.isEnabled())
-    # 注入的异常发生在批次创建之前 → 数据库无批次、无选中 →
-    # 导出/撤销正确保持禁用（按真实条件），刷新恢复可用，任务回空闲
+    # 注入的异常发生在批次创建之前 → 数据库无批次。
+    # 空历史会留一行说明，导出/撤销保持禁用，刷新恢复可用。
+    empty_note = dP.batch_table.item(0, 0)
     h20_ok = (ok_p and fail_after["refresh"] and not fail_after["export"]
               and not fail_after["undo"]
               and wP.task.describe() == "空闲"
-              and dP.batch_table.rowCount() == 0)
+              and not dP._batches
+              and empty_note is not None
+              and empty_note.text() == "这个文件夹还没有整理记录")
     rec("H20", "执行失败后：历史按钮按真实条件恢复（刷新可用；无批次则导出/撤销保持禁用）",
         "通过" if h20_ok else "未通过",
         f"失败后按钮={fail_after}；任务状态={wP.task.describe()}；"
-        f"批次行数={dP.batch_table.rowCount()}（异常注入于批次创建前，应0）")
+        f"批次数={len(dP._batches)}；说明={empty_note.text() if empty_note else None}")
     dP.close()
     pump(app)
     wP.close()

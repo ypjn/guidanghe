@@ -11,6 +11,7 @@ __pycache__/
 归档盒源码/tmp_*/
 归档盒源码/archivebox_*/
 归档盒源码/consult_space_*/
+归档盒源码/启动日志.txt
 .flow_tmp/
 
 # local AI credentials / build-time bundled secrets

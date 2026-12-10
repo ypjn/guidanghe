@@ -307,9 +307,10 @@ def execute_plan(
                     f"{item.target_rel_path}：{e}")
                 continue
 
-        # ---- 移动（不覆盖：复制到临时名 → 独占创建目标 → 原子替换 → 删源）----
-        # 同卷优先一次「目标存在就失败」的重命名（renamex_np RENAME_EXCL）；
-        # 跨卷/不支持时才走复制路径。两条路都不覆盖已存在的目标。
+        # ---- 移动（不覆盖：同卷重命名，跨卷才复制）----
+        # 同卷优先一次「目标存在就失败」的重命名
+        # （macOS renamex_np RENAME_EXCL，Linux renameat2 RENAME_NOREPLACE，
+        # Windows MoveFileExW）；跨卷或不支持时才走复制路径。两条路都不覆盖已存在的目标。
         moved_ok, move_err, is_conflict = _move_file(
             src_path, target_path, root,
             on_tmp_ready=lambda rel, i=idx: storage.set_action_temp(
@@ -979,8 +980,12 @@ def _restore_to_path(read_fd: int, target_path: str, expected_size: int,
 
 
 _RENAME_EXCL = 0x4
+_RENAME_NOREPLACE = 1
+_AT_FDCWD = -100
 _renamex_np = None
 _renamex_checked = False
+_renameat2 = None
+_renameat2_checked = False
 
 
 def _open_source_shared(path: str) -> int:
@@ -1064,19 +1069,65 @@ def _rename_no_replace_windows(src_path: str, dst_path: str) -> tuple[str, str]:
     return "error", f"MoveFileExW 失败（WinError {err}）"
 
 
+def _rename_no_replace_linux(src_path: str, dst_path: str) -> tuple[str, str]:
+    """Linux 同卷「目标存在就失败」的重命名。
+
+    renameat2(RENAME_NOREPLACE) 在目标名已存在时返回 EEXIST，不覆盖。
+    跨卷返回 EXDEV，调用方再走复制。没有这个系统调用时返回 unsupported。
+    """
+    global _renameat2, _renameat2_checked
+    if not _renameat2_checked:
+        _renameat2_checked = True
+        try:
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            fn = getattr(libc, "renameat2", None)
+            if fn is not None:
+                fn.argtypes = [
+                    ctypes.c_int, ctypes.c_char_p,
+                    ctypes.c_int, ctypes.c_char_p,
+                    ctypes.c_uint,
+                ]
+                fn.restype = ctypes.c_int
+                _renameat2 = fn
+        except (OSError, AttributeError, TypeError):
+            _renameat2 = None
+    if _renameat2 is None:
+        return "unsupported", "当前平台没有 renameat2"
+
+    import ctypes
+    ret = _renameat2(
+        _AT_FDCWD, os.fsencode(src_path),
+        _AT_FDCWD, os.fsencode(dst_path),
+        _RENAME_NOREPLACE,
+    )
+    if ret == 0:
+        return "ok", ""
+    err = ctypes.get_errno()
+    if err == errno.EEXIST:
+        return "exists", ""
+    if err in (errno.EXDEV, errno.ENOTSUP, errno.EINVAL, errno.ENOSYS,
+               getattr(errno, "EOPNOTSUPP", 95)):
+        return "unsupported", os.strerror(err) or "跨卷或不支持"
+    return "error", f"{os.strerror(err)}（errno={err}）"
+
+
 def _rename_no_replace(src_path: str, dst_path: str) -> tuple[str, str]:
     """同卷「目标存在就失败」的重命名。
 
     返回值：("ok"|"exists"|"unsupported"|"error", 说明)。
-    macOS 使用 renamex_np(RENAME_EXCL, 0x4)：目标名已存在时返回 EEXIST，
-    绝不覆盖；Windows 使用不带 REPLACE_EXISTING 的 MoveFileExW。
+    macOS 使用 renamex_np(RENAME_EXCL, 0x4)，Linux 使用
+    renameat2(RENAME_NOREPLACE)，Windows 使用不带 REPLACE_EXISTING 的
+    MoveFileExW。目标名已存在时返回 exists，绝不覆盖。
     不回退到 os.replace / os.rename（它们的覆盖语义会丢文件）。
     """
     global _renamex_np, _renamex_checked
     if sys.platform == "win32":
         return _rename_no_replace_windows(src_path, dst_path)
+    if sys.platform == "linux":
+        return _rename_no_replace_linux(src_path, dst_path)
     if sys.platform != "darwin":
-        return "unsupported", "当前平台没有 renamex_np"
+        return "unsupported", "当前平台没有不覆盖重命名"
     if not _renamex_checked:
         _renamex_checked = True
         try:

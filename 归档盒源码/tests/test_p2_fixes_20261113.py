@@ -367,13 +367,19 @@ def t13_protect_normcase():
     root = fresh("g1_normcase")
     sub = os.path.join(root, "保护目录")
     os.makedirs(sub)
+    lookup = sub.upper()
     try:
-        got = protect_config.normalize_manual_path(root, sub.upper())
+        got = protect_config.normalize_manual_path(root, lookup)
         err = ""
     except Exception as e:      # noqa: BLE001
         got, err = "", str(e)
-    ok_ = bool(got) and not err
-    ok("P2-13", "保护路径大小写比较统一 normcase", ok_, f"返回={got} 错误={err}")
+    if os.path.isdir(lookup):
+        ok_ = bool(got) and os.path.normcase(got) == os.path.normcase(sub)
+        detail = f"大小写不敏感卷接受大写路径，返回={got} 错误={err}"
+    else:
+        ok_ = (not got) and ("不存在" in err or "不是文件夹" in err)
+        detail = f"大小写敏感卷拒绝不存在的大写路径，返回={got} 错误={err}"
+    ok("P2-13", "保护路径大小写比较统一 normcase", ok_, detail)
 
 
 # ==================== 组4 分类剩余 ====================
@@ -529,11 +535,10 @@ def t21_version_and_guide():
     title = main_mod.APP_TITLE
     payload = CT.export_scheme_payload(default_config(), "x")
     ok_ = (title == app_metadata.APP_TITLE
-           and title == "归档盒 V1.8"
+           and title == f"归档盒 {app_metadata.APP_VERSION_LABEL}"
            and payload["app"]["name"] == "归档盒"
-           and payload["app"]["version"] == app_metadata.APP_VERSION
-           and payload["app"]["version"] == "1.8.0")
-    ok("P2-21", "版本号在窗口标题和方案导出中一致（V1.8）", ok_,
+           and payload["app"]["version"] == app_metadata.APP_VERSION)
+    ok("P2-21", "版本号在窗口标题和方案导出中一致", ok_,
        f"标题={title} 导出版本={payload['app']['version']}")
 
 

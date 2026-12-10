@@ -37,7 +37,8 @@ import sys
 import threading
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -215,7 +216,8 @@ def main():
         p1 = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [], config=cfg)
         item = p1.items[0]
         ok = (src == "custom"
-              and old_target == "_已整理/待定/自定义学期/report.pdf"
+              and old_target ==
+              "_已整理/待定/自定义学期/机器人基础/实验一/report.pdf"
               and item.target_rel_path ==
               "_已整理/课程/2026秋-自定义学期/机器人基础/文档/实验一/report.pdf"
               and item.rule_key == "semester_dir:2026秋-自定义学期/机器人基础"
@@ -317,7 +319,7 @@ def main():
 
         ok = (on_cat == "数据结构A"
               and off_item.category == "数据结构"
-              and "目录锚定" in off_item.rule_applied
+              and "按该目录归类" in off_item.rule_applied
               and kw1 == "离散数学" and kw2 == "高等数学"
               and kw3 == "已完成期末（未细分）")
         rec("C04", "启用、停用、顺序调整真实生效",
@@ -675,15 +677,14 @@ def main():
         GATE.clear()
         CAPTURED.clear()
 
-        def gated_gen(scan_result, mode, rules, cancel_event=None,
-                      progress_cb=None, config=None):
-            CAPTURED["config"] = config
+        def gated_gen(*args, **kwargs):
+            scan_result = args[0] if args else kwargs["scan_result"]
+            progress_cb = kwargs.get("progress_cb")
+            CAPTURED["config"] = kwargs.get("config")
             if progress_cb:
                 progress_cb(1, len(scan_result.files), "gated")
             GATE.wait(30)
-            return REAL_GEN(scan_result, mode, rules,
-                            cancel_event=cancel_event,
-                            progress_cb=progress_cb, config=config)
+            return REAL_GEN(*args, **kwargs)
         main_mod.generate_plan = gated_gen
         w._generate_and_show_plan()
         started = wait_until(app, lambda: w._plan_worker is not None
@@ -770,8 +771,11 @@ def main():
         after = inventory(root)
         restored_files = all(os.path.exists(os.path.join(root, rel))
                              for rel in before)
-        ok = (src2 == "custom" and len(moved_paths) == 3 and snapshot_ok
-              and undo.is_complete and restored_files and before == after)
+        # 散落.txt 是待定项，默认不勾选，不进入这次移动。
+        ok = (src2 == "custom" and len(moved_paths) == 2 and res.moved == 2
+              and snapshot_ok and undo.is_complete and restored_files
+              and before == after
+              and os.path.isfile(os.path.join(root, "散落.txt")))
         rec("C13", "自定义配置生成的计划：整理→重开→撤销，路径与内容恢复一致",
             "通过" if ok else "未通过",
             f"移动={res.moved}；目标示例={moved_paths[:2]}；"
@@ -837,11 +841,12 @@ def main():
         new_id = st.create_batch(new_plan, "新批次")
         new_batch = st.get_batch(new_id)
         mixed_ok = (new_batch is not None and bool(new_batch.config_snapshot))
-        # 旧批次仍可撤销（读/写兼容）
+        # 新批次还在 planning，不能被当成已完成而撤销。
+        # 收起这个未执行批次后，迁移来的旧批次仍应能完整撤销。
         undo = undo_latest_batch(st)
+        new_blocks = undo.refused and not undo.is_complete
+        st.update_batch_status(new_id, "undone")
         st.close()
-        # 迁移后最后批次是新建的空计划批次，撤销它会先处理它；
-        # 直接再撤销一次以覆盖旧批次
         st2 = Storage(root)
         undo2 = undo_latest_batch(st2)
         st2.close()
@@ -863,7 +868,7 @@ def main():
         future_ok = src3 == "custom" and any(
             r.source == "兼容学期" for r in cfg3.semester_rules)
         ok = ("config_json" in cols and readable and mixed_ok
-              and undo.is_complete and undo2.is_complete and old_file_back
+              and new_blocks and undo2.is_complete and old_file_back
               and src == "default" and no_config_created and future_ok)
         rec("C14", "旧历史（无 config_json）与旧配置格式按兼容策略处理",
             "通过" if ok else "未通过",
@@ -963,8 +968,9 @@ def main():
         p = copy.deepcopy(base)
         p["keyword_rules"].append(
             {"keywords": [123], "target": "目标", "direction": "课程"})
+        keyword_index = len(p["keyword_rules"])
         cases.append(("关键词元素数字", p,
-                      ("keyword_rules 第 13 项",
+                      (f"keyword_rules 第 {keyword_index} 项",
                        "keywords 第 1 个元素", "文本")))
 
         p = copy.deepcopy(base)

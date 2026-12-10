@@ -36,7 +36,8 @@ import threading
 import time
 import traceback
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -602,6 +603,10 @@ def main():
         apply_override_to_plan(plan, "散落.txt",
                                OverrideParams(direction="校园事务",
                                               semester="", category="临时"))
+        # 待定文件默认不勾选。用户已经改了目标，这次整理应带上它。
+        for item in plan.items:
+            if item.is_manual_overridden:
+                item.selected = True
         w = MainWindow()
         w.path_edit.setText(root)
         w._reset_for_new_dir(root)

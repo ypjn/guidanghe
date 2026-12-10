@@ -26,7 +26,8 @@ import subprocess
 import sys
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -365,6 +366,9 @@ def main():
     # ========== M11: 保护配置变更后旧预览立即失效 ==========
     w.manual_protect = [priv]
     save_manual_protect(uroot, [priv])
+    # 按类型整理时，自有文件夹里的文件默认不勾选。放一个收件箱文件，
+    # 失效前「开始整理」才有可执行项。
+    mk(uroot, "下载", "待整理.txt", "公开笔记")
     w._reset_for_new_dir(uroot)
     restored = w.manual_protect == [os.path.abspath(priv)]
 

@@ -25,7 +25,8 @@ import sys
 import tempfile
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(SRC, "tests")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)

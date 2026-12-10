@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -51,19 +52,48 @@ class PathReplaced(Exception):
 
 _RENAME_SWAP = 0x00000002  # macOS renamex_np 的 RENAME_SWAP 标志
 _RENAME_EXCL = 0x00000004  # macOS renamex_np 的 RENAME_EXCL 标志
+_AT_FDCWD = -100
+_LINUX_RENAME_NOREPLACE = 1  # renameat2：目标已存在则失败
+_LINUX_RENAME_EXCHANGE = 2   # renameat2：交换两个已存在的目录项
+
+
+def _renameat2(from_path: Path, to_path: Path, flags: int) -> None:
+    """Linux renameat2。失败时抛带 errno 的 OSError，成功则返回。"""
+    libc = ctypes.CDLL(None, use_errno=True)
+    func = getattr(libc, "renameat2", None)
+    if func is None:
+        raise OSError(errno.ENOSYS, "当前平台不支持 renameat2")
+    func.argtypes = [
+        ctypes.c_int, ctypes.c_char_p,
+        ctypes.c_int, ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    func.restype = ctypes.c_int
+    rc = func(
+        _AT_FDCWD, os.fsencode(str(from_path)),
+        _AT_FDCWD, os.fsencode(str(to_path)),
+        flags,
+    )
+    if rc != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
 
 
 def _rename_swap(from_path: Path, to_path: Path) -> None:
     """在同一卷内原子交换两个路径的目录项。
 
     成功后 from_path 与 to_path 指向的 inode 互换，失败抛 OSError。
-    用 renamex_np 而不是 os.rename：标准库不暴露交换语义，普通 rename
-    会覆盖目标路径，正好丢掉对「路径已被换掉」的判断窗口。
+    不用 os.rename：标准库不暴露交换语义，普通 rename 会覆盖目标路径，
+    正好丢掉对「路径已被换掉」的判断窗口。
+    macOS 用 renamex_np(RENAME_SWAP)，Linux 用 renameat2(RENAME_EXCHANGE)。
     """
+    if sys.platform == "linux":
+        _renameat2(from_path, to_path, _LINUX_RENAME_EXCHANGE)
+        return
     libc = ctypes.CDLL(None, use_errno=True)
     func = getattr(libc, "renamex_np", None)
     if func is None:
-        raise OSError("当前平台不支持 renamex_np")
+        raise OSError(errno.ENOSYS, "当前平台不支持 renamex_np")
     func.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
     func.restype = ctypes.c_int
     rc = func(os.fsencode(str(from_path)), os.fsencode(str(to_path)),
@@ -76,14 +106,17 @@ def _rename_swap(from_path: Path, to_path: Path) -> None:
 def _rename_excl(from_path: Path, to_path: Path) -> None:
     """目标已存在就原子失败地改名，绝不覆盖。
 
-    用 renamex_np 的 RENAME_EXCL：返回 0 才算改名成功；目标已存在时
-    返回 -1、errno 为 EEXIST，两个目录项都留下。此时不再用 os.rename
-    或别的会覆盖的调用重试。
+    返回路径上没有抛异常才算改名成功。目标已存在时 errno 为 EEXIST，
+    两个目录项都留下。此时不再用 os.rename 或别的会覆盖的调用重试。
+    macOS 用 renamex_np(RENAME_EXCL)，Linux 用 renameat2(RENAME_NOREPLACE)。
     """
+    if sys.platform == "linux":
+        _renameat2(from_path, to_path, _LINUX_RENAME_NOREPLACE)
+        return
     libc = ctypes.CDLL(None, use_errno=True)
     func = getattr(libc, "renamex_np", None)
     if func is None:
-        raise OSError("当前平台不支持 renamex_np")
+        raise OSError(errno.ENOSYS, "当前平台不支持 renamex_np")
     func.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
     func.restype = ctypes.c_int
     rc = func(os.fsencode(str(from_path)), os.fsencode(str(to_path)),

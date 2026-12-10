@@ -23,7 +23,8 @@ import subprocess
 import sys
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+_MAC_SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = _MAC_SRC if os.path.isdir(_MAC_SRC) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT = os.path.dirname(SRC)                 # aigc2 项目根
 ENTRY = os.path.join(PROJECT, "启动归档盒.command")
 BASE = "/tmp/_v12r3_launch_check"

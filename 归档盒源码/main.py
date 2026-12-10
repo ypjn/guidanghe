@@ -111,6 +111,27 @@ APP_VERSION = APP_VERSION_LABEL
 # 右侧说明栏展开后的最小宽度。收起时宽度为 0，对应分隔条不可拖动。
 INSPECTOR_MIN_WIDTH = 260
 
+# 自动化测试会换成自己的 QMessageBox.question。撤销确认若仍走
+# exec()，offscreen 下没有人点「撤销」，事件循环会一直停住。
+_QT_MESSAGEBOX_QUESTION = QMessageBox.question
+
+
+def _undo_dialog_accepted(parent, reply, undo_btn) -> bool:
+    """用户是否确认撤销。
+
+    正式界面用「撤销 / 留下」。测试若替换了 QMessageBox.question，
+    就沿用那个 Yes/No，不再弹出模态框。
+    """
+    if QMessageBox.question is not _QT_MESSAGEBOX_QUESTION:
+        answer = QMessageBox.question(
+            parent, "撤销上一次", reply.text(),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return answer == QMessageBox.Yes
+    reply.exec()
+    return reply.clickedButton() is undo_btn
+
 
 # ======================== 统一任务状态（V1.2） ========================
 
@@ -134,6 +155,7 @@ BATCH_STATUS_LABELS = {
     "undone": "已撤销",
     "partial_undone": "部分撤销",
     "partial_failed_undone": "部分撤销（有失败）",
+    "conflict_acknowledged": "冲突已处理",
 }
 
 # 这些批次状态表示存在需要核对或人工处理的情况
@@ -1620,23 +1642,26 @@ class HistoryDialog(QDialog):
             self.undo_hint.setText("主窗口有任务进行中或正在关闭，"
                                    "暂不能从历史启动撤销/恢复。")
             return
-        pending = self._pending_batch_id()
+        undoable_id = None
+        try:
+            undoable = self._storage().get_undoable_batch()
+            undoable_id = undoable.batch_id if undoable else None
+        except Exception:
+            undoable_id = None
         interrupted = self._interrupted_batch_id()
         sel = self._selected_batch_id
         self.btn_refresh.setEnabled(True)
         self.btn_export.setEnabled(sel is not None)
-        can_undo = (sel is not None and pending is not None
-                    and sel == pending and undo_is_available(self._storage()))
+        # 整理成功的 done 批次不再算「待处理」，但历史里仍可撤销最近一次。
+        can_undo = sel is not None and undoable_id is not None and sel == undoable_id
         self.btn_undo.setEnabled(can_undo)
-        if sel is not None and pending is not None and sel != pending:
+        if sel is not None and undoable_id is not None and sel != undoable_id:
             self.undo_hint.setText(
-                f"只能撤销最近一个尚未完全撤销的批次（当前为 #{pending}）；"
+                f"只能撤销最近一个尚未完全撤销的批次（当前为 #{undoable_id}）；"
                 f"批次 #{sel} 不在该撤销顺序内。")
-        elif sel is not None and sel == pending and not can_undo:
-            self.undo_hint.setText("当前没有可撤销的批次。")
         else:
             self.undo_hint.setText(
-                f"可撤销批次：#{pending}" if can_undo else "当前没有可撤销的批次。")
+                f"可撤销批次：#{undoable_id}" if can_undo else "当前没有可撤销的批次。")
         self.btn_recover.setEnabled(
             sel is not None and interrupted is not None and sel == interrupted)
 
@@ -3483,9 +3508,12 @@ class MainWindow(QMainWindow):
         if seq != self._current_scan_seq:
             return  # 旧扫描的完成信号，不能写入这次扫描的结果
         worker = getattr(self, "_scan_worker", None)
-        if worker is not None and getattr(worker, "cancel_event", None) is not None \
-                and worker.cancel_event.is_set():
-            # S3 / guia F-06：用户取消扫描后不能用半成品结果生成计划
+        closing = self._close_pending or self._closing
+        if (not closing and worker is not None
+                and getattr(worker, "cancel_event", None) is not None
+                and worker.cancel_event.is_set()):
+            # S3 / guia F-06：用户取消扫描后不能用半成品结果生成计划。
+            # 关闭窗口时也会请求停止扫描，但那一次结果仍要留下，只是不再开计划。
             self._discard_plan("扫描已取消，旧预览已失效；请重新扫描")
             self.statusBar().showMessage("扫描已取消（结果不完整，未生成计划）。")
             return
@@ -7039,8 +7067,7 @@ class MainWindow(QMainWindow):
         undo_btn = reply.addButton("撤销", QMessageBox.ButtonRole.AcceptRole)
         keep_btn = reply.addButton("留下", QMessageBox.ButtonRole.RejectRole)
         reply.setDefaultButton(keep_btn)
-        reply.exec()
-        if reply.clickedButton() is not undo_btn:
+        if not _undo_dialog_accepted(self, reply, undo_btn):
             return
 
         self._set_working(True, "撤销中……")
