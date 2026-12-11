@@ -35,6 +35,10 @@ AI_BODY_LIMIT = 1200
 MIN_EVIDENCE_CHARS = 4
 # S4 / misc F-15：请求里不要把几百条分类清单全塞进 prompt
 _MAX_PROMPT_PAIRS = 80
+# 正文里没有课程全名时，用这些说法把相关课程补进清单。
+_QUERY_EXPANSIONS = (
+    ("物理", ("单摆", "牛顿", "力学", "加速度", "电磁", "光学", "动能", "势能")),
+)
 # 已询问过的文件结果缓存（重新预览时复用，不重复花钱）
 _RESULT_CACHE_LIMIT = 512
 _result_cache: dict[tuple, tuple] = {}
@@ -715,13 +719,79 @@ def _user_text(item) -> str:
     return "\n".join(lines)
 
 
+def _file_haystack(item) -> str:
+    file = getattr(item, "file", None)
+    parts = [
+        getattr(file, "filename", "") or "",
+        getattr(file, "rel_path", "") or "",
+        getattr(item, "content_text", "") or "",
+        getattr(item, "ocr_text", "") or "",
+    ]
+    text = "\n".join(parts).lower()
+    extra = [token for token, cues in _QUERY_EXPANSIONS
+             if any(cue.lower() in text for cue in cues)]
+    if extra:
+        text += "\n" + "\n".join(extra)
+    return text
+
+
+def _pair_score(direction: str, category: str, haystack: str) -> int:
+    category_key = (category or "").lower()
+    direction_key = (direction or "").lower()
+    if len(category_key) >= 2 and category_key in haystack:
+        return 100
+    score = 0
+    if len(category_key) >= 2:
+        score += sum(
+            5 for index in range(len(category_key) - 1)
+            if category_key[index:index + 2] in haystack
+        )
+    if len(direction_key) >= 2 and direction_key in haystack:
+        score += 2
+    return score
+
+
+def _select_prompt_pairs(item, pairs, limit: int = _MAX_PROMPT_PAIRS):
+    """按文件内容挑选清单，不再固定取字典序的前若干条。"""
+    ordered = list(pairs)
+    if len(ordered) <= limit:
+        return ordered
+    haystack = _file_haystack(item)
+    ranked = sorted(
+        ((_pair_score(direction, category, haystack), index, (direction, category))
+         for index, (direction, category) in enumerate(ordered)),
+        key=lambda row: (-row[0], row[1]),
+    )
+    chosen = []
+    seen = set()
+    for score, _index, pair in ranked:
+        if score <= 0 or len(chosen) >= limit:
+            break
+        if pair in seen:
+            continue
+        chosen.append(pair)
+        seen.add(pair)
+    if len(chosen) >= limit:
+        return chosen
+    rest = [pair for pair in ordered if pair not in seen]
+    need = limit - len(chosen)
+    if len(rest) <= need:
+        chosen.extend(rest)
+        return chosen
+    step = len(rest) / need
+    for index in range(need):
+        chosen.append(rest[min(len(rest) - 1, int(index * step))])
+    return chosen
+
+
 def _messages(item, pairs, with_image: bool):
-    # S4 / misc F-15：清单过长时截断，避免每次请求塞几百条分类
-    listing_pairs = list(pairs)[:_MAX_PROMPT_PAIRS]
+    # S4 / misc F-15：清单过长时截断，避免每次请求塞几百条分类。
+    # 名额优先给和这份文件内容对得上的分类，其余名额拉开覆盖整份清单。
+    listing_pairs = _select_prompt_pairs(item, pairs)
     listing = "\n".join(f"{direction}/{category}"
                         for direction, category in listing_pairs)
     if len(pairs) > len(listing_pairs):
-        listing += (f"\n（清单过长，只列出前 {len(listing_pairs)} 条；"
+        listing += (f"\n（清单过长，已按这份文件挑选 {len(listing_pairs)} 条；"
                     "请只从中选择）")
     system = CLASSIFY_SYSTEM_PROMPT
     user = _user_text(item) + "\n\n可选分类：\n" + listing

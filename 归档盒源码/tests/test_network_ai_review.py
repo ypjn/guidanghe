@@ -697,5 +697,49 @@ class SideDoorConsentTests(_TempAppDir):
         self.assertIn("assistant", window._ai_consent_scenes)
 
 
+class PromptPairSelectionTests(unittest.TestCase):
+    def test_pendulum_text_includes_college_physics_not_only_the_name_prefix(self):
+        from ai_fallback import _MAX_PROMPT_PAIRS, _messages, _select_prompt_pairs, allowed_pairs
+
+        class _File:
+            filename = "合成样本-zzq.txt"
+            rel_path = "合成样本-zzq.txt"
+            file_type = "文档"
+
+        class _Item:
+            file = _File()
+            content_text = "明天要交一份实验报告，题目是单摆周期测量。"
+            ocr_text = ""
+
+        pairs = allowed_pairs()
+        self.assertGreater(len(pairs), _MAX_PROMPT_PAIRS)
+        self.assertNotIn(("课程", "大学物理"), pairs[:_MAX_PROMPT_PAIRS])
+        selected = _select_prompt_pairs(_Item(), pairs)
+        self.assertIn(("课程", "大学物理"), selected)
+        self.assertLessEqual(len(selected), _MAX_PROMPT_PAIRS)
+        prompt = _messages(_Item(), pairs, False)[1]["content"]
+        self.assertIn("课程/大学物理", prompt)
+        self.assertIn("已按这份文件挑选", prompt)
+
+    def test_unrelated_file_still_caps_the_list_and_reaches_later_names(self):
+        from ai_fallback import _MAX_PROMPT_PAIRS, _select_prompt_pairs
+
+        class _File:
+            filename = "完全看不懂的资料.xyz"
+            rel_path = "完全看不懂的资料.xyz"
+
+        class _Item:
+            file = _File()
+            content_text = "x"
+            ocr_text = ""
+
+        pairs = [("课程", f"类别{index}") for index in range(300)]
+        selected = _select_prompt_pairs(_Item(), pairs)
+        indexes = [int(category.removeprefix("类别")) for _direction, category in selected]
+        self.assertEqual(len(selected), _MAX_PROMPT_PAIRS)
+        self.assertGreater(max(indexes), 200)
+        self.assertNotEqual(indexes, list(range(_MAX_PROMPT_PAIRS)))
+
+
 if __name__ == "__main__":
     unittest.main()
