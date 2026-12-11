@@ -6,7 +6,7 @@
     <title>归档盒 · 1.8.3</title>
     <meta
       name="description"
-      content="归档盒：本地文件整理。Windows 免安装下载，可选 OCR；默认离线，AI 走自备 API。"
+      content="归档盒 1.8.3：本地文件整理。Windows 免安装包与 macOS 安装镜像，默认离线，AI 走自备 API。"
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="" />
@@ -25,12 +25,12 @@
         <h1>把散落的资料，收进可核对的本地档案。</h1>
         <p class="lede">
           桌面端整理与索引工具。当前偏课程学习资料，规则与预览确认后再移动；
-          AI 只走你自备的 API，不内置本地大模型。1.8.3 可下载 Windows 标准包和 Mac 安装镜像。
+          AI 只走你自备的 API，不内置本地大模型。稳定版 1.8.3 含 Windows 免安装包和 Mac 安装镜像。
         </p>
         <div class="cta-row">
           <a
             class="cta primary"
-            href="https://github.com/ypjn/guidanghe/releases/download/v1.8.3/guidanghe-1.8.3-windows-x64.zip"
+            href="https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-windows-x64.zip"
             >下载 Windows 标准包</a
           >
           <a class="cta quiet" href="#download">全部下载与校验</a>
@@ -122,61 +122,140 @@
         <div class="band-head">
           <h2>下载</h2>
           <p>
-            标准包不含 OCR、不含本地大模型。扫描件文字识别做成选装；联网 AI 请在应用内配置自备 API Key。
+            稳定版是 1.8.3（2026-12-05），从提交 <code>2bc8967</code> 构建。标准包不含文件夹监视、扫描版 PDF 渲染和 OCR。联网 AI 在应用内配置自备 API Key。
           </p>
         </div>
 
         <div class="download-grid">
           <article class="download-card">
             <h3>Windows x64 · 标准包</h3>
-            <p>免安装 ZIP，约 91&nbsp;MB。解压后双击 <code>归档盒.exe</code>。</p>
+            <p>免安装 ZIP，约 92&nbsp;MB。解压后双击 <code>归档盒.exe</code>。</p>
             <p class="meta">
-              版本 1.8.3 · 未代码签名（SmartScreen 可能提示未知发布者）
+              版本 1.8.3（2026-12-05）· 未签名。这只包在 Mac 上交叉组装，还没有 Windows 原生点击验收。SmartScreen 可能提示未知发布者。
             </p>
             <div class="cta-row">
               <a
                 class="cta primary"
-                href="https://github.com/ypjn/guidanghe/releases/download/v1.8.3/guidanghe-1.8.3-windows-x64.zip"
+                href="https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-windows-x64.zip"
                 >下载 ZIP</a
               >
               <a
                 class="cta quiet"
-                href="https://github.com/ypjn/guidanghe/releases/tag/v1.8.3"
+                href="https://github.com/ypjn/guidanghe/releases/tag/v1.8.3-20261205"
                 rel="noopener noreferrer"
                 target="_blank"
                 >Release 页</a
               >
             </div>
-            <p class="hash">
-              SHA-256
-              <code>58504af4d6531360dbae4f70fb51eec8ec52a8ab92d8b66e77f054d62c4dbe12</code>
-            </p>
-          </article>
-
-          <article class="download-card">
-            <h3>OCR 选装</h3>
-            <p>
-              RapidOCR 完整包另行提供，不并入标准 ZIP，避免主包膨胀。上线后本页会给出独立下载与校验。
-            </p>
-            <p class="meta">状态：制作中 · 目标 ZIP 增量约百兆级</p>
-            <span class="pill">即将提供</span>
+            <div class="hash">
+              <span class="hash-label">SHA-256</span>
+              <code>a4c8744085f9019aca4c6b6dceee355b8151f34c3e5831feeda47bd8aed03b48</code>
+              <button
+                type="button"
+                class="copy-hash"
+                data-copy="a4c8744085f9019aca4c6b6dceee355b8151f34c3e5831feeda47bd8aed03b48"
+                aria-label="复制 Windows 标准包 SHA-256"
+              >
+                复制
+              </button>
+              <span class="copy-status" role="status"></span>
+            </div>
           </article>
 
           <article class="download-card">
             <h3>macOS Apple 芯片</h3>
-            <p>只读 DMG，约 152&nbsp;MB。本机 ad-hoc 签名，没有 Apple 公证。</p>
+            <p>只读 DMG，约 152&nbsp;MB。打开后把归档盒拖进「应用程序」。</p>
+            <p class="meta">
+              版本 1.8.3（2026-12-05）· 本机 ad-hoc 签名，没有 Apple 公证。成品验收八项退出码为 0。文件夹监视和扫描识别在包内，默认关闭。
+            </p>
             <div class="cta-row">
               <a
                 class="cta primary"
-                href="https://github.com/ypjn/guidanghe/releases/download/v1.8.3/guidanghe-1.8.3-macos-arm64.dmg"
+                href="https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-macos-arm64.dmg"
                 >下载 DMG</a
               >
             </div>
-            <p class="hash">
-              SHA-256
-              <code>ab2809e37da30fa2ac21a712831b1176a3317470da62e21eaf33b9c3b71fa017</code>
-            </p>
+            <div class="hash">
+              <span class="hash-label">SHA-256</span>
+              <code>d322c123c2a9e1ccf4f2e4c1adb73144157e51cb2eddff6328fa1fcce2e9a433</code>
+              <button
+                type="button"
+                class="copy-hash"
+                data-copy="d322c123c2a9e1ccf4f2e4c1adb73144157e51cb2eddff6328fa1fcce2e9a433"
+                aria-label="复制 macOS 安装镜像 SHA-256"
+              >
+                复制
+              </button>
+              <span class="copy-status" role="status"></span>
+            </div>
           </article>
+
+          <article class="download-card">
+            <h3>Windows · 1.8.4-dev</h3>
+            <p>
+              今天的预发布，只有 Windows。标准包约 263&nbsp;MB；完整包约 378&nbsp;MB，另含文件夹监视、扫描版 PDF 渲染和 OCR，这些功能默认关闭。Mac 仍用上面的 1.8.3。
+            </p>
+            <p class="meta">构建提交 <code>5f98879</code> · 未签名 · 日常请用上面的稳定版</p>
+            <span class="pill warn">预发布</span>
+            <div class="cta-row">
+              <a
+                class="cta quiet"
+                href="https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/guidanghe-1.8.4-dev-windows-x64.zip"
+                >标准包</a
+              >
+              <a
+                class="cta quiet"
+                href="https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/guidanghe-1.8.4-dev-windows-x64-full.zip"
+                >完整包</a
+              >
+              <a
+                class="cta quiet"
+                href="https://github.com/ypjn/guidanghe/releases/tag/v1.8.4-dev-20261211"
+                rel="noopener noreferrer"
+                target="_blank"
+                >Release 页</a
+              >
+            </div>
+            <div class="hash">
+              <span class="hash-label">标准包 SHA-256</span>
+              <code>19dc61753f347a5b66485d41172b2c5ce5eecab201011e68236e93e038f040f4</code>
+              <button
+                type="button"
+                class="copy-hash"
+                data-copy="19dc61753f347a5b66485d41172b2c5ce5eecab201011e68236e93e038f040f4"
+                aria-label="复制 1.8.4-dev 标准包 SHA-256"
+              >
+                复制
+              </button>
+              <span class="copy-status" role="status"></span>
+            </div>
+            <div class="hash">
+              <span class="hash-label">完整包 SHA-256</span>
+              <code>e2433f1b41c1e6a1e3752f3ef2637282a64106963b6119e45b9c3038a50cb2c3</code>
+              <button
+                type="button"
+                class="copy-hash"
+                data-copy="e2433f1b41c1e6a1e3752f3ef2637282a64106963b6119e45b9c3038a50cb2c3"
+                aria-label="复制 1.8.4-dev 完整包 SHA-256"
+              >
+                复制
+              </button>
+              <span class="copy-status" role="status"></span>
+            </div>
+          </article>
+        </div>
+
+        <div class="verify">
+          <h3>核对校验值</h3>
+          <p>下载后在文件所在目录计算 SHA-256，输出应与对应卡片上的值一致。</p>
+          <p>
+            macOS、Linux
+            <code>shasum -a 256 文件名</code>
+          </p>
+          <p>
+            Windows PowerShell
+            <code>Get-FileHash .\文件名 -Algorithm SHA256</code>
+          </p>
         </div>
       </section>
 
@@ -184,7 +263,7 @@
         <div class="band-head">
           <h2>本轮交付</h2>
           <p>
-            成品包见上方下载，版本 1.8.3。Windows 标准包不含文件夹监视和扫描版 PDF 渲染。
+            稳定包见上方下载。整理仍要先预览再确认。资料库上传和取回默认关闭。1.8.4-dev 还没并进稳定版。
           </p>
         </div>
 
@@ -222,7 +301,7 @@
     </main>
 
     <footer>
-      <p>归档盒 1.8.3 · 下载页 · 默认离线 · AI 可选 API</p>
+      <p>归档盒 1.8.3 · 2026-12-05 · 下载页 · 默认离线 · AI 可选 API</p>
     </footer>
 
     <script src="./main.js"></script>

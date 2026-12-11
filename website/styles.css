@@ -254,6 +254,7 @@ footer {
 .download-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
   gap: var(--space-3);
 }
 
@@ -282,10 +283,61 @@ footer {
 }
 
 .download-card .hash {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 0.55rem;
+  row-gap: 0.35rem;
   margin-top: var(--space-3);
-  font-size: 0.82rem;
+  font-size: 0.9rem;
   color: var(--mute);
+}
+
+.hash-label,
+.download-card .hash code {
+  grid-column: 1 / -1;
+  white-space: normal;
+}
+
+.download-card .hash code {
   word-break: break-all;
+}
+
+.copy-hash {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 4.75rem;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.2rem;
+  background: rgba(248, 250, 252, 0.85);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 0.92rem;
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.copy-hash:hover,
+.copy-hash:focus-visible {
+  border-color: var(--stamp);
+  color: var(--stamp);
+}
+
+.copy-hash:focus-visible {
+  outline: 2px solid var(--stamp);
+  outline-offset: 3px;
+}
+
+.copy-status {
+  min-height: 1.25rem;
+  color: var(--stamp);
+  font-size: 0.85rem;
 }
 
 .download-card .cta-row {
@@ -299,6 +351,39 @@ footer {
   border: 1px dashed var(--line);
   color: var(--mute);
   font-size: 0.85rem;
+}
+
+.pill.warn {
+  border-style: solid;
+  border-color: var(--ribbon);
+  color: var(--ribbon);
+  font-weight: 500;
+}
+
+.verify {
+  max-width: 42rem;
+  margin-top: var(--space-4);
+}
+
+.verify h3 {
+  margin: 0 0 var(--space-1);
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--stamp);
+}
+
+.verify p {
+  margin: 0 0 var(--space-2);
+  color: var(--ink);
+}
+
+.verify code {
+  display: block;
+  margin-top: 0.35rem;
+  padding: 0.55rem 0.7rem;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 @media (max-width: 900px) {
@@ -341,6 +426,7 @@ code {
   padding: 0.08em 0.32em;
   border-radius: 0.15rem;
   background: rgba(22, 27, 34, 0.06);
+  white-space: nowrap;
 }
 
 footer {
@@ -456,7 +542,8 @@ footer {
     scroll-behavior: auto;
   }
 
-  .cta {
+  .cta,
+  .copy-hash {
     transition: none;
   }
 }
