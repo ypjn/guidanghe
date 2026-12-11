@@ -298,6 +298,17 @@ def test_workbench_flow():
     app.processEvents()
     assistant.input.setText("这些归哪")
     assistant.send()
+    asked_scene = []
+
+    def refuse_send():
+        asked_scene.append(window._ai_consent_scene)
+        return False
+
+    window._ask_ai_consent = refuse_send
+    assistant.confirm_send()
+    check("shared consent blocks assistant", calls == [] and asked_scene == ["assistant"],
+          f"calls={calls} scene={asked_scene} status={assistant.status.text()}")
+    window._ask_ai_consent = lambda: True
     assistant.confirm_send()
     check("confirmed once", wait_until(lambda: len(calls) == 1), str(calls))
     sent_name = calls[0]["files"][0]["name"] if calls and calls[0].get("files") else ""
@@ -438,6 +449,7 @@ def lifecycle() -> int:
     assistant = window.on_global_assistant()
     assistant.input.setText("你好")
     assistant.send()
+    window._ai_consent_scenes.add("assistant")
     assistant.confirm_send()
     worker = assistant._worker
     if worker is None or not worker.isRunning():

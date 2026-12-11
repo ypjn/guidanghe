@@ -458,6 +458,10 @@ class AssistantDialog(QDialog):
         if settings is None or not getattr(settings, "ready", lambda: False)():
             self.status.setText("还没有可用的 AI 连接。本地查找、状态和草案仍然可以用。")
             return
+        confirm = getattr(self.host, "_confirm_file_send", None)
+        if not callable(confirm) or not confirm("assistant"):
+            self.status.setText("没有发送文件信息。")
+            return
         diagnostic = ""
         if snap.diagnostic and hasattr(self.host, "task_diagnostic"):
             diagnostic = self.host.task_diagnostic()

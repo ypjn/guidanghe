@@ -612,5 +612,90 @@ class PendingAskTests(_TempAppDir):
         self.assertTrue(window._ai_consent_given)
 
 
+class SideDoorConsentTests(_TempAppDir):
+    def test_consult_and_assistant_use_the_same_confirmation(self):
+        import assistant_dialog
+        import main
+        from ai_consult_dialog import AiConsultDialog
+        from ai_fallback import AiSettings
+
+        window = main.MainWindow()
+        self.addCleanup(window.close)
+        window._ai_settings = AiSettings(
+            provider_id="deepseek",
+            base_url=DEEPSEEK_BASE,
+            model="deepseek-flash",
+            api_key="sk-example",
+            enabled=False,
+        )
+        seen = []
+
+        def refuse():
+            seen.append(window._ai_consent_scene)
+            return False
+
+        window._ask_ai_consent = refuse
+        root = tempfile.mkdtemp(prefix="side_door_")
+        self.addCleanup(lambda: os.path.isdir(root) and shutil.rmtree(root, ignore_errors=True))
+        dialog = AiConsultDialog(window, root)
+        self.addCleanup(dialog.close)
+        scans = []
+
+        def fake_scan(*, then_analyze):
+            scans.append(then_analyze)
+            dialog._busy = False
+
+        dialog._start_scan = fake_scan
+        dialog.start_scan_and_analyze()
+        self.assertEqual(scans, [False])
+        self.assertEqual(seen, ["consult"])
+        self.assertNotIn("consult", window._ai_consent_scenes)
+        text = window._ai_consent_text("consult")
+        self.assertIn("绝对路径", text)
+        self.assertIn("文件名", text)
+        self.assertIn("不会上传文件正文", text)
+
+        dialog.snapshot = object()
+        dialog.session = object()
+        dialog.input_edit.setText("继续说说")
+        dialog.send_message()
+        self.assertEqual(dialog.input_edit.text(), "继续说说")
+        self.assertIsNone(dialog._chat_worker)
+        dialog.generate_preview_plan()
+        self.assertIsNone(dialog._plan_worker)
+        self.assertEqual(seen, ["consult", "consult", "consult"])
+
+        window._ask_ai_consent = lambda: True
+        dialog.start_scan_and_analyze()
+        self.assertEqual(scans[-1], True)
+        self.assertIn("consult", window._ai_consent_scenes)
+
+        calls = []
+        original = assistant_dialog.chat_completion
+
+        def fake_chat(*args, **kwargs):
+            calls.append(args)
+            return "好"
+
+        assistant_dialog.chat_completion = fake_chat
+        self.addCleanup(lambda: setattr(assistant_dialog, "chat_completion", original))
+        window._ask_ai_consent = refuse
+        assistant = window.on_global_assistant()
+        self.addCleanup(assistant.close)
+        assistant.input.setText("你好")
+        assistant.send()
+        assistant.confirm_send()
+        self.assertEqual(calls, [])
+        self.assertIn("assistant", seen)
+        self.assertIn("相对路径", window._ai_consent_text("assistant"))
+        self.assertIn("不会上传文件正文", window._ai_consent_text("assistant"))
+        window._ask_ai_consent = lambda: True
+        assistant.confirm_send()
+        self.assertTrue(assistant._worker.wait(2000))
+        APP.processEvents()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("assistant", window._ai_consent_scenes)
+
+
 if __name__ == "__main__":
     unittest.main()

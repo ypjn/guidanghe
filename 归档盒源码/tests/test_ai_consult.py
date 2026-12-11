@@ -153,6 +153,7 @@ class ConsultSettingsEntryTests(unittest.TestCase):
                             ready=lambda: True, provider_label=lambda: "测试接口")
 
                 main_window.on_ai_settings = configure_ai
+                main_window._confirm_file_send = lambda scene="classify": True
                 with patch.object(AiConsultDialog, "_start_scan", autospec=True) as scan:
                     dialog = AiConsultDialog(
                         main_window, root, role=role, embedded=embedded)

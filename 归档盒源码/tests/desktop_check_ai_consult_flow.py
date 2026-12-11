@@ -197,6 +197,7 @@ def main() -> int:
     AiConsultDialog.start_scan_and_analyze = _orig_auto
     consult.show()
     app.processEvents()
+    window._ai_consent_scenes.add("consult")
     consult.start_scan_and_analyze()
 
     ok = wait_until(app, lambda: consult.session is not None and not consult._busy)

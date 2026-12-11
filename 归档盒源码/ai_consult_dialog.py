@@ -601,6 +601,12 @@ class AiConsultDialog(QDialog):
                 self._append_system("可先查看本地扫描摘要，配置 AI 接口后可以继续分析。")
                 self._start_scan_only()
                 return
+        if not self._cloud_allowed():
+            if self.embedded and not self._messages:
+                self._append_assistant(self._sidebar_greeting())
+            self._append_system("没有发送文件信息。可以先看本地扫描。")
+            self._start_scan_only()
+            return
         self.session = None
         self._messages.clear()
         if self.embedded:
@@ -664,6 +670,8 @@ class AiConsultDialog(QDialog):
         if not self._settings().ready():
             QMessageBox.information(self, self._box_title, "请先配置 AI 接口。")
             return
+        if not self._cloud_allowed():
+            return
         self.input_edit.clear()
         self._append_user(text)
         self._set_busy(True, "正在根据你的要求调整建议…")
@@ -713,6 +721,8 @@ class AiConsultDialog(QDialog):
             return
         if not self._settings().ready():
             QMessageBox.information(self, self._box_title, "请先配置 AI 接口。")
+            return
+        if not self._cloud_allowed():
             return
         protect = []
         if hasattr(self.main_window, "manual_protect"):
@@ -784,6 +794,17 @@ class AiConsultDialog(QDialog):
         if typed:
             parts.append(typed)
         return "\n".join(parts)
+
+    def _cloud_allowed(self) -> bool:
+        """总管家和文件夹 AI 与预览共用同一次「发给哪一家、发哪些字段」确认。"""
+        confirm = getattr(self.main_window, "_confirm_file_send", None)
+        if not callable(confirm):
+            self.status.setText("还没有确认发送文件信息，这次只保留本地结果。")
+            return False
+        if confirm("consult"):
+            return True
+        self.status.setText("没有发送文件信息。本地结果还在。")
+        return False
 
     def _settings(self) -> AiSettings:
         if hasattr(self.main_window, "_ai_settings"):

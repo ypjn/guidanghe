@@ -2696,6 +2696,8 @@ class MainWindow(QMainWindow):
         self._confirmed_revision: int | None = None
         self._execute_confirming = False
         self._ai_consent_given = False
+        self._ai_consent_scenes: set[str] = set()
+        self._ai_consent_scene = "classify"
         self._ambiguity_item = None
         self._tree_dialog = None
         self._tree_refresh_timer = QTimer(self)
@@ -7080,9 +7082,28 @@ class MainWindow(QMainWindow):
         host = urlparse((self._ai_settings.base_url or "").strip()).netloc
         return host or (self._ai_settings.base_url or "你配置的 AI 接口")
 
-    def _ai_consent_text(self) -> str:
+    def _ai_consent_text(self, scene: str | None = None) -> str:
         label = self._ai_settings.provider_label()
         host = self._ai_endpoint_host()
+        scene = scene or getattr(self, "_ai_consent_scene", "classify") or "classify"
+        if scene == "consult":
+            return (
+                f"总管家或文件夹 AI 会把下面这些内容发给 {label}（{host}）：\n\n"
+                "• 整理空间的绝对路径\n"
+                "• 文件夹骨架和文件数量\n"
+                "• 抽样的文件名和相对路径\n\n"
+                "不会上传文件正文，也不会上传整个文件。\n"
+                "需要使用你自己的密钥，程序里没有内置密钥。\n\n"
+                "确定发送吗？")
+        if scene == "assistant":
+            return (
+                f"AI 助手会把下面这些内容发给 {label}（{host}）：\n\n"
+                "• 你输入的问题\n"
+                "• 相对路径和文件名\n"
+                "• 文件大小和当前目标\n\n"
+                "不会上传文件正文，也不会上传整个文件，不会发送密钥。\n"
+                "需要使用你自己的密钥，程序里没有内置密钥。\n\n"
+                "确定发送吗？")
         pack = self._selected_pack()
         if pack != SCHOOL_PACK:
             return (
@@ -7110,8 +7131,10 @@ class MainWindow(QMainWindow):
             "确定打开吗？")
 
     def _ask_ai_consent(self) -> bool:
+        scene = getattr(self, "_ai_consent_scene", "classify") or "classify"
+        title = "发送文件信息" if scene in ("consult", "assistant") else "打开 AI 补充分类"
         reply = QMessageBox.question(
-            self, "打开 AI 补充分类", self._ai_consent_text(),
+            self, title, self._ai_consent_text(),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -7176,6 +7199,7 @@ class MainWindow(QMainWindow):
         self._ai_settings.enabled = False
         self._bump_assistant_config()
         self._ai_consent_given = False
+        self._ai_consent_scenes.clear()
         self._refresh_ai_presence()
         if invalidate_plan:
             self.on_plan_param_changed()
@@ -7196,13 +7220,25 @@ class MainWindow(QMainWindow):
             return None
         return self._ai_snapshot()
 
-    def _confirm_file_send(self) -> bool:
-        """第一次把文件信息发出去之前，必须看到厂商和字段并点确认。"""
-        if self._ai_consent_given:
+    def _confirm_file_send(self, scene: str = "classify") -> bool:
+        """第一次把这类文件信息发出去之前，必须看到厂商和字段并点确认。"""
+        scene = scene or "classify"
+        granted = self._ai_consent_scenes
+        if scene in granted or (scene == "classify" and self._ai_consent_given):
+            granted.add(scene)
+            if scene == "classify":
+                self._ai_consent_given = True
             return True
-        if not self._ask_ai_consent():
+        self._ai_consent_scene = scene
+        try:
+            allowed = bool(self._ask_ai_consent())
+        finally:
+            self._ai_consent_scene = "classify"
+        if not allowed:
             return False
-        self._ai_consent_given = True
+        granted.add(scene)
+        if scene == "classify":
+            self._ai_consent_given = True
         return True
 
     def _on_ai_toggled(self, *_):
@@ -7213,6 +7249,7 @@ class MainWindow(QMainWindow):
             # 配置页保存密钥不会打开发送，也不等于已经同意。
             self._ai_settings.enabled = False
             self._ai_consent_given = False
+            self._ai_consent_scenes.clear()
             self._set_ai_checked(False)
             self._persist_ai_settings()
             self._refresh_ai_presence()
