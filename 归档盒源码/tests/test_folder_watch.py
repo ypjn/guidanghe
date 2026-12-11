@@ -138,6 +138,36 @@ class FolderWatchWindowTests(unittest.TestCase):
         self.assertEqual(window._folder_watch.root, "")
         del app
 
+    def test_close_timer_does_not_restart_watch(self):
+        app_dir = tempfile.mkdtemp(prefix="archivebox_watch_app_")
+        os.environ["ARCHIVEBOX_APP_DIR"] = app_dir
+        from PySide6.QtGui import QCloseEvent
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        import main
+
+        app = QApplication.instance() or QApplication([])
+        window = main.MainWindow()
+        self.addCleanup(window._folder_watch.stop)
+        root = tempfile.mkdtemp(prefix="archivebox_watch_root_")
+        window.path_edit.setText(root)
+        window._act_folder_watch.setChecked(True)
+        if not window._act_folder_watch.isChecked():
+            self.skipTest(window.statusBar().currentMessage() or "监视组件不可用")
+        self.assertTrue(window._folder_watch.root)
+        window.closeEvent(QCloseEvent())
+        self.assertFalse(window._folder_watch_timer.isActive())
+        QTest.qWait(800)
+        self.assertEqual(window._folder_watch.root, "")
+        self.assertFalse(window._folder_watch_timer.isActive())
+        fresh = os.path.join(root, "关掉之后.txt")
+        with open(fresh, "w", encoding="utf-8") as handle:
+            handle.write("x\n")
+        QTest.qWait(1200)
+        self.assertIsNone(window._folder_watch.flush())
+        self.assertEqual(window._folder_watch.root, "")
+        del app
+
 
 if __name__ == "__main__":
     unittest.main()

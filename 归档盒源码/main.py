@@ -2909,6 +2909,14 @@ class MainWindow(QMainWindow):
     def _tick_folder_watch(self) -> None:
         watch = getattr(self, "_folder_watch", None)
         action = getattr(self, "_act_folder_watch", None)
+        if getattr(self, "_closing", False):
+            # 窗口已经接受关闭。定时器若还响，不能再把监视拉起来。
+            timer = getattr(self, "_folder_watch_timer", None)
+            if timer is not None:
+                timer.stop()
+            if watch is not None and watch.root:
+                watch.stop()
+            return
         if watch is None or action is None or not action.isChecked():
             if watch is not None and watch.root:
                 watch.stop()
@@ -11288,6 +11296,9 @@ class MainWindow(QMainWindow):
         if watch is not None:
             watch.stop()
         if self._closing:
+            timer = getattr(self, "_folder_watch_timer", None)
+            if timer is not None:
+                timer.stop()
             event.accept()
             return
 
@@ -11340,9 +11351,13 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(200, self._retry_close)
             return
 
-        # 所有线程已结束，此时关闭数据库才安全
+        # 所有线程已结束，此时关闭数据库才安全。
+        # 先停掉监视定时器，避免窗口隐藏后定时器又启动 watchdog。
         self._closing = True
         self._close_pending = False
+        timer = getattr(self, "_folder_watch_timer", None)
+        if timer is not None:
+            timer.stop()
         self._close_child_windows()
         if self._storage is not None:
             try:
