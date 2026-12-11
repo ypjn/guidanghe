@@ -10,23 +10,27 @@
 
 产品页：[https://guidanghe.apps.grok.bot/](https://guidanghe.apps.grok.bot/)（源码在仓库 `website/`）。Mac 与 Windows **不是同一套安装包**。
 
+2026-12-11 在 Windows 上按提交 `5f98879c` 重新打了两只免安装包，并用 `打包/accept_windows_app.ps1` 验收通过（imports、整理、撤销、学习建议、备份、升级、离屏窗口）。这台机器打不出 macOS DMG，Apple 芯片包仍是 1.8.3。
+
 | 平台 | 形态 | 获取 |
 | --- | --- | --- |
-| **Windows x64** | 免安装 ZIP（解压后双击 `归档盒.exe`） | [归档盒-1.8.3-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-windows-x64.zip) |
-| **macOS Apple 芯片** | `.app` + 只读 DMG | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-macos-arm64.dmg) |
+| **Windows x64 标准包** | 免安装 ZIP，约 263 MB。界面和 PDF 可复制文字。不含监视、扫描渲染、OCR | [归档盒-1.8.4-dev-5f98879cad65-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/归档盒-1.8.4-dev-5f98879cad65-windows-x64.zip) |
+| **Windows x64 完整包** | 免安装 ZIP，约 378 MB。另含文件夹监视、扫描版 PDF 渲染、RapidOCR 和 Windows 系统文字识别，默认都关闭 | [归档盒-1.8.4-dev-windows-x64-full.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/归档盒-1.8.4-dev-windows-x64-full.zip) |
+| **macOS Apple 芯片** | 1.8.3 的 `.app` + 只读 DMG，约 152 MB | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-macos-arm64.dmg) |
 
-发布页：[v1.8.3-20261205](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3-20261205)。Mac 安装镜像和 Windows 免安装包都从提交 `2bc8967` 构建。Windows 包在 Mac 上交叉组装，还没有在 Windows 上做原生点击验收。
+Windows 发布页：[v1.8.4-dev-20261211](https://github.com/ypjn/guidanghe/releases/tag/v1.8.4-dev-20261211)。Mac 与更早的 Windows 包：[v1.8.3-20261205](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3-20261205)（提交 `2bc8967`）。
 
 **SHA-256**
 
 ```
-a4c8744085f9019aca4c6b6dceee355b8151f34c3e5831feeda47bd8aed03b48  guidanghe-1.8.3-20261205-windows-x64.zip
+19dc61753f347a5b66485d41172b2c5ce5eecab201011e68236e93e038f040f4  归档盒-1.8.4-dev-5f98879cad65-windows-x64.zip
+e2433f1b41c1e6a1e3752f3ef2637282a64106963b6119e45b9c3038a50cb2c3  归档盒-1.8.4-dev-windows-x64-full.zip
 d322c123c2a9e1ccf4f2e4c1adb73144157e51cb2eddff6328fa1fcce2e9a433  guidanghe-1.8.3-20261205-macos-arm64.dmg
 ```
 
-Windows 包约 92 MB，未签名，SmartScreen 可能提示未知发布者，请先对照哈希。Mac 包约 152 MB，是本机 ad-hoc 签名，没有 Apple 公证。
+两只 Windows 包都未签名，SmartScreen 可能提示未知发布者，请先对照哈希。Mac 包是本机 ad-hoc 签名，没有 Apple 公证。
 
-Windows 标准 ZIP 只带界面和 PDF 文字提取（PySide6 6.12.0、pypdf 6.4.0）。文件夹监视、扫描版 PDF 渲染和 RapidOCR 不在这个 ZIP 里。Mac 包包含这些组件，监视和扫描识别默认都不开。
+标准包依赖是 PySide6 6.12.0 和 pypdf 6.4.0。完整包再加 watchdog 7.1.1、pypdfium2 5.15.2、rapidocr 3.10.0、onnxruntime 1.31.1 和 Windows 系统文字识别组件。Mac 1.8.3 包包含监视和扫描识别，默认都不开。
 
 > **不做本地大模型**；AI 仅自备 API。
 
@@ -41,8 +45,8 @@ Windows 标准 ZIP 只带界面和 PDF 文字提取（PySide6 6.12.0、pypdf 6.4
 - 标题栏有 **AI 管家**，打开的是同一个顾问窗口。一句话查找仍在侧栏，整理和查找分开
 - 登记多个文件夹，做本地索引和增量更新
 - 在已登记的空间里按文件名和正文搜索，包括 PDF 里可复制的文字和中文
-- 勾选「识别图片文字」后，没有文字层的 PDF 最多渲染前 5 页再识别。Mac 包可以做；Windows 标准 ZIP 没有渲染组件
-- **文件夹监视**在「设置」里，默认关闭。打开后只提示当前空间有新文件，不自动移动。Windows 标准 ZIP 没有这个组件
+- 勾选「识别图片文字」后，没有文字层的 PDF 最多渲染前 5 页再识别。Mac 包和 Windows 完整包可以做；Windows 标准包没有渲染组件
+- **文件夹监视**在「设置」里，默认关闭。打开后只提示当前空间有新文件，不自动移动。Windows 标准包没有这个组件，完整包有
 - 受保护的项目可以只读纳入索引，但不会因此被移动
 - 本地版本备份与恢复到新空目录
 
@@ -58,7 +62,7 @@ Windows 标准 ZIP 只带界面和 PDF 文字提取（PySide6 6.12.0、pypdf 6.4
 | 验收 | `打包/accept_mac_app.sh` | `打包/accept_windows_app.ps1`（与 Mac 同一组产品命令） |
 | 运行时 | PyInstaller 冻结应用 | 嵌入式 Python + Go 启动器 `归档盒.exe` |
 | 签名 | 本地 ad-hoc；开发者签名/公证未做 | 未签名 |
-| OCR | 系统 Vision；扫描版 PDF 用 pypdfium2 | 标准 ZIP 不含 OCR 与扫描渲染 |
+| OCR | 系统 Vision；扫描版 PDF 用 pypdfium2 | 标准包不含。完整包含 RapidOCR、系统文字识别和 pypdfium2 |
 | 用户数据 | `~/Library/Application Support/归档盒`、`~/Library/Logs/归档盒` | `%APPDATA%\归档盒`、`%LOCALAPPDATA%\归档盒` |
 
 源码与业务逻辑同一套；**分发物、依赖裁剪和系统对接分开维护**。细节见 [打包/构建说明.md](打包/构建说明.md)。
@@ -161,4 +165,4 @@ cd 归档盒源码 && QT_QPA_PLATFORM=offscreen python3 tests/desktop_check_ai_c
 
 ## 还没做
 
-Apple 开发者签名/公证，Windows 代码签名，Windows 真盘拔插与原生窗口完整点击验收（清单见 [交接单](docs/handoff/Windows-Linux-交接单.md)）。同步、NAS 和手机不在这一版里。
+Apple 开发者签名/公证，Windows 代码签名，1.8.4-dev 的 macOS DMG（要在 Mac 上打），Windows 真盘拔插（清单见 [交接单](docs/handoff/Windows-Linux-交接单.md)）。同步、NAS 和手机不在这一版里。1.8.4-dev 的两只 Windows 包已在本机做过自动验收。

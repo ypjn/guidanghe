@@ -166,8 +166,12 @@ Add-Check "package_unchanged" ($Before -eq $After) "before=$Before after=$After"
 
 $Bad = @(Get-ChildItem -LiteralPath $Root -Recurse -File | Where-Object {
     $_.Name -match "credentials|secrets|\.env$" -or
-    $_.FullName -match "\\tests\\" -or
-    $_.FullName -match "\\.venv\\"
+    $_.FullName -match "\\.venv\\" -or
+    (
+        # 只拒绝我们自己的 tests/。完整包的第三方库（certifi、colorama 等）自带 tests，不算产品测试。
+        $_.FullName -match "\\tests\\" -and
+        $_.FullName -notmatch "\\runtime\\Lib\\site-packages\\"
+    )
 })
 Add-Check "no_private_or_tests" ($Bad.Count -eq 0) ("count=" + $Bad.Count)
 
