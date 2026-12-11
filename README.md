@@ -14,8 +14,8 @@
 
 | 平台 | 形态 | 获取 |
 | --- | --- | --- |
-| **Windows x64 标准包** | 免安装 ZIP，约 263 MB。界面和 PDF 可复制文字。不含监视、扫描渲染、OCR | [归档盒-1.8.4-dev-5f98879cad65-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/归档盒-1.8.4-dev-5f98879cad65-windows-x64.zip) |
-| **Windows x64 完整包** | 免安装 ZIP，约 378 MB。另含文件夹监视、扫描版 PDF 渲染、RapidOCR 和 Windows 系统文字识别，默认都关闭 | [归档盒-1.8.4-dev-windows-x64-full.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/归档盒-1.8.4-dev-windows-x64-full.zip) |
+| **Windows x64 标准包** | 免安装 ZIP，约 263 MB。界面和 PDF 可复制文字。不含监视、扫描渲染、OCR | [guidanghe-1.8.4-dev-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/guidanghe-1.8.4-dev-windows-x64.zip) |
+| **Windows x64 完整包** | 免安装 ZIP，约 378 MB。另含文件夹监视、扫描版 PDF 渲染、RapidOCR 和 Windows 系统文字识别，默认都关闭 | [guidanghe-1.8.4-dev-windows-x64-full.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/guidanghe-1.8.4-dev-windows-x64-full.zip) |
 | **macOS Apple 芯片** | 1.8.3 的 `.app` + 只读 DMG，约 152 MB | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-macos-arm64.dmg) |
 
 Windows 发布页：[v1.8.4-dev-20261211](https://github.com/ypjn/guidanghe/releases/tag/v1.8.4-dev-20261211)。Mac 与更早的 Windows 包：[v1.8.3-20261205](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3-20261205)（提交 `2bc8967`）。
@@ -23,8 +23,8 @@ Windows 发布页：[v1.8.4-dev-20261211](https://github.com/ypjn/guidanghe/rele
 **SHA-256**
 
 ```
-19dc61753f347a5b66485d41172b2c5ce5eecab201011e68236e93e038f040f4  归档盒-1.8.4-dev-5f98879cad65-windows-x64.zip
-e2433f1b41c1e6a1e3752f3ef2637282a64106963b6119e45b9c3038a50cb2c3  归档盒-1.8.4-dev-windows-x64-full.zip
+19dc61753f347a5b66485d41172b2c5ce5eecab201011e68236e93e038f040f4  guidanghe-1.8.4-dev-windows-x64.zip
+e2433f1b41c1e6a1e3752f3ef2637282a64106963b6119e45b9c3038a50cb2c3  guidanghe-1.8.4-dev-windows-x64-full.zip
 d322c123c2a9e1ccf4f2e4c1adb73144157e51cb2eddff6328fa1fcce2e9a433  guidanghe-1.8.3-20261205-macos-arm64.dmg
 ```
 
