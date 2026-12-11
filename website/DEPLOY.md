@@ -7,8 +7,8 @@
 
 | 仓库 | 作用 | 网页位置 |
 | --- | --- | --- |
-| GitHub `ypjn/guidanghe` | 产品主仓 | 分支 `product/desktop-finish-win` 的 `website/`（最新下载页） |
-| Cursor Origin `easton-liu/guidanghe` | Apps 发布仓 | 根目录 `index.html` / `styles.css` / `main.js`（`main@1a629fd`） |
+| GitHub `ypjn/guidanghe` | 产品主仓 | `website/`。2026-12-11 起以对准 `v1.8.3-20261205` 的这份为准。`product/desktop-finish-win` 里的 `website/` 仍是更早的 `v1.8.3` 链接 |
+| Cursor Origin `easton-liu/guidanghe` | Apps 发布仓 | 根目录 `index.html` / `styles.css` / `main.js`。发布前线上仍可能是旧的 1.8.1 |
 
 Mac 拉取产品仓：
 
@@ -16,14 +16,14 @@ Mac 拉取产品仓：
 git clone https://github.com/ypjn/guidanghe.git
 cd guidanghe
 git fetch origin
-git checkout product/desktop-finish-win
+git checkout main
 # 网页在 website/
 ```
 
-## 现状（2026-11-22）
+## 现状（2026-12-11）
 
-- 产品仓 `website/` 与 Origin 根目录均已有「下载 Windows 标准包」+ `#download` + SHA。
-- **线上仍是旧页**（首屏「本轮交付」/「看本轮交付」）。
+- `website/` 的稳定下载是 `v1.8.3-20261205`。Windows 1.8.4-dev 写在同一页，不作为主下载。
+- 线上 https://guidanghe.apps.grok.bot/ 仍是 1.8.1，主按钮还指向旧的 Windows 包。源码改完不会自动换掉线上页。
 - 原因：Cloud Agent 的 `publish-app` 常**不能就地更新**已占用的 slug `guidanghe`，只会提出 `guidanghe-0a36` / `guidanghe-5bf3` 等**新站**提案；缺工具的 Agent 会话也无法发布。
 - Windows 副屏上的 Publish 对话框，本机 Computer Use 点不到；**建议在 Mac 上确认托盘**。
 
@@ -46,9 +46,9 @@ git checkout product/desktop-finish-win
 
 ## 校验
 
-打开 https://guidanghe.apps.grok.bot/ 应看到：
+`website/index.html` 里的稳定包校验值应是：
 
-- 主按钮「下载 Windows 标准包」
-- `#download` 含 Windows ZIP、Mac DMG 与 SHA-256  
-  Windows `58504af4d6531360dbae4f70fb51eec8ec52a8ab92d8b66e77f054d62c4dbe12`  
-  Mac `ab2809e37da30fa2ac21a712831b1176a3317470da62e21eaf33b9c3b71fa017`
+- Windows `a4c8744085f9019aca4c6b6dceee355b8151f34c3e5831feeda47bd8aed03b48`
+- Mac `d322c123c2a9e1ccf4f2e4c1adb73144157e51cb2eddff6328fa1fcce2e9a433`
+
+线上页在重新发布到现有 `guidanghe` 之后，才应出现这两个值。发布前看到 1.8.1 是旧站，不是这份源码。
