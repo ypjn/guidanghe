@@ -1,6 +1,7 @@
 """联网 AI 审查：密钥不串厂商、回包不串线、首卡和发送同意分开。"""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -101,6 +102,55 @@ class ProbeIsolationTests(_TempAppDir):
         dialog.key_edit.setText("sk-kimi-changed")
         self.assertIsNone(dialog._accepted)
         self.assertTrue(dialog._btn_save.isHidden())
+
+    def test_ollama_error_clears_when_returning_to_deepseek(self):
+        dialog = _dialog(AiSettings(provider_id="ollama", model="llama3.2",
+                                     base_url="http://127.0.0.1:11434/v1"))
+        self.addCleanup(dialog.reject)
+        dialog.show()
+        APP.processEvents()
+        dialog.status.setText("本机的 Ollama 服务还没启动。有基础就先启动它。")
+        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("deepseek"))
+        self.assertEqual(dialog.status.text(), "")
+        self.assertEqual(dialog._selected_id(), "deepseek")
+        self.assertEqual(dialog.key_edit.text(), "")
+        self.assertEqual(dialog.link_btn.text(), "去 DeepSeek 官网创建密钥")
+        self.assertIn("一串字符", dialog.key_help.text())
+        self.assertIn("可能计费", dialog.key_help.text())
+
+    def test_probe_requests_carry_only_the_selected_key(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _ProbeHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}/v1"
+        seen = []
+        original = urllib.request.urlopen
+
+        def capture(request, timeout=20):
+            seen.append(request.get_header("Authorization") or "")
+            return original(request, timeout=timeout)
+
+        urllib.request.urlopen = capture
+        self.addCleanup(lambda: setattr(urllib.request, "urlopen", original))
+        deepseek = AiSettings(
+            provider_id="deepseek", base_url=base,
+            model="deepseek-flash", api_key="sk-deepseek-example")
+        kimi = AiSettings(
+            provider_id="moonshot", base_url=base,
+            model="kimi-k3.1-pro", api_key="sk-kimi-example")
+        self.assertEqual(probe_settings(deepseek, timeout=3), "好")
+        self.assertEqual(probe_settings(kimi, timeout=3), "好")
+        self.assertEqual(seen[0], "Bearer sk-deepseek-example")
+        self.assertEqual(seen[1], "Bearer sk-kimi-example")
+        dialog = _dialog()
+        self.addCleanup(dialog.reject)
+        dialog.key_edit.setText("sk-deepseek-example")
+        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("moonshot"))
+        dialog.key_edit.setText("sk-kimi-example")
+        draft = dialog._draft()
+        self.assertEqual(draft.api_key, "sk-kimi-example")
+        self.assertNotIn("sk-deepseek-example", draft.api_key)
 
     def test_plain_sk_stays_on_the_current_vendor(self):
         dialog = _dialog()
@@ -373,6 +423,8 @@ class LocalOrganizeTests(unittest.TestCase):
         moved = [item for item in plan.items if item.selected and item.target_rel_path
                  and item.target_rel_path != item.file.rel_path]
         self.assertTrue(moved, "预览没有给出可执行的去向")
+        self.assertTrue(os.path.isfile(source))
+        self.assertFalse(os.path.isfile(os.path.join(root, moved[0].target_rel_path)))
         storage = Storage(root)
         self.addCleanup(storage.close)
         result = execute_plan(plan, storage)
@@ -388,7 +440,12 @@ class LocalOrganizeTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(source))
         self.assertFalse(os.path.isfile(target))
         with open(source, encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), payload)
+            restored = handle.read()
+        self.assertEqual(restored, payload)
+        self.assertEqual(
+            hashlib.sha256(restored.encode("utf-8")).hexdigest(),
+            hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+        )
 
 
 class MenuConsentTests(_TempAppDir):
@@ -448,8 +505,111 @@ class MenuConsentTests(_TempAppDir):
         self.assertIn("文件名", asked[0])
         self.assertIn("不会上传整个文件", asked[0])
         self.assertTrue(window._ai_consent_given)
-        self.assertIn("让 AI 复核待定项", window.pending_ai_hint.text())
-        self.assertIn("待定", window.btn_ai_review_pending.text())
+        self.assertEqual(window.btn_ai_review_pending.text(), "让 AI 帮我分类")
+        self.assertIn("保持原位", window.pending_ai_hint.text())
+
+
+def _pending_plan(root: str):
+    from scanner import FileEntry
+    from planner import MODE_BY_DIRECTION_SEMESTER, OrganizePlan, PlanItem
+    entry = FileEntry(
+        abs_path=os.path.join(root, "笔记.txt"),
+        rel_path="笔记.txt",
+        filename="笔记.txt",
+        file_type="文档",
+        size=12,
+        size_display="12 B",
+    )
+    item = PlanItem(
+        file=entry,
+        course="",
+        file_type="文档",
+        rule_applied="未能归类",
+        target_dir_rel="",
+        target_filename="笔记.txt",
+        target_rel_path="笔记.txt",
+        direction="待定",
+        rule_key="fallback",
+        selected=False,
+        content_text="合成正文：这是一份课堂笔记。",
+    )
+    return OrganizePlan(
+        root=root, mode=MODE_BY_DIRECTION_SEMESTER, rules=[], items=[item])
+
+
+class PendingAskTests(_TempAppDir):
+    def test_file_requests_stay_zero_until_the_same_confirmation(self):
+        import main
+        from ai_fallback import allowed_pairs
+        window = main.MainWindow()
+        self.addCleanup(window.close)
+        plan = _pending_plan(self._tmp.name)
+        window.current_plan = plan
+        window._plan_valid = True
+        self.assertEqual(window._plan_row_status(plan.items[0]), "保持原位")
+        calls = []
+        direction, category = allowed_pairs(window.classification_config)[0]
+
+        def transport(_settings, messages):
+            user = messages[-1]["content"]
+            calls.append(user)
+            return json.dumps({
+                "file": "笔记.txt",
+                "direction": direction,
+                "category": category,
+                "action": "move",
+                "evidence": "正文写明这是课堂笔记",
+            }, ensure_ascii=False)
+
+        window._ai_file_transport = transport
+        window._ask_ai_consent = lambda: False
+        window._ai_settings = AiSettings(
+            provider_id="deepseek", base_url=DEEPSEEK_BASE,
+            model="deepseek-flash", api_key="sk-example", enabled=False)
+        window.on_classify_pending_with_ai()
+        self.assertEqual(calls, [])
+        self.assertEqual(plan.items[0].direction, "待定")
+        self.assertFalse(window._ai_consent_given)
+        self.assertIsNone(window._file_ai_for_plan(plan.mode))
+        self.assertEqual(calls, [])
+
+        window._ai_consent_given = False
+        window.ai_check.blockSignals(True)
+        window.ai_check.setChecked(True)
+        window.ai_check.blockSignals(False)
+        self.assertIsNone(window._file_ai_for_plan(plan.mode))
+        window.ai_check.blockSignals(True)
+        window.ai_check.setChecked(False)
+        window.ai_check.blockSignals(False)
+
+        window._ai_settings = AiSettings()
+        configured = {"done": False}
+
+        def open_settings(*, invalidate_plan):
+            configured["done"] = True
+            self.assertFalse(invalidate_plan)
+            window._ai_settings = AiSettings(
+                provider_id="deepseek", base_url=DEEPSEEK_BASE,
+                model="deepseek-flash", api_key="sk-example", enabled=False)
+            return True
+
+        window._open_ai_settings = open_settings
+        window.on_classify_pending_with_ai()
+        self.assertTrue(configured["done"])
+        self.assertEqual(calls, [])
+        self.assertEqual(plan.items[0].direction, "待定")
+
+        window._ask_ai_consent = lambda: True
+        note = window.on_classify_pending_with_ai()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("笔记.txt", calls[0])
+        self.assertIn("合成正文", calls[0])
+        self.assertNotIn("回复一个字：好", calls[0])
+        self.assertEqual(plan.items[0].direction, direction)
+        self.assertEqual(plan.items[0].category, category)
+        self.assertIn("AI", plan.items[0].rule_applied)
+        self.assertIn("课堂笔记", plan.items[0].rule_applied)
+        self.assertTrue(window._ai_consent_given)
 
 
 if __name__ == "__main__":

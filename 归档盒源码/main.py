@@ -3502,16 +3502,17 @@ class MainWindow(QMainWindow):
         self.pending_check.setToolTip("只看还没定分类的文件")
         self.pending_check.stateChanged.connect(self._apply_plan_filters)
         filters.addWidget(self.pending_check)
-        self.btn_ai_review_pending = QPushButton("让 AI 复核待定项")
+        self.btn_ai_review_pending = QPushButton("让 AI 帮我分类")
         self.btn_ai_review_pending.setToolTip(
-            "待定文件从这里问联网 AI。第一次会说明发给哪一家、会发送哪些文件信息，"
-            "确认后才发出。证据不足先留在原位，不会直接移动。"
+            "对预览里的待定文件问联网 AI。第一次会说明发给哪一家、会发送哪些信息，"
+            "确认后才发出。建议写进这次预览，未勾选的待定项保持原位。"
         )
-        self.btn_ai_review_pending.setAccessibleName("让 AI 复核待定项")
-        self.btn_ai_review_pending.clicked.connect(self.on_ai_review_pending)
+        self.btn_ai_review_pending.setAccessibleName("让 AI 帮我分类")
+        self.btn_ai_review_pending.clicked.connect(self.on_classify_pending_with_ai)
         filters.addWidget(self.btn_ai_review_pending)
         self.pending_ai_hint = QLabel(
-            "待定项要问联网 AI，点「让 AI 复核待定项」。第一次会先确认发给哪一家。"
+            "待定文件可以点「让 AI 帮我分类」。没密钥会先去配置，确认后才发送。"
+            "没勾选的待定项保持原位。"
         )
         self.pending_ai_hint.setWordWrap(True)
         self.pending_ai_hint.setMinimumWidth(220)
@@ -7162,19 +7163,38 @@ class MainWindow(QMainWindow):
         self._persist_ai_settings()
         self._refresh_ai_presence()
 
-    def on_ai_settings(self) -> bool:
+    def on_ai_settings(self, _checked=False) -> bool:
+        return self._open_ai_settings(invalidate_plan=True)
+
+    def _open_ai_settings(self, *, invalidate_plan: bool) -> bool:
         dlg = AiSettingsDialog(self._ai_settings, self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return False
         self._ai_settings = dlg.result_settings()
         self._ai_settings.enabled = False
+        self._persist_ai_settings()
+        self._ai_settings.enabled = False
         self._bump_assistant_config()
         self._ai_consent_given = False
-        self._persist_ai_settings()
         self._refresh_ai_presence()
-        self.on_plan_param_changed()
+        if invalidate_plan:
+            self.on_plan_param_changed()
         self.statusBar().showMessage(self._ai_settings.status_text())
         return True
+
+    def _file_ai_for_plan(self, mode) -> AiSettings | None:
+        """重新生成预览时，只有勾选并且通过同一次发送确认，才带上密钥。"""
+        if not (self.ai_check.isChecked() and mode != MODE_BY_TYPE):
+            return None
+        if not self._ai_settings.ready():
+            self._set_ai_checked(False)
+            self._ai_settings.enabled = False
+            return None
+        if not self._confirm_file_send():
+            self._set_ai_checked(False)
+            self._ai_settings.enabled = False
+            return None
+        return self._ai_snapshot()
 
     def _confirm_file_send(self) -> bool:
         """第一次把文件信息发出去之前，必须看到厂商和字段并点确认。"""
@@ -7272,15 +7292,8 @@ class MainWindow(QMainWindow):
             self.invalid_label.show()
 
         use_ocr = bool(self._ocr_supported and self.ocr_check.isChecked())
-        use_ai = bool(self.ai_check.isChecked() and mode != MODE_BY_TYPE)
-        # 启用联网前必须再次说明会发送哪些字段；拒绝则只走本地规则。
-        if use_ai and not self._ai_consent_given:
-            if not self._ask_ai_consent():
-                use_ai = False
-                self._set_ai_checked(False)
-                self._ai_settings.enabled = False
-            else:
-                self._ai_consent_given = True
+        ai_for_plan = self._file_ai_for_plan(mode)
+        use_ai = ai_for_plan is not None
         parts = ["读取正文"]
         if use_ocr:
             parts.append("识别图片文字")
@@ -7309,7 +7322,7 @@ class MainWindow(QMainWindow):
             worker = PlanWorker(
                 seq, self.scan_result, mode, self.rules,
                 config=plan_config, ocr_enabled=use_ocr,
-                ai_settings=(self._ai_snapshot() if use_ai else None),
+                ai_settings=ai_for_plan,
                 parent=self,
                 merge_cache=(self._plan_scope != "space"),
                 handbook_pack=self._selected_pack(),
@@ -9609,6 +9622,8 @@ class MainWindow(QMainWindow):
         if getattr(item, "user_resolved", False):
             return "已改选"
         if (item.direction or "") == "待定":
+            if not item.selected:
+                return "保持原位"
             return "待定"
         if not item.selected:
             if "默认不移动" in (item.rule_applied or ""):
@@ -10097,9 +10112,42 @@ class MainWindow(QMainWindow):
             self.table.setFocus()
         return "已回到绿色预览。移动文件仍要在这里单独确认。"
 
+    def on_classify_pending_with_ai(self) -> str:
+        """对待定文件问一次联网 AI，确认后把建议写进当前预览。"""
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None:
+            self.statusBar().showMessage("先生成预览，再让 AI 帮待定文件分类。")
+            return ""
+        from ai_fallback import apply_ai_fallback, needs_ai
+        pending = [item for item in plan.items if needs_ai(item, plan.mode)]
+        if not pending:
+            self.statusBar().showMessage("当前预览里没有待定文件。未勾选的待定项保持原位。")
+            return ""
+        if not self._ai_settings.ready():
+            if not self._open_ai_settings(invalidate_plan=False):
+                return ""
+            if not self._ai_settings.ready():
+                return ""
+        if not self._confirm_file_send():
+            self.statusBar().showMessage("没有发送文件信息。未勾选的待定项保持原位。")
+            return ""
+        snapshot = self._ai_snapshot()
+        snapshot.enabled = True
+        note = apply_ai_fallback(
+            plan, snapshot,
+            transport=getattr(self, "_ai_file_transport", None),
+            config=getattr(self, "classification_config", None),
+            require_evidence=True,
+        )
+        self._populate_table(plan, reset_filters=False)
+        self._update_plan_counts()
+        self._update_button_states()
+        self.statusBar().showMessage(note)
+        return note
+
     def on_ai_review_pending(self):
         if not self._ai_settings.ready():
-            if not self.on_ai_settings():
+            if not self._open_ai_settings(invalidate_plan=False):
                 return
         if not self._confirm_file_send():
             return

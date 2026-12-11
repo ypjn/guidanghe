@@ -247,7 +247,7 @@ def test_workbench_flow():
     check("same window title", assistant.windowTitle() == "AI 文件工作台")
     check("space label", "当前空间：" in assistant.space_label.text(), assistant.space_label.text())
     check("cloud label", assistant.connection_label.text() == "连接：DeepSeek", assistant.connection_label.text())
-    check("entries", window.btn_global_ai.text() == "AI 助手" and window.btn_ai_review_pending.text() == "让 AI 复核待定项")
+    check("entries", window.btn_global_ai.text() == "AI 助手" and window.btn_ai_review_pending.text() == "让 AI 帮我分类")
 
     assistant.input.setText("卡了吗")
     assistant.send()

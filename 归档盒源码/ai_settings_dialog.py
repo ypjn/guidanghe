@@ -37,11 +37,14 @@ OLLAMA_AGENT_PROMPT = ollama_agent_prompt(get_provider("ollama").model)
 
 _TUTORIAL_NOTES = {
     "deepseek": (
-        "登录页是 https://platform.deepseek.com 。登录后点左侧 API keys。"
-        "点 Create new API key，复制生成的那一串，贴进本窗口下方的 API Key 框，再点测试连接。"
-        "官网打不开：检查网络，或换一家，也可以点取消回去整理。"
-        "余额不足：打开 https://platform.deepseek.com/top_up 充值后再测。"
-        "测试失败时，已经贴上的密钥会留在输入框里。"
+        "1. 用浏览器打开 https://platform.deepseek.com 并登录。"
+        "2. 登录后在左侧找到 API keys，点 Create new API key。"
+        "3. 复制生成的那一串字符。"
+        "4. 回到归档盒，贴进下面的 API Key 框。"
+        "5. 点测试连接。出现「密钥可用」后再保存。"
+        "官网打不开：点「复制官网地址」，贴到浏览器再试；也可以点「先去整理」。"
+        "余额不足时打开 https://platform.deepseek.com/top_up 。"
+        "测试失败后，已经填写的内容会留着，可以改完再测。"
     ),
 }
 
@@ -207,12 +210,15 @@ class AiSettingsDialog(QDialog):
         root.addLayout(provider_row)
 
         link_row = QHBoxLayout()
-        self.link_btn = QPushButton("打开密钥页面")
+        self.link_btn = QPushButton("去官网创建密钥")
         self.link_btn.clicked.connect(self._open_key_page)
+        self.copy_link_btn = QPushButton("复制官网地址")
+        self.copy_link_btn.clicked.connect(self._copy_key_page)
         self.tutorial_btn = QPushButton("查看图文教程")
         self.tutorial_btn.setCheckable(True)
         self.tutorial_btn.toggled.connect(self._toggle_tutorial)
         link_row.addWidget(self.link_btn)
+        link_row.addWidget(self.copy_link_btn)
         link_row.addWidget(self.tutorial_btn)
         link_row.addStretch(1)
         root.addLayout(link_row)
@@ -293,6 +299,10 @@ class AiSettingsDialog(QDialog):
         key_row.addWidget(self.key_label)
         key_row.addWidget(self.key_edit, stretch=1)
         root.addLayout(key_row)
+        self.key_help = QLabel("")
+        self.key_help.setWordWrap(True)
+        self.key_help.setStyleSheet("color:#334155;")
+        root.addWidget(self.key_help)
 
         self.base_url_edit = QLineEdit()
         self.base_url_edit.setPlaceholderText("https://api.example.com/v1")
@@ -341,7 +351,7 @@ class AiSettingsDialog(QDialog):
 
         self.send_note = QLabel(
             "保存只记下这一家的密钥，不会打开「拿不准的文件问联网 AI」。"
-            "要问待定文件，回到预览，点「让 AI 复核待定项」。"
+            "要问待定文件，回到预览，点「让 AI 帮我分类」。"
             "第一次会说明发给哪一家、会发送哪些信息，确认后才发出。"
         )
         self.send_note.setWordWrap(True)
@@ -363,7 +373,7 @@ class AiSettingsDialog(QDialog):
         self._btn_save.setText("保存")
         self._btn_save.setAutoDefault(False)
         self._btn_save.setVisible(False)
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("先去整理")
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
@@ -423,8 +433,20 @@ class AiSettingsDialog(QDialog):
         ollama = provider_id == "ollama"
         custom = provider_id == "custom"
         self.link_btn.setVisible(bool(spec.key_page_url))
+        self.copy_link_btn.setVisible(bool(spec.key_page_url))
         if spec.key_page_url:
-            self.link_btn.setText(f"打开{spec.name}密钥页面")
+            self.link_btn.setText(f"去 {spec.name} 官网创建密钥")
+        self.key_help.setVisible(not ollama)
+        if provider_id == "deepseek":
+            self.key_help.setText(
+                "API 密钥是 DeepSeek 开放平台发给你的一串字符，"
+                "用来让归档盒连接你的账号。调用可能计费。"
+            )
+        elif not ollama:
+            self.key_help.setText(
+                f"API 密钥是{spec.name}发给你的一串字符，"
+                "用来让归档盒连接你的账号。调用可能计费。"
+            )
         self.ollama_box.setVisible(ollama)
         self.ollama_buttons.setVisible(ollama)
         self.model_pick_host.setVisible(ollama)
@@ -500,12 +522,7 @@ class AiSettingsDialog(QDialog):
         self._probe_token += 1
         self._accepted = None
         self._btn_save.setVisible(False)
-        if (
-            self.status.text() in ("密钥可用",)
-            or self.status.text().startswith("本机 Ollama 可以访问")
-            or self.status.text().startswith("正在测试")
-        ):
-            self.status.setText("")
+        self.status.setText("")
         running = self._probe is not None and self._probe.isRunning()
         self.btn_test.setEnabled(self._draft().ready() and not running)
 
@@ -535,8 +552,18 @@ class AiSettingsDialog(QDialog):
 
     def _open_key_page(self) -> None:
         url = get_provider(self._selected_id()).key_page_url
-        if url:
-            QDesktopServices.openUrl(QUrl(url))
+        if not url:
+            return
+        QDesktopServices.openUrl(QUrl(url))
+        self.status.setText("如果网页没打开，点「复制官网地址」。也可以点「先去整理」。")
+
+    def _copy_key_page(self) -> None:
+        url = get_provider(self._selected_id()).key_page_url
+        if not url:
+            return
+        QGuiApplication.clipboard().setText(url)
+        self.status.setText("已复制官网地址。打不开时贴到浏览器；也可以点「先去整理」。")
+        self.feedback.reflect(self.status.text())
 
     def _copy_agent_prompt(self) -> None:
         prompt = ollama_agent_prompt(self._ollama_model())
@@ -574,9 +601,9 @@ class AiSettingsDialog(QDialog):
             note = "没有识别出另一家，仍按当前选择处理。"
             if detected.api_key:
                 note += "密钥已留在当前这一家的输入框。"
+            self._invalidate_probe()
             self.status.setText(note)
             self.feedback.reflect(note)
-            self._invalidate_probe()
             return
         if detected.provider_id != self._selected_id():
             answer = QMessageBox.question(
@@ -593,10 +620,10 @@ class AiSettingsDialog(QDialog):
                 self.feedback.reflect(self.status.text())
                 return
         self._apply_detected(detected)
-        self.status.setText(note)
-        self.feedback.reflect(note)
         self._sync_provider_ui(keep_custom_fields=True)
         self._invalidate_probe()
+        self.status.setText(note)
+        self.feedback.reflect(note)
 
     def _on_test(self) -> None:
         draft = self._draft()
