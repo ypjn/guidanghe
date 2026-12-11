@@ -73,47 +73,56 @@ class ProviderSpec:
     model: str
     host_needles: tuple[str, ...] = ()
     key_prefixes: tuple[str, ...] = ()
+    key_page_url: str = ""
 
 
 PROVIDERS: tuple[ProviderSpec, ...] = (
     ProviderSpec(
         "deepseek", "DeepSeek", DEEPSEEK_BASE, DEEPSEEK_MODEL,
         host_needles=("api.deepseek.com", "deepseek.com"),
+        key_page_url="https://platform.deepseek.com/api_keys",
     ),
     ProviderSpec(
         "openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini",
         host_needles=("api.openai.com",),
+        key_page_url="https://platform.openai.com/api-keys",
     ),
     ProviderSpec(
         "moonshot", "月之暗面 Kimi", "https://api.moonshot.cn/v1",
         "moonshot-v1-8k",
         host_needles=("moonshot.cn", "moonshot.ai"),
+        key_page_url="https://platform.moonshot.cn/console/api-keys",
     ),
     ProviderSpec(
         "dashscope", "通义千问",
         "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus",
         host_needles=("dashscope.aliyuncs.com", "dashscope"),
+        key_page_url="https://bailian.console.aliyun.com/api-key",
     ),
     ProviderSpec(
         "zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4",
         "glm-4-flash",
         host_needles=("bigmodel.cn",),
+        key_page_url="https://open.bigmodel.cn/usercenter/apikeys",
     ),
     ProviderSpec(
         "siliconflow", "硅基流动", "https://api.siliconflow.cn/v1",
         "deepseek-ai/DeepSeek-V3",
         host_needles=("siliconflow.cn",),
+        key_page_url="https://cloud.siliconflow.cn/account/ak",
     ),
     ProviderSpec(
         "openrouter", "OpenRouter", "https://openrouter.ai/api/v1",
         "openai/gpt-4o-mini",
         host_needles=("openrouter.ai",),
         key_prefixes=("sk-or-",),
+        key_page_url="https://openrouter.ai/keys",
     ),
     ProviderSpec(
         "groq", "Groq", "https://api.groq.com/openai/v1",
         "llama-3.1-8b-instant",
         host_needles=("api.groq.com", "groq.com"),
+        key_page_url="https://console.groq.com/keys",
     ),
     ProviderSpec(
         "ollama", "Ollama 本地", "http://127.0.0.1:11434/v1", "llama3.2",
@@ -136,8 +145,11 @@ class AiSettings:
     setup_dismissed: bool = False
 
     def ready(self) -> bool:
-        return bool(self.api_key.strip() and self.base_url.strip()
-                    and self.model.strip())
+        if not (self.base_url.strip() and self.model.strip()):
+            return False
+        if self.provider_id == "ollama":
+            return True
+        return bool(self.api_key.strip())
 
     def provider(self) -> ProviderSpec:
         return _PROVIDER_BY_ID.get(self.provider_id) or _PROVIDER_BY_ID["custom"]
@@ -347,7 +359,8 @@ def load_settings() -> AiSettings:
             base_url = spec.base_url or DEEPSEEK_BASE
         if not model:
             model = spec.model or DEEPSEEK_MODEL
-    enabled = bool(data.get("enabled")) and bool(key) and bool(base_url)
+    has_access = bool(key) or provider_id == "ollama"
+    enabled = bool(data.get("enabled")) and bool(base_url) and has_access
     return AiSettings(
         base_url=base_url or DEEPSEEK_BASE,
         model=model or DEEPSEEK_MODEL,
@@ -730,6 +743,16 @@ def chat_completion(settings: AiSettings, messages, *,
         return str(payload["choices"][0]["message"]["content"] or "")
     except (KeyError, IndexError, TypeError) as exc:
         raise AiStop("AI 接口没有返回文本。") from exc
+
+
+def probe_settings(settings: AiSettings, *, timeout: float = 20) -> str:
+    """发一次最短对话，确认当前这家接口能通。"""
+    return chat_completion(
+        settings,
+        [{"role": "user", "content": "回复一个字：好"}],
+        temperature=0,
+        timeout=timeout,
+    )
 
 
 def default_transport(settings: AiSettings, messages) -> str:

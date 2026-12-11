@@ -95,11 +95,27 @@ class GuideFlowTests(_IsolatedAppDir):
 
     def test_four_steps_and_targets(self):
         steps = onboarding_guide.default_steps(self.host)
-        self.assertEqual(len(steps), 4)
-        self.assertIs(steps[0].target(), self.host.path_edit)
-        self.assertIs(steps[1].target(), self.host.btn_scan)
-        self.assertIs(steps[2].target(), self.host.table)
-        self.assertIs(steps[3].target(), self.host.btn_execute)
+        self.assertEqual(len(steps), 5)
+        self.assertEqual(steps[0].title, "联网 AI")
+        self.assertIsNone(steps[0].target())
+        self.assertIs(steps[1].target(), self.host.path_edit)
+        self.assertIs(steps[2].target(), self.host.btn_scan)
+        self.assertIs(steps[3].target(), self.host.table)
+        self.assertIs(steps[4].target(), self.host.btn_execute)
+
+    def test_first_card_can_open_network_ai_without_leaving(self):
+        guide = self._guide()
+        self.assertEqual(guide._title.text(), "联网 AI")
+        self.assertEqual(guide._btn_next.text(), "先去整理")
+        self.assertEqual(guide._btn_extra.text(), "配置联网 AI")
+        opened = []
+        self.host.on_ai_settings = lambda: opened.append(True)
+        guide._btn_extra.click()
+        self.assertEqual(opened, [True])
+        self.assertFalse(guide.finished)
+        guide._go_next()
+        self.assertEqual(guide.index, 1)
+        self.assertEqual(guide._title.text(), "选择文件夹")
 
     def test_next_prev_and_skip_without_checkbox_keeps_auto_show(self):
         guide = self._guide()
@@ -124,9 +140,9 @@ class GuideFlowTests(_IsolatedAppDir):
     def test_finish_on_last_step_with_checkbox_saves(self):
         guide = self._guide()
         guide.set_dont_show_checked(True)
-        for _ in range(3):
+        for _ in range(4):
             guide._go_next()
-        self.assertEqual(guide.index, 3)
+        self.assertEqual(guide.index, 4)
         guide._go_next()  # 最后一步按钮变为「完成」
         self.assertTrue(guide.finished)
         self.assertTrue(product_prefs.load_prefs().guide_dont_show)
@@ -149,9 +165,10 @@ class GuideFlowTests(_IsolatedAppDir):
         guide = self._guide()
         clicked = []
         self.host.btn_scan.clicked.connect(lambda: clicked.append(True))
-        guide._go_next()  # 第 2 步：高亮「扫描」
+        guide._go_next()  # 先离开联网 AI
+        guide._go_next()  # 高亮「扫描」
         APP.processEvents()
-        self.assertEqual(guide.index, 1)
+        self.assertEqual(guide.index, 2)
         center = self.host.btn_scan.geometry().center()
         QTest.mouseClick(guide, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                          QPoint(center))
@@ -161,7 +178,8 @@ class GuideFlowTests(_IsolatedAppDir):
     def test_hole_matches_control_position(self):
         # 回归：遮罩与目标坐标需一致，否则高亮框会偏离真实控件
         guide = self._guide()
-        guide._go_next()  # 第 2 步：「扫描」
+        guide._go_next()
+        guide._go_next()  # 「扫描」
         APP.processEvents()
         hole = guide._hole_rect(self.host.btn_scan)
         self.assertLessEqual(abs(hole.center().x() - self.host.btn_scan.geometry().center().x()), 1)

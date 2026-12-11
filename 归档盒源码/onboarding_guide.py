@@ -1,7 +1,8 @@
 """
 归档盒 — 首次打开引导。
 
-在真实主窗口上逐步高亮：选择文件夹 → 扫描 → 核对预览 → 开始整理。
+第一次整理先出现联网 AI，可以配置，也可以先去整理。
+其后逐步高亮：选择文件夹 → 扫描 → 核对预览 → 开始整理。
 每一步旁边是一张说明卡片，可以「跳过」或「下一步」。
 卡片里的「不再提示」只在点击「跳过」或「完成」时生效：勾选后写入
 product_prefs（guide_dont_show=True），以后启动不再自动弹出。
@@ -42,6 +43,8 @@ class GuideStep:
     title: str
     body: str
     target: Callable[[], Optional[QWidget]]
+    next_label: str = ""
+    extra_label: str = ""
 
 
 def _first_visible(host: QWidget, names: tuple[str, ...]) -> Callable[[], Optional[QWidget]]:
@@ -61,6 +64,13 @@ def _first_visible(host: QWidget, names: tuple[str, ...]) -> Callable[[], Option
 def default_steps(host: QWidget) -> list[GuideStep]:
     """引导步骤，目标控件取自主窗口的已有属性。缺失的控件会退化为居中提示。"""
     return [
+        GuideStep(
+            "联网 AI",
+            "拿不准的文件可以问联网 AI。现在也可以先整理。",
+            lambda: None,
+            next_label="先去整理",
+            extra_label="配置联网 AI",
+        ),
         GuideStep(
             "选择文件夹",
             "在这里粘贴要整理的文件夹路径，或点「选择文件夹」选中它。"
@@ -146,19 +156,24 @@ class FirstRunGuide(QWidget):
         buttons.setSpacing(8)
         self._btn_skip = QPushButton("跳过", self._card)
         self._btn_prev = QPushButton("上一步", self._card)
+        self._btn_extra = QPushButton("配置联网 AI", self._card)
+        self._btn_extra.setObjectName("guideConfigureAi")
+        self._btn_extra.hide()
         self._btn_next = QPushButton("下一步", self._card)
         self._btn_next.setDefault(True)
-        for btn in (self._btn_skip, self._btn_prev, self._btn_next):
+        for btn in (self._btn_skip, self._btn_prev, self._btn_extra, self._btn_next):
             btn.setMinimumHeight(30)
             btn.setMinimumWidth(80)
         buttons.addWidget(self._btn_skip)
         buttons.addStretch(1)
         buttons.addWidget(self._btn_prev)
+        buttons.addWidget(self._btn_extra)
         buttons.addWidget(self._btn_next)
         layout.addLayout(buttons)
 
         self._btn_skip.clicked.connect(self._skip)
         self._btn_prev.clicked.connect(self._go_prev)
+        self._btn_extra.clicked.connect(self._configure_ai)
         self._btn_next.clicked.connect(self._go_next)
 
         host.installEventFilter(self)
@@ -195,6 +210,11 @@ class FirstRunGuide(QWidget):
         return target
 
     # ----- 导航 -----
+
+    def _configure_ai(self) -> None:
+        opener = getattr(self._host, "on_ai_settings", None)
+        if callable(opener):
+            opener()
 
     def _go_prev(self) -> None:
         if self._index > 0:
@@ -246,7 +266,14 @@ class FirstRunGuide(QWidget):
         self._body.setText(step.body)
         self._btn_prev.setEnabled(self._index > 0)
         last = self._index == len(self._steps) - 1
-        self._btn_next.setText("完成" if last else "下一步")
+        self._btn_next.setText(step.next_label or ("完成" if last else "下一步"))
+        if step.extra_label:
+            self._btn_extra.setText(step.extra_label)
+            self._btn_extra.show()
+            self._card.setFixedWidth(520)
+        else:
+            self._btn_extra.hide()
+            self._card.setFixedWidth(_CARD_WIDTH)
         self._layout_card()
         self.update()
         self._last_key = self._geometry_key()
@@ -271,7 +298,7 @@ class FirstRunGuide(QWidget):
     def _layout_card(self) -> None:
         self._card.adjustSize()
         size = self._card.sizeHint()
-        width = _CARD_WIDTH
+        width = self._card.width()
         height = size.height()
         bounds = self.rect()
         target = self._current_target()

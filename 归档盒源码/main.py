@@ -2587,7 +2587,7 @@ class MainWindow(QMainWindow):
     def _build_menus(self):
         """S3 / guib F-32：提供「帮助 / 关于 / 使用说明」入口。"""
         settings_menu = self.menuBar().addMenu("设置")
-        act_ai = settings_menu.addAction("配置 AI 接口…")
+        act_ai = settings_menu.addAction("联网 AI…")
         act_ai.triggered.connect(self.on_ai_settings)
         settings_menu.addSeparator()
         self._act_folder_watch = settings_menu.addAction("文件夹监视（默认关）")
@@ -2649,8 +2649,8 @@ class MainWindow(QMainWindow):
             "中断的批次会提示核对恢复。\n\n"
             "整理记录保存在每个文件夹的 .organizer 里；"
             f"方案库与最近空间在 {app_data_dir()}。\n"
-            "AI 默认关闭，也不内置密钥。可在「设置 → 配置 AI 接口」"
-            "粘贴你自己的 Key 或厂商脚本，程序会识别常见接口。\n\n"
+            "AI 默认关闭，也不内置密钥。可在「设置 → 联网 AI」"
+            "选择一家厂商并贴上你自己的 Key。\n\n"
             "（当前包内没有附带「使用说明.txt」，以上为内置说明。）")
 
     def _on_folder_watch_toggled(self, checked: bool) -> None:
@@ -3002,12 +3002,12 @@ class MainWindow(QMainWindow):
             "不内置密钥；不配置时整理仍可完全离线进行。")
         self.btn_ai_settings.clicked.connect(self.on_ai_settings)
         self.btn_ai_settings.hide()
-        self.ai_check = QCheckBox("待定文件问 AI")
+        self.ai_check = QCheckBox("拿不准的文件问联网 AI")
         self.ai_check.setChecked(self._ai_settings.enabled)
         self.ai_check.setToolTip(
             "默认关闭。打开后，分类结果是「待定」或图片识别失败时，"
             "会把文件名、相对路径和一段正文/图片文字发给你配置的 AI 接口。\n"
-            "需要先在「配置 AI 接口」里填写自己的密钥。"
+            "需要先在「联网 AI」里填写自己的密钥。"
         )
         self.ai_check.stateChanged.connect(self._on_ai_toggled)
         self.ai_status_label = QLabel("")
@@ -3685,7 +3685,7 @@ class MainWindow(QMainWindow):
         labels = (
             "总管家",
             "配置 AI 接口",
-            "待定文件问 AI",
+            "拿不准的文件问联网 AI",
             "按方向/学期/类别（推荐）",
             "勾选看到的文件",
             "重新生成预览",

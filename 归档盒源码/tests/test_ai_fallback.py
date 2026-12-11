@@ -132,7 +132,7 @@ def main() -> None:
     import main
     app = QApplication.instance() or QApplication([])
     window = main.MainWindow()
-    assert window.ai_check.text() == "待定文件问 AI"
+    assert window.ai_check.text() == "拿不准的文件问联网 AI"
     assert hasattr(window, "btn_ai_settings")
     assert hasattr(window, "btn_ai_header")
     assert hasattr(window, "ai_banner")
@@ -220,7 +220,7 @@ def main() -> None:
     finally:
         AiConsultDialog.start_scan_and_analyze = old_scan
     dlg = AiSettingsDialog(window._ai_settings, window)
-    assert dlg.windowTitle() == "配置 AI 接口"
+    assert dlg.windowTitle() == "联网 AI"
     dlg.reject()
     window.close()
     del app
