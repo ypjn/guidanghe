@@ -35,9 +35,14 @@ BASE = os.path.join(tempfile.gettempdir(), "_manifest_tool_verify")
 RESULTS: list = []
 
 
+def norm_path(value) -> str:
+    """单条路径归一成 `/`。不能对字符串调用 norm()，否则会按字符拆开。"""
+    return str(value).replace("\\", "/")
+
+
 def norm(values):
     """比较前把路径列表归一成 `/` 分隔（Windows 上产品返回 `\\`）。"""
-    return {str(v).replace("\\", "/") for v in values}
+    return {norm_path(v) for v in values}
 
 
 def rec(tid, title, status, evidence=""):
@@ -210,7 +215,8 @@ def main():
         link_value = m8.get("外部文件链接.txt", [])
         ok8 = ("外部文件链接.txt" in m8
                and len(link_value) == 2 and link_value[0] == "link"
-               and norm([link_value[1]]) == {outside + "/外部文件.txt"}
+               and norm([link_value[1]]) == norm(
+                   [os.path.join(outside, "外部文件.txt")])
                and "外部目录链接" in m8 and "课程自引用" in m8
                and not escaped and not e8)
         rec("T8", "符号链接不跟随、不越界：链接记录目标，目标内容不枚举",
@@ -236,7 +242,7 @@ def main():
             m9b, e9b, _ = fs_manifest(r9)
             c9 = compare_manifests(m9a, m9b, e9a, e9b)
             ok9 = (len(e9b) >= 1
-                   and any(norm(p) == "课程/锁.pdf" for p, _ in e9b)
+                   and any(norm_path(p) == "课程/锁.pdf" for p, _ in e9b)
                    and not c9["ok"])
             rec("T9", "不可读文件 → 显式报错并判失败，不静默通过",
                 "通过" if ok9 else "未通过",

@@ -91,6 +91,26 @@ def main() -> None:
     assert wave["images/实验一补充.png"].category == "数据结构", (
         wave["images/实验一补充.png"].rule_applied)
 
+    boilerplate = "仅供教学使用请勿外传"
+    shared_text = _by(
+        [
+            "大二上/数据结构/第一章.pdf",
+            "大二上/数据结构/第二章.pdf",
+            "大二上/高等数学/习题一.pdf",
+            "大二上/高等数学/习题二.pdf",
+            "images/散页.png",
+        ],
+        ocr_texts={
+            "大二上/数据结构/第一章.pdf": boilerplate,
+            "大二上/数据结构/第二章.pdf": boilerplate,
+            "大二上/高等数学/习题一.pdf": boilerplate,
+            "大二上/高等数学/习题二.pdf": boilerplate,
+            "images/散页.png": boilerplate,
+        },
+    )
+    loose = shared_text["images/散页.png"]
+    assert loose.rule_key == "fallback", loose.rule_applied
+
     print("neighbor group checks passed")
 
 

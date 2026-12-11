@@ -578,16 +578,28 @@ def t22_gui_busy_table_and_empty_history():
             and bool(mw.type_filter.accessibleName()))
     col3 = mw.table.columnWidth(3)
     avail = app.primaryScreen().availableGeometry()
-    fits = (mw.width() <= max(avail.width(), 820)
-            and mw.minimumHeight() <= 520)
+    expect_w = max(820, min(1280, avail.width() - 30))
+    expect_h = max(460, min(780, avail.height() - 60))
+    target_x = avail.x() + max(0, (avail.width() - mw.width()) // 2)
+    target_y = avail.y() + max(0, (avail.height() - mw.height()) // 2)
+    # 窗口边框会让实际坐标偏几个像素，不能因此判到另一块屏幕上。
+    on_primary = abs(mw.x() - target_x) <= 24 and abs(mw.y() - target_y) <= 24
+    fits = (
+        abs(mw.width() - expect_w) <= 2
+        and abs(mw.height() - expect_h) <= 2
+        and mw.minimumHeight() <= 520
+        and on_primary
+    )
     ok_ = (busy_locked and idle_enabled and empty_ok and children_closed
            and filt and col3 == 152 and fits)
     ok("P2-22", "忙碌禁改表格；空历史文案；关闭子窗口；筛选标签；小屏尺寸", ok_,
        f"忙碌锁表={busy_locked} 空闲可用={idle_enabled}\n"
        f"空历史=「{empty_text}」\n子窗口已关={children_closed} "
        f"筛选标签={filt} 分类依据列宽={col3}\n"
-       f"窗口={mw.width()}x{mw.height()} 最小高={mw.minimumHeight()} "
-       f"屏幕={avail.width()}x{avail.height()}")
+       f"窗口={mw.x()},{mw.y()} {mw.width()}x{mw.height()} "
+       f"期望={expect_w}x{expect_h} 在主屏={on_primary} "
+       f"最小高={mw.minimumHeight()} "
+       f"屏幕={avail.x()},{avail.y()} {avail.width()}x{avail.height()}")
     mw._storage = None
     st.close()
     mw.deleteLater()

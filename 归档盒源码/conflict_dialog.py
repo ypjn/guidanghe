@@ -231,7 +231,7 @@ class ConflictDialog(QDialog):
             seen.append(key)
             self._dir_values.append(value)
             self.dir_combo.addItem(
-                str(value).replace(os.sep, " / "), value)
+                str(value).replace("\\", "/").replace("/", " / "), value)
         current_index = 0
         for index, value in enumerate(self._dir_values):
             if os.path.normcase(str(value)) == os.path.normcase(

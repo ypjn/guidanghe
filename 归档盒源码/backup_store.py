@@ -220,13 +220,26 @@ def _copy_file_content(src: str, dst: str, cancel_event=None) -> None:
 
 
 def next_version_id(vault_paths_dict: Dict[str, str]) -> str:
+    """分配并占住下一个版本号。
+
+    用独占创建版本目录占号。两个备份同时开始时不能算出同一个编号，
+    否则后写入的清单会盖住先写入的版本。
+    """
     versions_dir = vault_paths_dict["versions"]
     os.makedirs(versions_dir, exist_ok=True)
     existing = []
     for name in os.listdir(versions_dir):
         if re.fullmatch(r"\d{6}", name):
             existing.append(int(name))
-    return f"{max(existing, default=0) + 1:06d}"
+    candidate = max(existing, default=0) + 1
+    for _ in range(10000):
+        version_id = f"{candidate:06d}"
+        try:
+            os.mkdir(os.path.join(versions_dir, version_id))
+            return version_id
+        except FileExistsError:
+            candidate += 1
+    raise BackupStoreError("无法分配备份版本号")
 
 
 def version_dir(vault_paths_dict: Dict[str, str], version_id: str) -> str:

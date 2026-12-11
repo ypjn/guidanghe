@@ -18,7 +18,9 @@ if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
 from backup_store import (  # noqa: E402
+    init_vault,
     load_manifest,
+    next_version_id,
     validate_restore_rel_path,
     vault_paths,
     verify_objects,
@@ -373,6 +375,31 @@ class ProductBackupTests(unittest.TestCase):
         self.assertGreater(undone.errors, 0)
         self.assertFalse(undone.is_complete)
         self.assertNotIn("完整撤销", undone.summary())
+
+    def test_parallel_version_ids_stay_unique(self):
+        st = os.stat(self.source)
+        paths = init_vault(
+            self.vault,
+            os.path.realpath(self.source),
+            {"dev": int(st.st_dev), "ino": int(st.st_ino)},
+        )
+        found = []
+        lock = threading.Lock()
+        barrier = threading.Barrier(8)
+
+        def grab():
+            barrier.wait()
+            version_id = next_version_id(paths)
+            with lock:
+                found.append(version_id)
+
+        threads = [threading.Thread(target=grab) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(found), 8)
+        self.assertEqual(len(set(found)), 8, found)
 
 
 if __name__ == "__main__":
