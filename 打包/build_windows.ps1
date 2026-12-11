@@ -7,7 +7,9 @@ param(
     [string]$GoExe = $env:ARCHIVEBOX_BUILD_GO,
     [string]$EmbedPythonZip = $env:ARCHIVEBOX_EMBED_PYTHON_ZIP,
     [switch]$AllowUnknownCommit,
-    [switch]$AllowSourceOnly
+    [switch]$AllowSourceOnly,
+    [ValidateSet("standard", "full")]
+    [string]$Variant = "standard"
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,9 +41,11 @@ function Copy-SourceTree {
     )
     $CacheDirs = @("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv")
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-    Get-ChildItem -LiteralPath $Source -Force | ForEach-Object {
+    Get-ChildItem -LiteralPath $Source -Force -ErrorAction SilentlyContinue | ForEach-Object {
         if ($_.PSIsContainer) {
             if ($CacheDirs -contains $_.Name) { return }
+            # 历史测试落在源码树里的 0700 目录，换会话后无法读取，不能挡住打包。
+            if ($_.Name -like "archivebox_*") { return }
             Copy-SourceTree -Source $_.FullName -Destination (Join-Path $Destination $_.Name) -SkipNames $SkipNames
             return
         }
@@ -80,6 +84,8 @@ $Dirty = (& git -C $Root status --porcelain)
 if ($Dirty) {
     throw "工作区还有未提交改动，不能把当前 HEAD 写成这只成品包的构建提交。"
 }
+& $PythonExe (Join-Path $Pack "check_release.py") "--strict"
+Assert-ExitCode "check-release" $LASTEXITCODE
 $Version = & $PythonExe -c "import sys; sys.path.insert(0, r'$Src'); from app_metadata import APP_VERSION; print(APP_VERSION)"
 Assert-ExitCode "read-version" $LASTEXITCODE
 $Version = ($Version | Select-Object -Last 1).ToString().Trim()
@@ -130,6 +136,20 @@ Get-ChildItem -LiteralPath $LibSrc -Directory | Where-Object { $_.Name -notin $S
     Copy-SourceTree -Source $_.FullName -Destination (Join-Path $LibDest $_.Name) -SkipNames $SkipNames
 }
 
+if ($Variant -eq "full") {
+    $ReqName = "requirements-windows-full.txt"
+    $Channel = "windows-x64-full"
+    $ZipSuffix = "-full"
+    $PackageNote = "这个完整包包含文件夹监视、扫描版 PDF 渲染、RapidOCR 和 Windows 系统文字识别。监视和识别默认都关闭。"
+} else {
+    $ReqName = "requirements-windows-portable.txt"
+    $Channel = "windows-x64"
+    $ZipSuffix = ""
+    $PackageNote = "这个标准包能提取 PDF 里可复制的文字。文件夹监视、扫描版 PDF 渲染和 RapidOCR 没有打进这个包；缺少组件时对应功能保持关闭。"
+}
+$Req = Join-Path $Pack $ReqName
+if (-not (Test-Path -LiteralPath $Req)) { throw "missing $Req" }
+
 $DllHelper = Join-Path $Pack "win-launcher\archivebox_dllpath.py"
 if (Test-Path -LiteralPath $DllHelper) {
     Copy-Item -LiteralPath $DllHelper -Destination (Join-Path $AppDir "archivebox_dllpath.py") -Force
@@ -140,14 +160,11 @@ $IdentityPy = @"
 import sys
 sys.path.insert(0, r'$Src')
 from app_metadata import write_build_identity
-write_build_identity(r'$Identity', r'$Commit', 'windows-x64')
+write_build_identity(r'$Identity', r'$Commit', r'$Channel')
 "@
 $IdentityScript = Join-Path $Draft "_write_identity.py"
 Set-Content -LiteralPath $IdentityScript -Value $IdentityPy -Encoding UTF8
 Invoke-Native "write-identity" $PythonExe $IdentityScript
-
-$Req = Join-Path $Pack "requirements-windows-portable.txt"
-if (-not (Test-Path -LiteralPath $Req)) { throw "missing $Req" }
 
 if (-not $AllowSourceOnly) {
     if (-not $EmbedPythonZip -or -not (Test-Path -LiteralPath $EmbedPythonZip)) {
@@ -225,16 +242,20 @@ if (-not $AllowSourceOnly) {
 }
 
 $Readme = @"
-ArchiveBox Windows portable
-version: $Version
-commit: $Commit
+归档盒 Windows 免安装版（V$Version）
+形态：$Variant
+构建提交：$Commit
 
-Double-click 归档盒.exe. Keep the whole folder.
-Logs/data: %LOCALAPPDATA%\归档盒\
+请把整个文件夹一起拷走，不要只拷「归档盒.exe」。
+双击「归档盒.exe」打开，不需要安装 Python。解压后再打开。
+
+整理记录在 %APPDATA%\归档盒，启动日志在 %LOCALAPPDATA%\归档盒。
+
+$PackageNote
 "@
 Set-Content -Encoding UTF8 -LiteralPath (Join-Path $OutDir "使用说明.txt") -Value $Readme
 
-$ZipName = "归档盒-$Version-windows-x64.zip"
+$ZipName = "归档盒-$Version-windows-x64$ZipSuffix.zip"
 $ZipPath = Join-Path $Dist $ZipName
 if (Test-Path -LiteralPath $ZipPath) {
     $Suffix = $Stamp
@@ -252,7 +273,8 @@ if (Test-Path -LiteralPath $ZipPath) {
     throw "正式输出已有同名候选包，停止以免覆盖：$ZipPath"
 }
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
-Compress-Archive -LiteralPath $OutDir -DestinationPath $ZipPath
+# PowerShell 5.1 的 Compress-Archive 对几百 MB 的草稿会一直停在 0 字节。
+Invoke-Native "zip-unicode" $PythonExe (Join-Path $Pack "zip_unicode.py") $OutDir $ZipPath
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLower()
 # 中文文件名必须按 UTF-8 写入；ASCII 会把文件名变成 ???（无 BOM，追加到已有清单）
 $SumsPath = Join-Path $Dist "SHA256SUMS-windows.txt"

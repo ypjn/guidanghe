@@ -40,10 +40,14 @@ if sys.platform == "win32":
         pass
 
 from PySide6.QtCore import (
-    Qt, QThread, Signal, QTimer, QCoreApplication, QEvent, QItemSelectionModel,
+    Qt, QThread, Signal, QTimer, QCoreApplication, QEvent, QEventLoop,
+    QItemSelectionModel,
     QRect, QPoint, QSize, QVariantAnimation, QEasingCurve,
+    QIODevice, QSaveFile,
 )
-from PySide6.QtGui import QAction, QColor, QFont, QFontInfo, QPainter, QPalette, QPen
+from PySide6.QtGui import (
+    QAction, QColor, QFont, QFontInfo, QGuiApplication, QImage, QKeySequence,
+    QPainter, QPalette, QPen, QShortcut)
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLayout,
     QPushButton, QLineEdit, QTableWidget, QTableWidgetItem,
@@ -51,7 +55,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QAbstractItemView, QTextEdit,
     QDialog, QDialogButtonBox, QCheckBox, QInputDialog, QListWidget,
     QScrollArea, QFrame, QSizePolicy, QSplitter, QMenu,
-    QStyle, QStackedWidget,
+    QStyle, QStackedWidget, QToolButton, QToolTip,
 )
 
 from safe_root import unsafe_root_message, unsafe_root_reason
@@ -64,11 +68,12 @@ from planner import (
     generate_plan, OrganizePlan, CourseRule, MODE_BY_TYPE,
     MODE_BY_COURSE_THEN_TYPE, MODE_BY_DIRECTION_SEMESTER,
     MODE_LABELS, ALL_MODES,
-    DEFAULT_COURSE_RULES, parse_rules_text, rules_to_text,
+    DEFAULT_COURSE_RULES, parse_rules_text, rules_to_text, TARGET_ROOT,
     ocr_maps_from_plan,
     resolve_ambiguity, skip_plan_item, package_items_for_scan,
-    keep_items_for_scan, outermost_paths,
+    keep_items_for_scan, outermost_paths, plan_target_base, retarget_plan,
 )
+from double_root import validate_destination
 from ocr_engine import OcrError, collect_image_text, engine_label, ocr_supported
 from content_extract import extract_contents
 import scan_cache
@@ -97,6 +102,7 @@ from protect_config import (
 )
 from storage import Storage
 from storage_tree import StorageTree
+from first_use import PROMISE_SENTENCE, DestinationPage
 from duplicate_report import csv_safe
 from config_transfer import create_backup, restore_latest_backup
 from intake_model import IntakeList, is_within, normalize_path
@@ -115,10 +121,21 @@ from app_metadata import APP_TITLE, APP_VERSION_LABEL
 from fit_combo import FitComboBox as QComboBox
 from ui_theme import (
     INK, LINE, MUTE, PAPER, PAPER_DEEP, RIBBON, STAMP, STAMP_SOFT, WHITE,
-    AMBER, AMBER_BG, AMBER_LINE, app_stylesheet,
+    AMBER, AMBER_BG, AMBER_LINE, app_stylesheet, preview_stylesheet,
+    PREVIEW_ACCENT, PREVIEW_INK, PREVIEW_LINE, PREVIEW_MUTED,
+    PREVIEW_PAPER, PREVIEW_TINT,
 )
 from operation_feedback import OperationFeedback, install as install_feedback
+from preview_names import shortest_unique_names, wrap_path_for_tip
+from preview_groups import (
+    STAY_GROUP_KEY, build_groups, format_group_label, group_key_for_item,
+)
+from conflict_dialog import (
+    ACTION_APPLY, ACTION_KEEP, ConflictDialog,
+)
+from batch_locate import BatchLocateDialog
 from relation_graph import RelationGraphDialog
+from task_status import TaskLedger, diagnostic_summary, render_status, source_commit, stage_label
 APP_VERSION = APP_VERSION_LABEL
 
 # 右侧说明栏展开后的最小宽度。收起时宽度为 0，对应分隔条不可拖动。
@@ -189,10 +206,24 @@ class TaskContext:
         self.plan_working = False     # 计划生成进行中
         self.cancel_requested = False
         self.cancelable = False
-        self.phase = ""
+        self._phase = ""
         self.progress_cur = 0
         self.progress_total = 0
         self.current_file = ""
+        self.ledger = TaskLedger()
+        self._pending_outcome = ""
+        self._pending_error = ""
+
+    @property
+    def phase(self) -> str:
+        return self._phase
+
+    @phase.setter
+    def phase(self, value: str):
+        self._phase = value or ""
+        ledger = getattr(self, "ledger", None)
+        if ledger is not None:
+            ledger.note(stage_label=self._phase)
 
     # ---- 生命周期 ----
 
@@ -201,12 +232,20 @@ class TaskContext:
         """任务开始：登记类型/根目录/阶段说明。"""
         self.kind = kind
         self.root = root
-        self.phase = phase
         self.cancelable = cancelable
         self.cancel_requested = False
+        self._pending_outcome = ""
+        self._pending_error = ""
         self.progress_cur = 0
         self.progress_total = total
         self.current_file = ""
+        self._phase = phase
+        self.ledger.begin(
+            kind=kind,
+            stage_label=phase,
+            total=total,
+            cancelable=cancelable,
+        )
         if kind == "plan":
             self.plan_working = True
         else:
@@ -226,6 +265,12 @@ class TaskContext:
             self.working = False
             self.plan_working = False
         if kind is None or self.kind == kind:
+            outcome = self._pending_outcome or (
+                "cancelled" if self.cancel_requested else "completed")
+            self.ledger.finish(outcome, self._pending_error)
+            self._pending_outcome = ""
+            self._pending_error = ""
+        if kind is None or self.kind == kind:
             self.kind = None
             self.cancelable = False
             self.cancel_requested = False
@@ -239,9 +284,15 @@ class TaskContext:
         self.progress_total = total
         if fname:
             self.current_file = fname
+        self.ledger.note(current=cur, total=total if total else None)
+
+    def mark_terminal(self, outcome: str, error: str = ""):
+        self._pending_outcome = outcome
+        self._pending_error = error or ""
 
     def request_cancel(self):
         self.cancel_requested = True
+        self.ledger.request_cancel()
 
     # ---- 查询 ----
 
@@ -285,6 +336,9 @@ def _execute_headline(result) -> str:
     if getattr(result, "was_cancelled", False):
         return "整理已取消"
     if getattr(result, "moved", 0) > 0:
+        if getattr(result, "failed", 0) > 0:
+            # 部分失败也进了结果框，标题不能只说「整理完成！」。
+            return "整理完成，但有文件没整理成功"
         return "整理完成！"
     return "没有移动文件"
 
@@ -314,10 +368,50 @@ def _log_worker_failure(task: str, e: BaseException) -> None:
         + "".join(traceback.format_exception(type(e), e, e.__traceback__)))
 
 
+def prepare_preference_snapshot(root: str, config):
+    """在后台读取并迁移偏好。不碰界面对象。"""
+    notes = []
+    inserted = 0
+    try:
+        inserted = ensure_migrated(root, config)
+    except Exception as exc:
+        notes.append(f"本空间偏好库不可用：{exc}")
+    effective, read_note = effective_preferences_resilient(root)
+    for part in (read_note or "").split("；"):
+        part = part.strip()
+        if part and part not in notes:
+            notes.append(part)
+    if config is not None:
+        config.long_term_rules = []
+    return {
+        "available": True,
+        "note": "；".join(notes),
+        "inserted": inserted,
+        "effective": effective,
+        "global_error": read_note or "",
+    }
+
+
+class _FnWorker(QThread):
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+
+    def run(self):
+        try:
+            self.succeeded.emit(self._fn())
+        except Exception as exc:
+            self.failed.emit(_describe_exception(exc))
+
+
 class ScanWorker(QThread):
     """后台扫描线程。进度信号带 seq，旧扫描不能写入新扫描的界面状态。"""
     progress = Signal(int, int, str)        # seq, 已发现文件数, 当前相对路径
     stage = Signal(int, str)                # seq, 阶段说明
+    observe = Signal(int, str, int, int)    # seq, 阶段 id, 当前, 总数
     finished_ok = Signal(int, object)       # seq, ScanResult
     failed = Signal(int, str)               # seq, error
 
@@ -336,18 +430,23 @@ class ScanWorker(QThread):
     def _progress(self, seen: int, current: str):
         self.progress.emit(self.seq, seen, current)
 
+    def _stage(self, stage_id, current=0, total=0):
+        self.stage.emit(self.seq, stage_label(stage_id))
+        self.observe.emit(self.seq, stage_id, int(current or 0), int(total or 0))
+
     def run(self):
         try:
-            self.stage.emit(self.seq, "扫描工作区")
             if self.only_paths:
                 r = scan_paths(self.root_path, self.only_paths,
                                protect_dirs=self.protect_dirs,
                                cancel_event=self.cancel_event,
-                               progress_cb=self._progress)
+                               progress_cb=self._progress,
+                               stage_cb=self._stage)
             else:
                 r = scan_directory(self.root_path, protect_dirs=self.protect_dirs,
                                    cancel_event=self.cancel_event,
-                                   progress_cb=self._progress)
+                                   progress_cb=self._progress,
+                                   stage_cb=self._stage)
             self.finished_ok.emit(self.seq, r)
         except Exception as e:
             _log_worker_failure("扫描", e)
@@ -362,6 +461,8 @@ class PlanWorker(QThread):
     """
     progress = Signal(int, int, int, str)   # seq, current, total, current_filename
     stage = Signal(int, str)                # seq, 阶段说明
+    observe = Signal(int, str, int, int)    # seq, 阶段 id, 当前, 总数
+    bytes_progress = Signal(int, int, int)  # seq, 已读字节, 文件大小
     finished_ok = Signal(int, object)       # seq, OrganizePlan
     cancelled = Signal(int)                 # seq — 用户取消（不返回半成品）
     failed = Signal(int, str)               # seq, error
@@ -372,7 +473,9 @@ class PlanWorker(QThread):
                  ai_settings: AiSettings | None = None, parent=None,
                  scan_cache_entries: dict | None = None,
                  cache_note: str = "", merge_cache: bool = False,
-                 handbook_pack: str = ""):
+                 handbook_pack: str = "",
+                 load_cache: bool = False,
+                 prepare_preferences: bool = False):
         super().__init__(parent)
         self.seq = seq
         self.scan_result = scan_result
@@ -386,6 +489,9 @@ class PlanWorker(QThread):
         self.scan_cache_entries = scan_cache_entries or {}
         self.cache_note = cache_note
         self.merge_cache = merge_cache
+        self.load_cache = load_cache
+        self.prepare_preferences = prepare_preferences
+        self.preference_prep = None
         self.cancel_event = threading.Event()
 
     def request_cancel(self):
@@ -479,6 +585,28 @@ class PlanWorker(QThread):
 
             def _stage(name):
                 self.stage.emit(self.seq, name)
+                from task_status import stage_id_from_label
+                self.observe.emit(self.seq, stage_id_from_label(name), 0, 0)
+
+            def _bytes(rel, done, total):
+                del rel
+                self.bytes_progress.emit(self.seq, int(done or 0), int(total or 0))
+
+            if self.load_cache:
+                _stage("读取缓存")
+                try:
+                    entries, note = scan_cache.load(self.scan_result.root)
+                except Exception as exc:
+                    entries, note = {}, str(exc)
+                self.scan_cache_entries = entries or {}
+                self.cache_note = note or self.cache_note
+                if self.cache_note:
+                    append_startup_log(f"增量缓存：{self.cache_note}")
+                self.observe.emit(self.seq, "cache", len(self.scan_cache_entries), 0)
+            if self.prepare_preferences and self.config is not None:
+                _stage("读取偏好")
+                self.preference_prep = prepare_preference_snapshot(
+                    self.scan_result.root, self.config)
 
             inputs = self._cache_inputs()
             stats = {
@@ -544,6 +672,7 @@ class PlanWorker(QThread):
                 known_sha=inputs["known_sha"],
                 cache_stats=stats,
                 stage_cb=_stage,
+                byte_cb=_bytes,
             )
 
             if self.cancel_event.is_set():
@@ -583,6 +712,8 @@ class PlanWorker(QThread):
                 stats["cache_error"] = str(exc)
                 append_startup_log(f"增量缓存写入失败，本次计划不受影响：{exc}")
             plan.cache_stats = dict(stats)
+            if self.preference_prep is not None:
+                plan.preference_prep = self.preference_prep
             self.finished_ok.emit(self.seq, plan)
         except Exception as e:
             _log_worker_failure("计划生成", e)
@@ -869,15 +1000,25 @@ class ExecuteConfirmDialog(QDialog):
         selected = [
             item for item in plan.items
             if item.selected and not getattr(item, "skipped", False)]
+        # 第二批：双根批次的目标根不是来源里的 _已整理。
+        target_base = plan_target_base(plan)
+        if getattr(plan, "target_root", ""):
+            # 双根：target_rel_path 已去掉 _已整理 前缀，实际目标根就是 target_base。
+            display_target = target_base
+        else:
+            # 单根：target_rel_path 仍带 _已整理 前缀，显示时把这一层补回来。
+            display_target = os.path.normpath(
+                os.path.join(root, TARGET_ROOT)) if root else TARGET_ROOT
         dest_dirs = []
         seen_dirs = set()
         file_lines = []
         for item in selected:
-            dest_dir = os.path.normpath(os.path.join(root, item.target_dir_rel))
+            dest_dir = os.path.normpath(os.path.join(target_base, item.target_dir_rel))
             if dest_dir not in seen_dirs:
                 seen_dirs.add(dest_dir)
                 dest_dirs.append(dest_dir)
-            dest_file = os.path.normpath(os.path.join(root, item.target_rel_path))
+            dest_file = os.path.normpath(os.path.join(
+                target_base, item.target_rel_path))
             source_label = (item.file.filename
                             if getattr(item, "action_kind", "") in ("package", "keep")
                             or getattr(item, "is_package", False)
@@ -889,16 +1030,26 @@ class ExecuteConfirmDialog(QDialog):
             dir_html = "（没有勾选要移动的文件）"
         if len(dest_dirs) > len(shown_dirs):
             dir_html += f"<br>还有 {len(dest_dirs) - len(shown_dirs)} 个文件夹"
+        target_root = display_target
+        staying = max(0, plan.total - len(selected))
+        created = list(getattr(plan, "created_dirs", []) or [])
+        created_html = ""
+        if created:
+            shown_created = created[:6]
+            created_html = (
+                f"<br><b>这次会在目标文件夹里新建 {len(created)} 个文件夹：</b><br>"
+                + "<br>".join(html.escape(rel) for rel in shown_created))
+            if len(created) > len(shown_created):
+                created_html += f"<br>还有 {len(created) - len(shown_created)} 个"
         info_label = QLabel(
-            f"<b>根目录：</b>{html.escape(root)}<br>"
+            f"<b>来源文件夹：</b>{html.escape(root)}<br>"
+            f"<b>整理到：</b>{html.escape(target_root)}<br>"
             f"<b>分类模式：</b>{html.escape(MODE_LABELS.get(plan.mode, plan.mode))}<br>"
-            f"<b>已选文件：</b>{plan.selected_count} / {plan.total}"
-            f"{extra_lines}{scope_html}"
-            + (
-                f"<br><b>将跳过：</b>{plan.total - plan.selected_count} 个未勾选文件"
-                if plan.total > plan.selected_count else ""
-            )
-            + f"<br><b>目标文件夹：</b><br>{dir_html}"
+            f"<b>会移动：</b>{len(selected)} 个文件　"
+            f"<b>留在原处：</b>{staying} 个"
+            + ("（未勾选或已跳过）" if staying else "")
+            + f"{extra_lines}{scope_html}{created_html}"
+            f"<br><b>目标文件夹（{len(dest_dirs)} 个）：</b><br>{dir_html}"
         )
         info_label.setWordWrap(True)
         info_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -927,14 +1078,15 @@ class ExecuteConfirmDialog(QDialog):
 
         if hidden_selected > 0:
             hidden_warn = QLabel(
-                f"<span style='color:#E65100;'>⚠ 当前筛选隐藏了 {hidden_selected} 个"
+                f"<span style='color:#E65100;'>⚠ 当前筛选或折叠隐藏了 {hidden_selected} 个"
                 "已勾选文件；确认整理会按全部勾选项执行，而不只是当前可见行。</span>")
             hidden_warn.setWordWrap(True)
             layout.addWidget(hidden_warn)
 
         warn2 = QLabel(
             "<span style='color:#B71C1C;'>重要：将实际移动这些文件！</span><br>"
-            "操作将记录在目录下的 .organizer/history.db，可在关闭程序后重新打开撤销最近批次。"
+            "操作将记录在来源目录下的 .organizer/history.db，"
+            "可在关闭程序后重新打开撤销最近批次。"
         )
         warn2.setWordWrap(True)
         layout.addWidget(warn2)
@@ -1421,12 +1573,17 @@ class HistoryDialog(QDialog):
         self.btn_recover.clicked.connect(self._on_recover)
         self.btn_export = QPushButton("导出…")
         self.btn_export.clicked.connect(self._on_export)
+        self.btn_locate = QPushButton("按去向查看")
+        self.btn_locate.setToolTip(
+            "按这批文件现在的真实去向分组查看；每组都能在文件管理器中显示")
+        self.btn_locate.clicked.connect(self._on_locate)
         self.btn_close = QPushButton("关闭")
         self.btn_close.clicked.connect(self.accept)
         self.undo_hint = QLabel("")
         self.undo_hint.setWordWrap(True)
         for w in (self.btn_undo, self.btn_recover, self.btn_export,
-                  self.btn_refresh, self.undo_hint, self.btn_close):
+                  self.btn_refresh, self.btn_locate, self.undo_hint,
+                  self.btn_close):
             row.addWidget(w)
         lay.addLayout(row)
 
@@ -1992,6 +2149,7 @@ class HistoryDialog(QDialog):
             self.btn_undo_files.setEnabled(False)
             self.btn_recover.setEnabled(False)
             self.btn_export.setEnabled(False)
+            self.btn_locate.setEnabled(False)
             self.undo_hint.setText("主窗口有任务进行中或正在关闭，"
                                    "暂不能从历史启动撤销/恢复。")
             self.file_undo_hint.setText("任务进行中，暂时不能按文件撤销。")
@@ -2001,6 +2159,7 @@ class HistoryDialog(QDialog):
         sel = self._selected_batch_id
         self.btn_refresh.setEnabled(True)
         self.btn_export.setEnabled(sel is not None)
+        self.btn_locate.setEnabled(sel is not None)
         can_undo = (sel is not None and undoable is not None
                     and sel == undoable and undo_is_available(self._storage()))
         self.btn_undo.setEnabled(can_undo)
@@ -2070,6 +2229,13 @@ class HistoryDialog(QDialog):
             return
         self.mw.on_undo()
         # 撤销在后台线程运行，完成时主窗口会调用 refresh_after_change()
+
+    def _on_locate(self):
+        """按真实去向查看选中批次（窗口重开后同样可核对）。"""
+        batch_id = self._selected_batch_id
+        if batch_id is None:
+            return
+        self.mw._show_batch_locate(batch_id, root=self.root)
 
     def _on_undo_files(self):
         """按文件撤销：只提交当前勾选的条目。"""
@@ -2267,7 +2433,8 @@ class FlowLayout(QLayout):
     def minimumSize(self):
         size = QSize()
         for item in self._items:
-            size = size.expandedTo(item.minimumSize())
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
         margins = self.contentsMargins()
         return size + QSize(margins.left() + margins.right(),
                             margins.top() + margins.bottom())
@@ -2279,7 +2446,10 @@ class FlowLayout(QLayout):
         used = 0
         row_height = 0
         for item in self._items:
+            if item.isEmpty():
+                continue
             hint = item.sizeHint()
+            hint.setWidth(min(hint.width(), width))
             item_w = hint.width()
             if row and used + item_w > width:
                 rows.append((row, row_height))
@@ -2474,6 +2644,9 @@ class MainWindow(QMainWindow):
 
         # V1.2: 统一任务状态来源（_working/_plan_working 是它的属性）
         self.task = TaskContext()
+        self._guide_auto = False
+        self._guide_organize_done = False
+        self._first_run_guide = None
 
         self.scan_result: ScanResult | None = None
         self.current_plan: OrganizePlan | None = None
@@ -2482,6 +2655,8 @@ class MainWindow(QMainWindow):
         self._plan_valid: bool = False
         self._storage: Storage | None = None
         self._accepted_root = ""
+        # 第二批：当前计划要整理到的其他文件夹（空=旧单根，整理到来源里的 _已整理）。
+        self._target_root = ""
 
         # V1.1: 过期计划结果丢弃计数器
         self._plan_seq_counter = 0
@@ -2560,6 +2735,8 @@ class MainWindow(QMainWindow):
         self._current_scan_seq = 0
         self._ocr_supported = ocr_supported()
         self._ai_settings = load_settings()
+        from assistant_jobs import AssistantJobHost
+        self._assistant_jobs = AssistantJobHost(self)
         self.setAcceptDrops(True)
 
         # V1.2: 操作历史窗口（非模态；同一时间只保留当前根目录的实例）
@@ -2589,6 +2766,8 @@ class MainWindow(QMainWindow):
         settings_menu = self.menuBar().addMenu("设置")
         act_ai = settings_menu.addAction("联网 AI…")
         act_ai.triggered.connect(self.on_ai_settings)
+        act_guide = settings_menu.addAction("API 配置引导…")
+        act_guide.triggered.connect(self.on_ai_guide)
         settings_menu.addSeparator()
         self._act_folder_watch = settings_menu.addAction("文件夹监视（默认关）")
         self._act_folder_watch.setCheckable(True)
@@ -2608,13 +2787,32 @@ class MainWindow(QMainWindow):
         act_about.triggered.connect(self._show_about)
 
     def _show_first_run_guide(self):
-        """帮助菜单入口：不受「不再提示」影响，直接显示分步引导。"""
+        """帮助菜单入口：和自动引导共用一个实例，不受「已经看过」影响。"""
         from onboarding_guide import show_first_run_guide
-        current = getattr(self, "_first_run_guide", None)
-        if current is not None and not current.finished:
-            current.raise_()
+        self._first_run_guide = show_first_run_guide(self, force=True)
+
+    def guide_scan_reads_body(self) -> str:
+        """按当前开关说明扫描会读什么。生成计划时仍会再确认才会移动文件。"""
+        if getattr(self, "_ocr_supported", False) and self.ocr_check.isChecked():
+            image = "当前已开启图片文字识别，扫描还会读取图片中的文字。"
+        elif getattr(self, "_ocr_supported", False):
+            image = "当前未开启图片文字识别，扫描不读取图片中的文字。"
+        else:
+            image = "当前环境不能识别图片文字，扫描不读取图片中的文字。"
+        return (
+            "扫描会读取文件名、大小、修改时间，以及可提取的正文摘录。"
+            + image
+            + "这一步不会移动文件。"
+        )
+
+    def _sync_contextual_guide(self) -> None:
+        if not getattr(self, "_guide_auto", False):
             return
-        self._first_run_guide = show_first_run_guide(self)
+        try:
+            from onboarding_guide import sync_contextual_guide
+            sync_contextual_guide(self)
+        except Exception:
+            pass
 
     def _show_about(self):
         from app_metadata import about_html
@@ -2711,6 +2909,14 @@ class MainWindow(QMainWindow):
     def _tick_folder_watch(self) -> None:
         watch = getattr(self, "_folder_watch", None)
         action = getattr(self, "_act_folder_watch", None)
+        if getattr(self, "_closing", False):
+            # 窗口已经接受关闭。定时器若还响，不能再把监视拉起来。
+            timer = getattr(self, "_folder_watch_timer", None)
+            if timer is not None:
+                timer.stop()
+            if watch is not None and watch.root:
+                watch.stop()
+            return
         if watch is None or action is None or not action.isChecked():
             if watch is not None and watch.root:
                 watch.stop()
@@ -2782,6 +2988,11 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self):
         central = QWidget()
+        central.setObjectName("organizeWorkspace")
+        central.setStyleSheet(preview_stylesheet(
+            _preview_checkbox_url(indeterminate=False),
+            _preview_checkbox_url(indeterminate=True),
+        ))
         self.setCentralWidget(central)
         outer = QVBoxLayout(central)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -2808,27 +3019,43 @@ class MainWindow(QMainWindow):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             return btn
 
-        title = QHBoxLayout()
-        title.setContentsMargins(16, 12, 16, 12)
+        title_bar = QFrame()
+        title_bar.setObjectName("organizeHeader")
+        title = QHBoxLayout(title_bar)
+        title.setContentsMargins(16, 7, 16, 7)
         title.setSpacing(8)
         title_name = QLabel("归档盒")
         title_name.setStyleSheet(
-            f"color:{INK};font-weight:700;font-size:22px;letter-spacing:0.02em;")
+            f"color:{PREVIEW_INK};font-weight:700;font-size:20px;")
         title.addWidget(title_name)
-        title.addSpacing(12)
+        title.addSpacing(8)
         self.step_pick = QLabel("1  选文件夹")
         self.step_preview = QLabel("2  核对预览")
         self.step_execute = QLabel("3  开始整理")
         for step_chip in (self.step_pick, self.step_preview, self.step_execute):
             title.addWidget(step_chip)
         title.addStretch(1)
-        self.btn_ai_assist = QPushButton("总管家")
+        self.btn_task_status = QPushButton("查看任务状态")
+        self.btn_task_status.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_task_status.setAccessibleName("查看任务状态")
+        self.btn_task_status.setToolTip("打开当前任务或最近一次任务的状态。不重新扫描。")
+        self.btn_task_status.clicked.connect(self.on_show_task_status)
+        title.addWidget(self.btn_task_status)
+        self.btn_global_ai = QPushButton("AI 助手")
+        self.btn_global_ai.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_global_ai.setAccessibleName("AI 助手")
+        self.btn_global_ai.setToolTip(
+            "打开 AI 文件工作台。可以问进度、查找当前空间，或对引用的文件做草案。"
+            "打开时不请求模型。没有文件夹也可以看操作说明。")
+        self.btn_global_ai.clicked.connect(self.on_global_assistant)
+        title.addWidget(self.btn_global_ai)
+        self.btn_ai_assist = QPushButton("根目录总管家")
         self.btn_ai_assist.setObjectName("aiAssist")
         self.btn_ai_assist.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ai_assist.setAccessibleName("根目录总管家")
         self.btn_ai_assist.setToolTip(
             "根目录总管家。看整个整理空间的目录，一起调整各文件夹怎么收。\n"
-            "只改正在分类的那一个文件夹时，用预览上方的「AI 管家」，"
+            "只改正在分类的那一个文件夹时，用预览上方的「文件夹 AI」，"
             "它会从右侧滑出来，左边仍能对照分类。\n"
             "真正移动文件仍要回到这里确认。")
         self.btn_ai_assist.clicked.connect(self.on_agent)
@@ -2841,12 +3068,7 @@ class MainWindow(QMainWindow):
             "空间、分类、核对、恢复、资料和 AI。按分区查找，不会直接移动文件。")
         self.btn_functions.clicked.connect(self._toggle_function_panel)
         title.addWidget(self.btn_functions)
-        outer.addLayout(title)
-
-        rule = QFrame()
-        rule.setFrameShape(QFrame.Shape.HLine)
-        rule.setStyleSheet(f"color:{PAPER_DEEP};")
-        outer.addWidget(rule)
+        outer.addWidget(title_bar)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setObjectName("mainSplit")
@@ -2987,7 +3209,7 @@ class MainWindow(QMainWindow):
         self.btn_agent = nav(QPushButton("总管家"))
         self.btn_agent.setToolTip(
             "和右上角一样，打开根目录总管家。\n"
-            "只调整正在分类的文件夹，用预览上方的「AI 管家」。"
+            "只调整正在分类的文件夹，用预览上方的「文件夹 AI」。"
             "那个会从右侧滑出，方便对照左边的分类。")
         self.btn_agent.clicked.connect(self.on_agent)
         self.btn_ai_header = nav(QPushButton("配置 AI"))
@@ -3151,28 +3373,21 @@ class MainWindow(QMainWindow):
 
         center_host = QWidget()
         self.center_host = center_host
-        fill_panel(center_host, WHITE)
+        fill_panel(center_host, PREVIEW_PAPER)
         center = QVBoxLayout(center_host)
-        center.setContentsMargins(16, 14, 16, 14)
-        center.setSpacing(10)
+        center.setContentsMargins(16, 8, 16, 8)
+        center.setSpacing(6)
 
         command = QFrame()
         command.setObjectName("commandStrip")
         self.command_strip = command
-        command.setStyleSheet(
-            f"QFrame#commandStrip {{ background:{WHITE}; "
-            f"border:1px solid {LINE}; border-radius:2px; }}")
-        command_lay = QVBoxLayout(command)
-        command_lay.setContentsMargins(16, 14, 16, 14)
-        command_lay.setSpacing(8)
-        command_kicker = QLabel("当前要整理的文件夹")
-        command_kicker.setStyleSheet(
-            f"color:{STAMP};font-size:12px;font-weight:700;letter-spacing:0.04em;")
-        command_lay.addWidget(command_kicker)
-        toolbar = QHBoxLayout()
+        toolbar = QHBoxLayout(command)
+        toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(8)
         self.path_edit = QLineEdit()
-        self.path_edit.setPlaceholderText("单击这里，输入或粘贴文件夹路径")
+        self.path_edit.setObjectName("organizePath")
+        self.path_edit.setAccessibleName("当前要整理的文件夹路径")
+        self.path_edit.setPlaceholderText("输入或粘贴文件夹路径")
         self.path_edit.setToolTip(
             "单击后可以直接修改路径。回车才切换文件夹，Esc 取消。"
             "点到别处不切换，选中或输入会保留。")
@@ -3193,7 +3408,7 @@ class MainWindow(QMainWindow):
         self._path_edit_cursor = 0
         self._path_edit_anchor = -1
         self._path_edit_sel_len = 0
-        self.path_edit.setMinimumHeight(42)
+        self.path_edit.setMinimumHeight(34)
         toolbar.addWidget(self.path_edit, stretch=1)
         self.btn_browse = QPushButton("选择文件夹")
         self.btn_browse.setObjectName("commandAction")
@@ -3209,10 +3424,10 @@ class MainWindow(QMainWindow):
         self.btn_scan.setEnabled(False)
         self.btn_scan.clicked.connect(self.on_scan)
         toolbar.addWidget(self.btn_scan)
-        command_lay.addLayout(toolbar)
         center.addWidget(command)
 
-        self.operation_feedback = OperationFeedback(center_host)
+        self.operation_feedback = OperationFeedback(center_host, show_bar=False)
+        self.operation_feedback.layout().setContentsMargins(9, 4, 9, 4)
         center.addWidget(self.operation_feedback)
 
         self.ai_banner = QFrame()
@@ -3244,12 +3459,12 @@ class MainWindow(QMainWindow):
         self.ai_banner.hide()
 
         self.filter_host = QWidget()
+        self.filter_host.setObjectName("previewFilters")
         filters = FlowLayout(self.filter_host, spacing=6)
-        self.filter_caption = QLabel("筛选：")
-        filters.addWidget(self.filter_caption)
         self.plan_search = QLineEdit()
-        self.plan_search.setMinimumWidth(220)
-        self.plan_search.setPlaceholderText("搜索原位置、目标位置或分类依据")
+        self.plan_search.setMinimumWidth(176)
+        self.plan_search.setAccessibleName("筛选预览文件")
+        self.plan_search.setPlaceholderText("筛选文件、路径或依据")
         self.plan_search.setToolTip("按文字筛选预览行；只影响显示，不改变勾选")
         self.plan_search.textChanged.connect(self._apply_plan_filters)
         filters.addWidget(self.plan_search)
@@ -3287,28 +3502,40 @@ class MainWindow(QMainWindow):
         self.pending_check.setToolTip("只看还没定分类的文件")
         self.pending_check.stateChanged.connect(self._apply_plan_filters)
         filters.addWidget(self.pending_check)
+        self.btn_ai_review_pending = QPushButton("让 AI 复核待定项")
+        self.btn_ai_review_pending.setToolTip(
+            "待定文件从这里问联网 AI。第一次会说明发给哪一家、会发送哪些文件信息，"
+            "确认后才发出。证据不足先留在原位，不会直接移动。"
+        )
+        self.btn_ai_review_pending.setAccessibleName("让 AI 复核待定项")
+        self.btn_ai_review_pending.clicked.connect(self.on_ai_review_pending)
+        filters.addWidget(self.btn_ai_review_pending)
+        self.pending_ai_hint = QLabel(
+            "待定项要问联网 AI，点「让 AI 复核待定项」。第一次会先确认发给哪一家。"
+        )
+        self.pending_ai_hint.setWordWrap(True)
+        self.pending_ai_hint.setMinimumWidth(220)
+        self.pending_ai_hint.setStyleSheet(f"color:{PREVIEW_MUTED};font-size:12px;")
+        filters.addWidget(self.pending_ai_hint)
         self.conflict_check = QCheckBox("将改名")
         self.conflict_check.setToolTip("只看因为重名而会改名的文件")
         self.conflict_check.stateChanged.connect(self._apply_plan_filters)
         filters.addWidget(self.conflict_check)
-        self.btn_clear_filters = QPushButton("清除")
+        self.btn_clear_filters = QPushButton("清除筛选")
         self.btn_clear_filters.setToolTip("清空搜索和筛选项，重新显示全部预览")
         self.btn_clear_filters.clicked.connect(self._clear_plan_filters)
         filters.addWidget(self.btn_clear_filters)
-        center.addWidget(self.filter_host)
         self.filter_host.hide()
         self._unify_filter_fonts()
 
         self.config_label = QLabel("选择文件夹后，这里会显示正在使用的分类规则。")
         self.config_label.setWordWrap(True)
         self.config_label.setStyleSheet(self._filter_meta_style())
-        center.addWidget(self.config_label)
 
         self.scope_label = QLabel("")
         self.scope_label.setWordWrap(True)
-        self.scope_label.setStyleSheet("color:#475569;font-size:12px;")
+        self.scope_label.setStyleSheet(f"color:{PREVIEW_MUTED};font-size:12px;")
         self.scope_label.hide()
-        center.addWidget(self.scope_label)
 
         self.invalid_label = QLabel("计划已失效（规则、模式或文件夹已更改）")
         self.invalid_label.setWordWrap(True)
@@ -3358,6 +3585,33 @@ class MainWindow(QMainWindow):
         self.protect_label.hide()
         center.addWidget(self.protect_label)
 
+        self.task_banner = QFrame()
+        self.task_banner.setObjectName("taskBanner")
+        task_lay = QVBoxLayout(self.task_banner)
+        task_lay.setContentsMargins(0, 2, 0, 2)
+        task_lay.setSpacing(2)
+        task_head = QHBoxLayout()
+        self.task_headline = QLabel("空闲")
+        self.task_headline.setWordWrap(True)
+        self.task_headline.setStyleSheet(
+            f"color:{PREVIEW_INK};font-weight:650;font-size:13px;")
+        self.btn_task_cancel_inline = QPushButton("请求取消")
+        self.btn_task_cancel_inline.clicked.connect(self.on_cancel_execute)
+        self.btn_task_ai = QPushButton("AI 工作台")
+        self.btn_task_ai.setToolTip("打开 AI 文件工作台，不请求模型。")
+        self.btn_task_ai.setAccessibleName("从任务状态打开 AI 工作台")
+        self.btn_task_ai.clicked.connect(self.on_global_assistant)
+        task_head.addWidget(self.task_headline, 1)
+        task_head.addWidget(self.btn_task_ai)
+        task_head.addWidget(self.btn_task_cancel_inline)
+        self.task_detail = QLabel("")
+        self.task_detail.setWordWrap(True)
+        self.task_detail.setStyleSheet(f"color:{MUTE};font-size:12px;")
+        task_lay.addLayout(task_head)
+        task_lay.addWidget(self.task_detail)
+        self.task_banner.hide()
+        center.addWidget(self.task_banner)
+
         self.progress_row = QWidget()
         progress_lay = QHBoxLayout(self.progress_row)
         progress_lay.setContentsMargins(0, 2, 0, 2)
@@ -3386,27 +3640,32 @@ class MainWindow(QMainWindow):
         progress_lay.addWidget(self.progress, 1)
         progress_lay.addWidget(self.progress_label)
         self.progress_row.hide()
-        center.addWidget(self.progress_row)
+        center.insertWidget(center.indexOf(self.operation_feedback) + 1, self.progress_row)
 
         self.classifying_bar = QFrame()
         self.classifying_bar.setObjectName("classifyingBar")
-        self.classifying_bar.setStyleSheet(
-            f"#classifyingBar {{ background: {WHITE}; "
-            f"border: 1px solid {LINE}; border-radius: 2px; }}")
         classifying_lay = QHBoxLayout(self.classifying_bar)
-        classifying_lay.setContentsMargins(12, 6, 8, 6)
-        classifying_lay.setSpacing(10)
-        classifying_kicker = QLabel("分类范围")
-        classifying_kicker.setStyleSheet(
-            f"color:{STAMP};font-size:12px;font-weight:650;")
-        classifying_lay.addWidget(classifying_kicker)
+        classifying_lay.setContentsMargins(0, 2, 0, 2)
+        classifying_lay.setSpacing(8)
+        scope_layout = QVBoxLayout()
+        scope_layout.setSpacing(2)
         self.classifying_name = QLabel("还没有文件夹")
         self.classifying_name.setStyleSheet(
-            f"color:{INK};font-size:14px;font-weight:650;")
-        self.classifying_name.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        classifying_lay.addWidget(self.classifying_name, stretch=1)
-        self.btn_folder_ai = QPushButton("AI 管家")
+            f"color:{PREVIEW_INK};font-size:16px;font-weight:700;")
+        self.classifying_name.setTextFormat(Qt.TextFormat.PlainText)
+        scope_layout.addWidget(self.classifying_name)
+        scope_layout.addWidget(self.scope_label)
+        classifying_lay.addLayout(scope_layout, 1)
+        self.btn_preview_details = QToolButton()
+        self.btn_preview_details.setObjectName("previewDetailsToggle")
+        self.btn_preview_details.setText("分类规则")
+        self.btn_preview_details.setCheckable(True)
+        self.btn_preview_details.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_preview_details.setArrowType(Qt.ArrowType.RightArrow)
+        self.btn_preview_details.setToolTip("查看当前分类规则和适用条件")
+        self.btn_preview_details.toggled.connect(self._sync_home_focus)
+        classifying_lay.addWidget(self.btn_preview_details)
+        self.btn_folder_ai = QPushButton("文件夹 AI")
         self.btn_folder_ai.setObjectName("aiAssist")
         self.btn_folder_ai.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_folder_ai.setAccessibleName("调整正在分类的文件夹")
@@ -3418,22 +3677,123 @@ class MainWindow(QMainWindow):
         self.btn_folder_ai.clicked.connect(self.on_folder_agent)
         classifying_lay.addWidget(self.btn_folder_ai)
         center.addWidget(self.classifying_bar)
+        self.preview_details = QFrame()
+        self.preview_details.setObjectName("previewDetails")
+        details_layout = QVBoxLayout(self.preview_details)
+        details_layout.setContentsMargins(10, 4, 10, 4)
+        details_layout.addWidget(self.config_label)
+        self.preview_details.hide()
+        center.addWidget(self.preview_details)
+        center.addWidget(self.filter_host)
+        QWidget.setTabOrder(self.btn_scan, self.btn_preview_details)
+        QWidget.setTabOrder(self.btn_preview_details, self.btn_folder_ai)
+        QWidget.setTabOrder(self.btn_folder_ai, self.plan_search)
 
         self.home_empty = QWidget()
         empty_lay = QVBoxLayout(self.home_empty)
         empty_lay.setContentsMargins(4, 28, 4, 8)
         empty_lay.setSpacing(8)
-        self.home_empty_title = QLabel("先预览文件去向，确认后再移动。")
+        # 首页就是一句话 + 一个主操作：先看预览，确认后才移动文件。
+        self.home_empty_title = QLabel(PROMISE_SENTENCE)
         self.home_empty_title.setWordWrap(True)
-        self.home_empty_title.setStyleSheet(f"color:{MUTE};font-size:16px;")
+        self.home_empty_title.setStyleSheet(
+            f"color:{PREVIEW_INK};font-size:22px;font-weight:700;")
         empty_lay.addWidget(self.home_empty_title)
+        self.home_empty_subtitle = QLabel(
+            "选好文件夹后，先看每个文件会整理到哪里；确认之后才移动。")
+        self.home_empty_subtitle.setWordWrap(True)
+        self.home_empty_subtitle.setStyleSheet(
+            f"color:{MUTE};font-size:13px;")
+        self.home_empty_subtitle.setTextFormat(Qt.TextFormat.PlainText)
+        empty_lay.addWidget(self.home_empty_subtitle)
+        self.btn_home_primary = QPushButton("选择文件夹")
+        self.btn_home_primary.setObjectName("homePrimaryAction")
+        self.btn_home_primary.setProperty("role", "primary")
+        self.btn_home_primary.setMinimumHeight(40)
+        self.btn_home_primary.setMinimumWidth(210)
+        self.btn_home_primary.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_home_primary.setToolTip(
+            "选一个文件夹，先看预览再决定要不要移动。\n"
+            "也可以直接把文件夹拖进窗口。")
+        self.btn_home_primary.setAccessibleName("选择要整理的文件夹")
+        self.btn_home_primary.clicked.connect(self._on_home_primary)
+        home_action_row = QHBoxLayout()
+        home_action_row.setContentsMargins(0, 10, 0, 0)
+        home_action_row.setSpacing(10)
+        home_action_row.addWidget(self.btn_home_primary)
+        home_action_row.addStretch(1)
+        empty_lay.addLayout(home_action_row)
+        self.home_empty_hint = QLabel(
+            "拖入文件夹也可以。整理前会先把要移动的文件完整列出来，"
+            "你确认之后才动。")
+        self.home_empty_hint.setWordWrap(True)
+        self.home_empty_hint.setStyleSheet(f"color:{MUTE};font-size:12px;")
+        empty_lay.addWidget(self.home_empty_hint)
         empty_lay.addStretch(1)
         center.addWidget(self.home_empty, stretch=1)
 
+        # 预览上方：来源、实际整理到哪、文件现在还在原处。
+        self.plan_summary_label = QLabel("")
+        self.plan_summary_label.setObjectName("planSummary")
+        self.plan_summary_label.setWordWrap(True)
+        self.plan_summary_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.plan_summary_label.setStyleSheet(
+            f"color:{PREVIEW_INK};font-size:13px;"
+            f"background:#FFFFFF;border:1px solid {PREVIEW_LINE};"
+            "border-radius:6px;padding:8px 10px;")
+        self.plan_summary_label.hide()
+        center.addWidget(self.plan_summary_label)
+
+        # 按最终去向折叠分组：只影响显示，不改变任何勾选。
+        self.group_host = QWidget()
+        self.group_host.setObjectName("previewGroups")
+        group_box = QVBoxLayout(self.group_host)
+        group_box.setContentsMargins(0, 0, 0, 0)
+        group_box.setSpacing(4)
+        group_head = QHBoxLayout()
+        group_head.setContentsMargins(0, 0, 0, 0)
+        group_head.setSpacing(6)
+        self.group_caption_label = QLabel("按最终去向")
+        self.group_caption_label.setStyleSheet(
+            f"color:{PREVIEW_MUTED};font-size:12px;font-weight:600;")
+        group_head.addWidget(self.group_caption_label)
+        group_head.addStretch(1)
+        self.btn_groups_expand = QPushButton("全部展开")
+        self.btn_groups_collapse = QPushButton("全部折叠")
+        for btn in (self.btn_groups_expand, self.btn_groups_collapse):
+            btn.setStyleSheet(
+                f"QPushButton{{font-size:12px;padding:2px 8px;"
+                f"background:#FFFFFF;border:1px solid {PREVIEW_LINE};"
+                "border-radius:5px;}"
+                f"QPushButton:hover{{background:{PREVIEW_TINT};}}")
+            group_head.addWidget(btn)
+        self.btn_groups_expand.clicked.connect(
+            lambda: self._set_all_groups_collapsed(False))
+        self.btn_groups_collapse.clicked.connect(
+            lambda: self._set_all_groups_collapsed(True))
+        group_box.addLayout(group_head)
+        self.group_flow_host = QWidget()
+        self.group_flow = FlowLayout(self.group_flow_host, spacing=6)
+        group_box.addWidget(self.group_flow_host)
+        self._group_buttons = {}
+        self._group_specs = {}
+        self._group_order = []
+        self._collapsed_groups = set()
+        self._row_group_keys = []
+        self.group_host.hide()
+        center.addWidget(self.group_host)
+
         self.table = QTableWidget(0, 6)
+        self.table.setObjectName("previewTable")
+        self.table.setAccessibleName("文件整理预览")
         self.table.setHorizontalHeaderLabels(
-            ["", "原位置", "目标位置", "分类依据", "状态", "大小"]
+            ["", "现在的位置", "整理后的位置", "分类依据", "状态", "大小"]
         )
+        for column in (1, 2, 3, 4):
+            self.table.horizontalHeaderItem(column).setTextAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.table.horizontalHeaderItem(5).setTextAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Fixed)
         self.table.setColumnWidth(0, 72)
@@ -3450,34 +3810,106 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         # S3 / guib F-09：分类依据列固定宽度，长规则不能把状态/大小挤出屏幕
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Interactive)
-        self.table.setColumnWidth(3, 200)
+        self.table.setColumnWidth(3, 152)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setAlternatingRowColors(False)
+        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(32)
         table_pal = self.table.palette()
-        table_pal.setColor(QPalette.ColorRole.Highlight, QColor(STAMP_SOFT))
-        table_pal.setColor(QPalette.ColorRole.HighlightedText, QColor(INK))
+        table_pal.setColor(QPalette.ColorRole.Highlight, QColor(PREVIEW_TINT))
+        table_pal.setColor(QPalette.ColorRole.HighlightedText, QColor(PREVIEW_INK))
         self.table.setPalette(table_pal)
         self.table.itemSelectionChanged.connect(self._update_button_states)
         self._suppress_cell_signals = False
         self._plan_materialized = set()
         self._filling_plan = False
+        self._preview_resize_timer = QTimer(self.table)
+        self._preview_resize_timer.setSingleShot(True)
+        self._preview_resize_timer.timeout.connect(self._update_preview_geometry)
+        self.table.viewport().installEventFilter(self)
+        self.table.viewport().setMouseTracking(True)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(
+            self._on_preview_context_menu)
+        # 文件名悬停约 1 秒才弹完整路径；移开、滚动、换计划都撤掉旧提示。
+        self._hover_tip_timer = QTimer(self)
+        self._hover_tip_timer.setSingleShot(True)
+        self._hover_tip_timer.setInterval(1000)
+        self._hover_tip_timer.timeout.connect(self._show_hover_path_tip)
+        self._hover_tip_key = None
+        self._hover_tip_global = None
+        self._shortcut_copy_current = QShortcut(
+            QKeySequence("Ctrl+Shift+C"), self)
+        self._shortcut_copy_current.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._shortcut_copy_current.activated.connect(
+            lambda: self._copy_selected_location("current"))
+        self._shortcut_copy_target = QShortcut(
+            QKeySequence("Ctrl+Alt+C"), self)
+        self._shortcut_copy_target.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._shortcut_copy_target.activated.connect(
+            lambda: self._copy_selected_location("target"))
         self.table.verticalScrollBar().valueChanged.connect(self._on_plan_scrolled)
         center.addWidget(self.table, stretch=1)
 
-        footer = QHBoxLayout()
-        footer.setSpacing(8)
+        # 细节③：筛选时提前标出完整操作范围，并把「查看这 N 个」放在执行按钮上方。
+        self.scope_hint_row = QWidget()
+        self.scope_hint_row.setObjectName("previewScope")
+        scope_layout = QHBoxLayout(self.scope_hint_row)
+        scope_layout.setContentsMargins(10, 3, 10, 0)
+        scope_layout.setSpacing(8)
+        self.scope_hint_label = QLabel("")
+        self.scope_hint_label.setObjectName("previewScopeText")
+        self.scope_hint_label.setWordWrap(True)
+        self.scope_hint_label.setStyleSheet(
+            f"color:{AMBER};background:{AMBER_BG};"
+            f"border:1px solid {AMBER_LINE};border-radius:6px;"
+            "padding:5px 8px;font-size:12.5px;")
+        scope_layout.addWidget(self.scope_hint_label, 1)
+        self.btn_show_selected = QPushButton("")
+        self.btn_show_selected.setObjectName("showSelectedScope")
+        self.btn_show_selected.setToolTip(
+            "去掉筛选和折叠，把这次会移动的文件完整显示出来；"
+            "不会改变任何勾选")
+        self.btn_show_selected.setStyleSheet(
+            "QPushButton{color:%s;background:#FFFFFF;border:1px solid %s;"
+            "border-radius:5px;padding:3px 10px;font-size:12px;}"
+            "QPushButton:hover{background:%s;}"
+            % (PREVIEW_ACCENT, PREVIEW_LINE, PREVIEW_TINT))
+        self.btn_show_selected.clicked.connect(self._reveal_all_selected)
+        scope_layout.addWidget(self.btn_show_selected)
+        self.scope_hint_row.hide()
+        center.addWidget(self.scope_hint_row)
+
+        self.preview_footer = QFrame()
+        self.preview_footer.setObjectName("previewFooter")
+        footer = QHBoxLayout(self.preview_footer)
+        footer.setContentsMargins(10, 6, 8, 6)
+        footer.setSpacing(10)
         self.plan_counts_label = QLabel("")
-        self.plan_counts_label.setStyleSheet("color:#475569;")
+        self.plan_counts_label.setObjectName("previewCounts")
+        self.plan_counts_label.setWordWrap(True)
         footer.addWidget(self.plan_counts_label, 1)
         # 阶段 1：影响范围（会移动哪些、跳过哪些）
         self.impact_label = QLabel("")
-        self.impact_label.setStyleSheet("color:#475569;")
+        self.impact_label.setObjectName("previewImpact")
+        self.impact_label.setWordWrap(True)
         footer.addWidget(self.impact_label)
+        # 首用兜底：这次预览 0 项可整理时给一键换分类方式，避免走不下去。
+        self.btn_plan_rescue = QPushButton("换成分类型整理")
+        self.btn_plan_rescue.setObjectName("planRescue")
+        self.btn_plan_rescue.setToolTip(
+            "这次没有可移动的文件。改成按文件类型分类，再生成一次预览；"
+            "只改预览，不会移动文件。")
+        self.btn_plan_rescue.hide()
+        self.btn_plan_rescue.clicked.connect(self._rescue_plan_by_type)
+        footer.addWidget(self.btn_plan_rescue)
         self.btn_cancel = QPushButton("停止本次整理")
         self.btn_cancel.setProperty("role", "danger")
         self.btn_cancel.setToolTip("停止正在进行的整理。已经移走的文件会记在历史里")
@@ -3492,7 +3924,7 @@ class MainWindow(QMainWindow):
         self.btn_execute.setEnabled(False)
         self.btn_execute.clicked.connect(self.on_execute)
         footer.addWidget(self.btn_execute)
-        center.addLayout(footer)
+        center.addWidget(self.preview_footer)
         center_host.setMinimumWidth(420)
         splitter.addWidget(center_host)
 
@@ -3550,6 +3982,31 @@ class MainWindow(QMainWindow):
         insp.addWidget(self.inspector_ocr)
         self.inspector_dir = insp_field("将放到")
         self.inspector_name = insp_field("文件名")
+        self.inspector_current = insp_field("现在的位置")
+        self.inspector_current.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.inspector_target = insp_field("整理后的位置")
+        self.inspector_target.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.inspector_path_buttons = QWidget()
+        path_buttons = QHBoxLayout(self.inspector_path_buttons)
+        path_buttons.setContentsMargins(0, 0, 0, 0)
+        path_buttons.setSpacing(6)
+        self.btn_copy_current = QPushButton("复制现在的位置")
+        self.btn_copy_current.setToolTip(
+            "复制这个文件现在所在的完整路径（Ctrl+Shift+C）")
+        self.btn_copy_current.setEnabled(False)
+        self.btn_copy_current.clicked.connect(
+            lambda: self._copy_inspector_location("current"))
+        self.btn_copy_target = QPushButton("复制整理后的位置")
+        self.btn_copy_target.setToolTip(
+            "复制这个文件整理后要去的完整路径（Ctrl+Alt+C）")
+        self.btn_copy_target.setEnabled(False)
+        self.btn_copy_target.clicked.connect(
+            lambda: self._copy_inspector_location("target"))
+        path_buttons.addWidget(self.btn_copy_current)
+        path_buttons.addWidget(self.btn_copy_target)
+        insp.addWidget(self.inspector_path_buttons)
         self.inspector_note = QLabel("")
         self.inspector_note.setWordWrap(True)
         self.inspector_note.setStyleSheet(
@@ -3557,6 +4014,19 @@ class MainWindow(QMainWindow):
             "padding:8px 10px;border-radius:6px;")
         self.inspector_note.hide()
         insp.addWidget(self.inspector_note)
+        self.inspector_conflict_actions = QWidget()
+        conflict_actions = QHBoxLayout(self.inspector_conflict_actions)
+        conflict_actions.setContentsMargins(0, 0, 0, 0)
+        self.btn_conflict_compare = QPushButton("查看两个文件")
+        self.btn_conflict_compare.setToolTip(
+            "目标文件夹里已有同名文件：对照两个文件的位置、大小和修改时间，"
+            "可以改名、换去向，或留在原处。")
+        self.btn_conflict_compare.clicked.connect(
+            self._on_inspector_conflict_clicked)
+        conflict_actions.addWidget(self.btn_conflict_compare)
+        conflict_actions.addStretch(1)
+        self.inspector_conflict_actions.hide()
+        insp.addWidget(self.inspector_conflict_actions)
         self.btn_override_selected = QPushButton("修改这一行")
         self.btn_override_selected.setToolTip(
             "改这一个文件的分类。只对本次预览生效，重新扫描或切换文件夹后恢复自动分类。\n"
@@ -3638,6 +4108,17 @@ class MainWindow(QMainWindow):
         self.FOLDER_AI_WIDTH = 400
         outer.addWidget(splitter, stretch=1)
 
+        # 新手主线：选好来源后，整页问「整理后的文件放在哪里？」。
+        # 作为客户区里的浮层，盖住主界面；系统标题栏和窗口控件保持不动。
+        self.destination_page = DestinationPage(central)
+        self.destination_page.hide()
+        self.destination_page.backRequested.connect(self._destination_back)
+        self.destination_page.destinationChosen.connect(
+            self._on_destination_chosen)
+        self.destination_page.stopRequested.connect(self._on_destination_stop)
+        self.destination_page.retryRequested.connect(self._on_destination_retry)
+        self.destination_page.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("文件要等你确认后才会移动。")
         self.statusBar().messageChanged.connect(self._mirror_status_message)
@@ -3650,6 +4131,11 @@ class MainWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         QTimer.singleShot(0, self._reset_sidebar_scroll)
+        QTimer.singleShot(0, self._place_destination_page)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_destination_page()
 
     def _reset_sidebar_scroll(self):
         scroll = getattr(self, "side_scroll", None)
@@ -3769,9 +4255,15 @@ class MainWindow(QMainWindow):
             self.inspector_content.hide()
             self._set_inspector_detail(self.inspector_dir, "—")
             self._set_inspector_detail(self.inspector_name, "—")
+            self._set_inspector_detail(self.inspector_current, "—")
+            self._set_inspector_detail(self.inspector_target, "—")
+            self._inspector_item = None
+            self.btn_copy_current.setEnabled(False)
+            self.btn_copy_target.setEnabled(False)
             self.inspector_ocr_cap.hide()
             self.inspector_ocr.hide()
             self.inspector_note.hide()
+            self.inspector_conflict_actions.hide()
             self._set_inspector_open(len(rows) > 1)
             return
         self._set_inspector_open(True)
@@ -3795,12 +4287,25 @@ class MainWindow(QMainWindow):
         shown_dir = (item.target_dir_rel or "—").replace(os.sep, " / ")
         self._set_inspector_detail(self.inspector_dir, shown_dir)
         self._set_inspector_detail(self.inspector_name, item.target_filename or "—")
+        self._inspector_item = item
+        abs_current = self._abs_current_path(item)
+        abs_target = self._abs_target_path(item)
+        self._set_inspector_detail(self.inspector_current, abs_current or "—")
+        if (getattr(item, "action_kind", "") == "keep"
+                or getattr(item, "skipped", False)):
+            self._set_inspector_detail(self.inspector_target, "留在原处")
+        else:
+            self._set_inspector_detail(self.inspector_target, abs_target or "—")
+        self.btn_copy_current.setEnabled(bool(abs_current))
+        self.btn_copy_target.setEnabled(bool(abs_target))
         if item.conflict_with_existing:
             self.inspector_note.setText(
                 "同名文件已经存在。整理时改名，不覆盖原来的文件。")
             self.inspector_note.show()
+            self.inspector_conflict_actions.show()
         else:
             self.inspector_note.hide()
+            self.inspector_conflict_actions.hide()
 
     @staticmethod
     def _set_inspector_detail(label: QLabel, text: str):
@@ -3841,6 +4346,7 @@ class MainWindow(QMainWindow):
         """按选中状态显示详情栏。收起时分隔条不可拖，展开后不少于 260。"""
         inspector = self.inspector_scroll
         splitter = self.main_splitter
+        self._preview_resize_timer.start(0)
         if not open_pane:
             sizes = splitter.sizes()
             self._set_inspector_handle_locked(True)
@@ -4000,20 +4506,209 @@ class MainWindow(QMainWindow):
         if self._path_edit_sel_len > 0 and self._path_edit_anchor >= 0:
             edit.setSelection(self._path_edit_anchor, self._path_edit_sel_len)
 
+    # ============== 新手主线：首页主操作 + 整页选「整理后放哪里」 ==============
+
+    def _on_home_primary(self):
+        """首页唯一主操作：先选文件夹；已选好就先扫描看预览。"""
+        root = self.path_edit.text().strip()
+        if root and os.path.isdir(root):
+            self.on_scan()
+            return
+        self.on_browse()
+
+    def _place_destination_page(self):
+        page = getattr(self, "destination_page", None)
+        central = self.centralWidget()
+        if page is None or central is None:
+            return
+        page.setGeometry(central.rect())
+
+    def _destination_visible(self) -> bool:
+        page = getattr(self, "destination_page", None)
+        return bool(page is not None and page.isVisible()
+                    and not page.isHidden())
+
+    def _show_destination_page(self):
+        root = self.path_edit.text().strip() or self._accepted_root
+        if not root or not os.path.isdir(root):
+            return
+        page = getattr(self, "destination_page", None)
+        if page is None:
+            return
+        page.set_source(root)
+        page.show_choice()
+        self._place_destination_page()
+        page.show()
+        page.raise_()
+        # 整页盖住主界面：背后的表格/按钮虽然看不见，但键盘和辅助技术仍能
+        # 走到它们。整页开着时先禁用背后的分栏，收起时再恢复。
+        splitter = getattr(self, "main_splitter", None)
+        if splitter is not None:
+            splitter.setEnabled(False)
+        page.setFocus()
+        self._sync_contextual_guide()
+
+    def _destination_back(self):
+        """整页返回：扫描还在跑时先说清后台状态，不静默留下看不见的任务。"""
+        if self._working or self._plan_working:
+            answer = QMessageBox.question(
+                self, "扫描还在进行",
+                "扫描或生成预览还在进行。要停止它再返回吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self.on_cancel_execute()
+        self._leave_destination_page()
+
+    def _leave_destination_page(self):
+        page = getattr(self, "destination_page", None)
+        if page is not None:
+            page.hide()
+        splitter = getattr(self, "main_splitter", None)
+        if splitter is not None:
+            splitter.setEnabled(True)
+        if hasattr(self, "btn_home_primary"):
+            self.btn_home_primary.setFocus()
+
+    def _on_destination_chosen(self, key: str):
+        if not self._destination_visible():
+            return
+        if key == "same":
+            # 用户回到「整理到当前文件夹」：清掉之前选过的其他目标。
+            self._target_root = ""
+            root = self.path_edit.text().strip()
+            if not root or not os.path.isdir(root):
+                # 来源文件夹在选完之后被移走/改名：页面要说明，不能一直停在「正在扫描…」。
+                self.destination_page.show_scanning()
+                self.destination_page.mark_failed(
+                    "来源文件夹现在打不开了。请返回重新选一个文件夹。")
+                return
+            # 留在整页上看进度；预览生成完成后 _on_plan_done 会收起整页。
+            self.destination_page.show_scanning()
+            self._place_destination_page()
+            self.destination_page.raise_()
+            if not self.on_scan():
+                self.destination_page.mark_failed(
+                    "扫描没有开始。请确认文件夹还在，或等当前任务结束后再试；"
+                    "文件都还在原处。")
+            return
+        if key == "other":
+            self._choose_other_destination()
+
+    def _choose_other_destination(self):
+        """第二条路：把文件分类整理到同一磁盘上的另一个已有文件夹。
+
+        选好目标后先做完整校验（来源≠目标、互不包含、同盘、可写、安全目录），
+        通过才扫描来源并生成「目标文件夹」版本的计划；取消就留在整页。
+        """
+        if self._close_pending or self._closing:
+            return
+        if self._working or self._plan_working:
+            self.statusBar().showMessage("等当前任务结束后再选整理到其他文件夹。")
+            return
+        source = self._accepted_root or self.path_edit.text().strip()
+        if not source or not os.path.isdir(source):
+            self.statusBar().showMessage(
+                "来源文件夹现在打不开了，请返回重新选一个来源。")
+            return
+        start = source
+        chosen = choose_system_folder(
+            self, "选择整理后要放到的文件夹", start)
+        if not chosen:
+            self.statusBar().showMessage(
+                "已取消选择；整理来源没有变，也不会移动文件。")
+            if self._destination_visible():
+                self.destination_page.raise_()
+            return
+        chosen = os.path.abspath(chosen)
+        reason = validate_destination(source, chosen)
+        if reason:
+            QMessageBox.warning(self, "这个文件夹现在不能选", reason)
+            if self._destination_visible():
+                self.destination_page.raise_()
+            return
+        self._target_root = chosen
+        self.statusBar().showMessage(
+            f"整理到：{chosen}（同一磁盘；还没有移动任何文件）")
+        page = getattr(self, "destination_page", None)
+        if page is not None and page.isVisible():
+            # 目标已经选定，留在整页看扫描/生成预览的进度。
+            page.show_scanning()
+            page.set_stage(f"整理到：{chosen}")
+            self._place_destination_page()
+            page.raise_()
+            if not self.on_scan():
+                page.mark_failed(
+                    "扫描没有开始。请确认来源和目标文件夹都还在，"
+                    "或等当前任务结束后再试；文件都还在原处。")
+            return
+        # 不在整页时（理论上只有手动调用）也按同一条链路开始扫描。
+        self.on_scan()
+
+    def _on_destination_stop(self):
+        if self._working or self._plan_working:
+            self.on_cancel_execute()
+            return
+        page = getattr(self, "destination_page", None)
+        if page is not None and page.isVisible():
+            # 没有任务时不要切成「已停止」（容易让人以为刚扫的进度被停掉了），
+            # 只在扫描面板上说明一句，并保留返回/重试入口。
+            page.mark_idle_note(
+                "现在没有正在扫描的任务。如果界面一直停在这里，"
+                "可以点「← 返回」重新开始。")
+            self.statusBar().showMessage("现在没有正在扫描的任务。")
+
+    def _on_destination_retry(self):
+        root = self.path_edit.text().strip()
+        page = getattr(self, "destination_page", None)
+        if page is None:
+            return
+        if not root or not os.path.isdir(root):
+            self._leave_destination_page()
+            self.on_browse()
+            return
+        page.show_scanning()
+        if not self.on_scan():
+            page.mark_failed(
+                "扫描还是没有开始。可以返回换一个文件夹，或等当前任务结束后再试。")
+
+    def _destination_stage(self, text: str):
+        """把扫描/生成预览的阶段文字同步到整页上。"""
+        page = getattr(self, "destination_page", None)
+        if page is not None and page.isVisible():
+            page.set_stage(text)
+
+    def _destination_progress(self, seen, current: str = ""):
+        page = getattr(self, "destination_page", None)
+        if page is not None and page.isVisible():
+            page.set_progress(seen, current)
+
+    def _select_source_folder(self, chosen: str) -> bool:
+        """把 chosen 设为这次整理的来源，并进入整页选「整理后放哪里」。
+
+        系统选择器和拖入同一个入口都走这里，保证第一次用的人看到同一套流程。
+        """
+        if not chosen or not os.path.isdir(chosen):
+            return False
+        self.path_edit.setText(chosen)
+        self._path_edit_origin = chosen
+        self.btn_scan.setEnabled(True)
+        if not self._reset_for_new_dir(chosen):
+            return False
+        self._touch_recent_space(chosen)
+        self.statusBar().showMessage(f"已选择：{chosen}")
+        self._mark_next_action()
+        self._show_destination_page()
+        return True
+
     def on_browse(self):
         if self._close_pending or self._closing or self._working or self._plan_working:
             return
         start = self.path_edit.text().strip()
         chosen = choose_system_folder(self, "选择这次要整理的文件夹", start)
         if chosen:
-            self.path_edit.setText(chosen)
-            self._path_edit_origin = chosen
-            self.btn_scan.setEnabled(True)
-            if not self._reset_for_new_dir(chosen):
-                return
-            self._touch_recent_space(chosen)
-            self.statusBar().showMessage(f"已选择：{chosen}")
-            self._mark_next_action()
+            self._select_source_folder(chosen)
 
     def _restore_accepted_root(self):
         """拒绝危险目录后，地址栏回到上次成功打开的整理空间。"""
@@ -4037,6 +4732,8 @@ class MainWindow(QMainWindow):
             self._warn_unsafe_root(root)
             return False
         self._accepted_root = os.path.abspath(root)
+        self._target_root = ""
+        self._guide_organize_done = False
         # 换整理空间：跳过记录不得串用到另一个空间
         self._carry_skipped_rels = []
         self._carry_unchecked_rels = []
@@ -4085,6 +4782,7 @@ class MainWindow(QMainWindow):
         # 按根目录加载推荐模式分类配置（只读；不存在时不创建文件）
         self._load_root_config(root)
         self._load_pack_choice(root)
+        self._bump_assistant_config()
         # 阶段 2：打开整理空间时完成旧 JSON 长期规则的一次性迁移
         self._refresh_preferences(root)
         # 打开或切换到该目录的 Storage
@@ -4178,17 +4876,25 @@ class MainWindow(QMainWindow):
             if reply == QMessageBox.Yes:
                 self.on_undo()
 
-    def on_scan(self):
+    def on_scan(self) -> bool:
+        """扫描整个整理空间（或当前清单）。返回值表示扫描是否真的启动了。
+
+        整页「开始扫描 / 重新扫描」要据此决定是停在进度面板，还是显示失败原因，
+        否则选择器一类的失败分支会让页面永远停在「正在扫描…」。
+        """
         if self._close_pending or self._closing:
-            return  # 关闭等待期间不启动新的扫描
+            return False  # 关闭等待期间不启动新的扫描
+        if getattr(self, "_config_io", False):
+            self.statusBar().showMessage("正在读取或保存分类配置，请等这一步结束再扫描。")
+            return False
         # S3 / guia F-12：扫描不接受重入，避免两个扫描结果互相覆盖
         if self._working or self._plan_working:
             self.statusBar().showMessage("正在处理，请等当前任务结束后再重新扫描。")
-            return
+            return False
         root = self.path_edit.text().strip()
         if not root or not os.path.isdir(root):
             QMessageBox.warning(self, "归档盒", "请先选择一个有效的文件夹。")
-            return
+            return False
         self._pending_drop_select = []
         # 核对未通过留下的跳过记录保留到新预览；拖放留下的仍按原逻辑清除
         if getattr(self, "_carry_skipped_source", "") != "scope":
@@ -4198,7 +4904,7 @@ class MainWindow(QMainWindow):
         self._plan_scope = "space"
         self._plan_scope_note = ""
         self._update_scope_label()
-        self._start_scan(root)
+        return self._start_scan(root)
 
     def on_scan_intake(self):
         """只扫描待整理清单指定的范围。"""
@@ -4219,11 +4925,12 @@ class MainWindow(QMainWindow):
         self._update_scope_label()
         self._start_scan(root)
 
-    def _start_scan(self, root: str, only_paths=None):
+    def _start_scan(self, root: str, only_paths=None) -> bool:
+        """真正启动扫描。返回值表示是否已把扫描任务排上（供整页显示失败原因）。"""
         if unsafe_root_reason(root):
             self._warn_unsafe_root(root)
             self._restore_accepted_root()
-            return
+            return False
         # 已有计划任务在跑时，先让它全部过期，避免旧结果落到新扫描上
         self._abandon_plan_generation()
         if self.current_plan is not None or self._plan_valid:
@@ -4234,8 +4941,11 @@ class MainWindow(QMainWindow):
         self._scan_seq_counter += 1
         self._current_scan_seq = self._scan_seq_counter
         seq = self._current_scan_seq
-        self.task.begin("scan", root, phase=phase)
+        self.task.begin("scan", root, phase=phase, cancelable=True)
         self._set_working(True, phase)
+        if self._destination_visible():
+            self.destination_page.show_scanning()
+            self.destination_page.set_stage(phase.rstrip("…"))
 
         # V1.1: 默认保护归档盒源码目录 + 用户手动保护目录
         protect = self._scan_protect_args(root)
@@ -4258,10 +4968,15 @@ class MainWindow(QMainWindow):
             stage_signal = getattr(self._scan_worker, "stage", None)
             if stage_signal is not None:
                 stage_signal.connect(self._on_scan_stage)
+            observe_signal = getattr(self._scan_worker, "observe", None)
+            if observe_signal is not None:
+                observe_signal.connect(self._on_scan_observe)
             self._refresh_busy_ui(phase)
             self._scan_worker.start()
         except Exception as e:
             self._abort_task_start("scan", "扫描", e)
+            return False
+        return True
 
     def _on_scan_stage(self, seq: int, stage: str):
         if seq != self._current_scan_seq or self._close_pending or self._closing:
@@ -4270,6 +4985,18 @@ class MainWindow(QMainWindow):
             return
         self.task.phase = stage
         self.statusBar().showMessage(f"{stage}…")
+        self._destination_stage(stage)
+        self._refresh_task_banner()
+
+    def _on_scan_observe(self, seq: int, stage_id: str, current: int, total: int):
+        if seq != self._current_scan_seq or self.task.kind != "scan":
+            return
+        self.task.ledger.note(
+            stage_id=stage_id,
+            current=current if current else None,
+            total=total if total else None,
+        )
+        self._refresh_task_banner()
 
     def _on_scan_progress(self, seq: int, seen: int, current: str):
         if seq != self._current_scan_seq:
@@ -4284,6 +5011,8 @@ class MainWindow(QMainWindow):
             self.progress_label.setText(f"已发现 {seen}")
         suffix = f" · {current}" if current else ""
         self.statusBar().showMessage(f"扫描中：已发现 {seen} 个文件{suffix}")
+        self._destination_progress(seen, current)
+        self._refresh_task_banner()
 
     def _on_scan_worker_finished(self, seq: int | None = None):
         """扫描线程结束。只清理扫描态，不能覆盖仍在运行的计划生成态。"""
@@ -4306,6 +5035,9 @@ class MainWindow(QMainWindow):
             # S3 / guia F-06：用户取消扫描后不能用半成品结果生成计划
             self._discard_plan("扫描已取消，旧预览已失效；请重新扫描")
             self.statusBar().showMessage("扫描已取消（结果不完整，未生成计划）。")
+            if self._destination_visible():
+                self.destination_page.mark_stopped(
+                    "扫描已停止，没有生成预览，也没有移动文件。")
             return
         self._full_scan_result = result
         # F1：用这次扫描的快照和参数建立范围守卫；执行前按同样参数重扫比对
@@ -4352,6 +5084,8 @@ class MainWindow(QMainWindow):
 
         # 先启动计划生成（后台），再统一弹一个扫描提示，
         # 避免连续 3–4 个模态框挡住已经开始的计划（S3 / guia F-15）。
+        if self._destination_visible():
+            self.destination_page.set_stage("扫描完成，正在整理成预览…")
         self._generate_and_show_plan()
 
         notices = build_scan_notices(result, quiet_drop=quiet_drop)
@@ -4387,6 +5121,7 @@ class MainWindow(QMainWindow):
         if seq != self._current_scan_seq:
             return
         root = self.path_edit.text().strip()
+        self.task.mark_terminal("failed", err or "")
         self._discard_plan("扫描失败，旧预览已失效；请排除问题后重新扫描生成新预览")
         # S4 / guia F-25：状态栏说明是哪个目录、失败在扫描阶段
         self.statusBar().showMessage(f"扫描失败（{root or '未选择目录'}）：{err}")
@@ -4394,6 +5129,9 @@ class MainWindow(QMainWindow):
             f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] 扫描失败："
             f"{root or '未选择目录'}：{err}")
         if self._close_pending or self._closing:
+            return
+        if self._destination_visible():
+            self.destination_page.mark_failed(err or "扫描时发生异常")
             return
         QMessageBox.critical(
             self, "归档盒",
@@ -4594,7 +5332,7 @@ class MainWindow(QMainWindow):
         btn = getattr(self, "btn_folder_ai", None)
         if btn is None:
             return
-        btn.setText("收起" if open_pane else "AI 管家")
+        btn.setText("收起" if open_pane else "文件夹 AI")
         btn.setToolTip(
             "收起右侧对话，分类预览留在左边。"
             if open_pane else
@@ -4827,6 +5565,19 @@ class MainWindow(QMainWindow):
             self._refresh_folder_list()
         else:
             self._scope_guard = None   # 没有扫描记录：执行时会要求重新扫描
+        # 第二批第一切片：选过「整理到其他文件夹」时，把计划改成目标根下的路径。
+        if self._target_root:
+            try:
+                retarget_plan(plan, self._target_root)
+            except Exception as e:
+                append_startup_log(f"双根计划生成失败：{e}")
+                self._discard_plan("整理到其他文件夹的计划没有生成")
+                if self._destination_visible():
+                    self.destination_page.mark_failed(
+                        "整理到其他文件夹的计划没有生成。"
+                        "请返回重新选择目标文件夹再试。")
+                return
+
         self.current_plan = plan
         self._plan_valid = True
         self._plan_scope = "space"
@@ -5124,6 +5875,19 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, event):
         etype = event.type()
+        table = getattr(self, "table", None)
+        if etype == QEvent.Type.Resize and hasattr(self, "_preview_resize_timer"):
+            if obj is self.table.viewport() and self.table.isVisible():
+                self._preview_resize_timer.start(0)
+        if (table is not None and obj is table.viewport()
+                and etype in (QEvent.Type.Leave, QEvent.Type.Wheel,
+                              QEvent.Type.Hide, QEvent.Type.Resize)):
+            self._cancel_hover_path_tip()
+        if (table is not None and obj is table.viewport()
+                and etype == QEvent.Type.MouseMove):
+            self._on_preview_mouse_move(event)
+        if table is not None and obj is table and etype == QEvent.Type.Hide:
+            self._cancel_hover_path_tip()
         if obj is getattr(self, "path_edit", None):
             if etype == QEvent.Type.FocusIn:
                 self._path_focus_token += 1
@@ -5201,6 +5965,11 @@ class MainWindow(QMainWindow):
         dirs = [p for p in paths if os.path.isdir(p)]
         if files and not dirs:
             self._drop_files_to_select(files)
+            return
+        if (len(dirs) == 1 and not files and self.current_plan is None
+                and len(self.intake) == 0):
+            # 拖入一个文件夹 = 和「选择文件夹」同一个入口：先选来源，再选整理后放哪里。
+            self._select_source_folder(normalize_path(dirs[0]))
             return
         if not files and not dirs:
             message = "没有拖入可读取的文件或文件夹。"
@@ -5569,7 +6338,7 @@ class MainWindow(QMainWindow):
         px = QFontInfo(self.font()).pixelSize()
         return px if px > 0 else 13
 
-    def _filter_meta_style(self, color="#475569") -> str:
+    def _filter_meta_style(self, color=PREVIEW_MUTED) -> str:
         return f"color:{color};font-size:{self._filter_text_px()}px;"
 
     def _unify_filter_fonts(self):
@@ -5582,7 +6351,6 @@ class MainWindow(QMainWindow):
         size = f"font-size:{px}px;"
         # 不用样式表的 max-height：那条规则会连带限制下拉列表的高度。
         pad = "padding-top:2px;padding-bottom:2px;"
-        self.filter_caption.setStyleSheet(size)
         self.plan_search.setStyleSheet(
             size + pad + "padding-left:10px;padding-right:10px;")
         combo_qss = size + pad + "padding-left:8px;padding-right:22px;"
@@ -5608,7 +6376,9 @@ class MainWindow(QMainWindow):
             name_label.setToolTip("先选择要分类的文件夹")
             return
         name = os.path.basename(root.rstrip("\\/")) or root
-        name_label.setText(name)
+        name_label.setText(name_label.fontMetrics().elidedText(
+            name, Qt.TextElideMode.ElideMiddle, 178))
+        name_label.setAccessibleName(name)
         name_label.setToolTip(root)
 
     def _update_config_label(self):
@@ -5695,8 +6465,10 @@ class MainWindow(QMainWindow):
         preference_rows = None
         global_error = ""
         try:
-            ensure_migrated(root, self.classification_config)
-            preference_rows, global_error = list_all_preferences_resilient(root)
+            config_copy = copy.deepcopy(self.classification_config)
+            preference_rows, global_error = self._await_worker(
+                lambda: self._read_config_bundle(root, config_copy),
+                "config_load", "载入配置", root)
         except Exception as e:
             self._preference_note = str(e)
             append_startup_log(f"读取偏好库失败，配置页暂不显示长期偏好：{e}")
@@ -5715,11 +6487,18 @@ class MainWindow(QMainWindow):
                 if preference_rows is not None else None),
             save_all_callback=(
                 (lambda cfg, prefs, original_ids, baseline: (
-                    self._save_config_and_preferences(
+                    self._persist_config_blob(
                         root, cfg, prefs, original_ids=original_ids,
                         baseline=baseline,
                         write_global=not bool(global_error))))
                 if preference_rows is not None else None),
+            before_save_callback=(
+                (lambda: self._assert_config_target(root))
+                if preference_rows is not None else None),
+            after_persist_callback=(
+                (lambda cfg: self._apply_persisted_config(root))
+                if preference_rows is not None else None),
+            defer_save=preference_rows is not None,
             preference_ids=(
                 [p.preference_id for p in preference_rows]
                 if preference_rows is not None else None),
@@ -5746,6 +6525,7 @@ class MainWindow(QMainWindow):
         if os.path.isfile(config_path(root)):
             create_backup(root)
         saved_custom = save_config(root, cfg)
+        self._bump_assistant_config()
         self.classification_config = cfg
         self._config_source = "custom" if saved_custom else "default"
         self._config_error = ""
@@ -5789,6 +6569,32 @@ class MainWindow(QMainWindow):
         self._preferences_available = True
         self._preference_note = ""
 
+    def _assert_config_target(self, root: str):
+        """保存前在界面线程确认窗口没有在关闭，且目录没有被换掉。"""
+        if self._close_pending or self._closing:
+            raise ClassificationConfigError(
+                "窗口正在关闭，未保存分类配置；已生效的规则保持不变。")
+        current = self.path_edit.text().strip()
+        if not current or _norm_root(current) != _norm_root(root):
+            raise ClassificationConfigError(
+                "当前根目录已变化，拒绝把配置写入其他目录。请重新选择目录后再编辑。")
+
+    def _persist_config_blob(self, root: str,
+                             cfg: ClassificationConfig,
+                             preferences: list,
+                             original_ids=None,
+                             write_global: bool = True,
+                             baseline=None):
+        """只写配置和偏好。不读界面控件，失败时由偏好库自己回滚。"""
+        if os.path.isfile(config_path(root)):
+            create_backup(root)
+        persist_preferences(
+            root, preferences, sync_json=True,
+            original_ids=original_ids,
+            write_space=True, write_global=write_global, config=cfg,
+            baseline=baseline)
+        return cfg
+
     def _save_config_and_preferences(self, root: str,
                                      cfg: ClassificationConfig,
                                      preferences: list,
@@ -5801,25 +6607,66 @@ class MainWindow(QMainWindow):
         已经生效”。「按类型」「按课程再按类型」不使用这些长期规则，但配置
         本身仍需保存。
         """
-        if self._close_pending or self._closing:
-            raise ClassificationConfigError(
-                "窗口正在关闭，未保存分类配置；已生效的规则保持不变。")
-        current = self.path_edit.text().strip()
-        if not current or _norm_root(current) != _norm_root(root):
-            raise ClassificationConfigError(
-                "当前根目录已变化，拒绝把配置写入其他目录。请重新选择目录后再编辑。")
-        if os.path.isfile(config_path(root)):
-            create_backup(root)
-        persist_preferences(
-            root, preferences, sync_json=True,
-            original_ids=original_ids,
-            write_space=True, write_global=write_global, config=cfg,
-            baseline=baseline)
+        self._assert_config_target(root)
+        saved = self._persist_config_blob(
+            root, cfg, preferences, original_ids=original_ids,
+            write_global=write_global, baseline=baseline)
+        return self._apply_persisted_config(root) or saved
+
+    def _apply_persisted_config(self, root: str):
+        """保存已经落盘之后，再在界面线程换成新配置。失败的保存不会走到这里。"""
         self._load_root_config(root)
         self._preferences_available = True
         self._preference_note = ""
         self._invalidate_for_config_change()
+        self._bump_assistant_config()
         return self.classification_config
+
+    def _read_config_bundle(self, root: str, config):
+        ensure_migrated(root, config)
+        return list_all_preferences_resilient(root)
+
+    def _bump_assistant_config(self):
+        self._assistant_config_version = int(
+            getattr(self, "_assistant_config_version", 0)) + 1
+        self._notify_assistant_stale("配置或空间已经变化，之前的确认不能继续用。")
+
+    def _await_worker(self, fn, kind: str, phase: str, root: str):
+        """把一次磁盘读写放到后台，并用局部事件循环保持窗口可刷新。"""
+        self._config_io = True
+        self.task.begin(kind, root, phase=phase, cancelable=False)
+        self._refresh_busy_ui(phase)
+        self._update_button_states()
+        loop = QEventLoop(self)
+        holder = {}
+        worker = _FnWorker(fn, self)
+        self._config_worker = worker
+
+        def ok(value):
+            holder["value"] = value
+            loop.quit()
+
+        def bad(message):
+            holder["error"] = message
+            loop.quit()
+
+        worker.succeeded.connect(ok)
+        worker.failed.connect(bad)
+        worker.start()
+        loop.exec()
+        worker.wait(2000)
+        error = holder.get("error", "")
+        if error:
+            self.task.mark_terminal("failed", error)
+        self.task.end(kind)
+        self._config_io = False
+        self._config_worker = None
+        self._refresh_busy_ui()
+        self._update_button_states()
+        self._refresh_task_banner()
+        if error:
+            raise OSError(error)
+        return holder.get("value")
 
     def on_search(self):
         from search_dialog import SearchDialog
@@ -5884,6 +6731,7 @@ class MainWindow(QMainWindow):
             except OSError:
                 same = False
             if same:
+                existing._protected = list(self.manual_protect)
                 existing._refresh_status()
                 existing.raise_()
                 existing.activateWindow()
@@ -5891,7 +6739,8 @@ class MainWindow(QMainWindow):
             existing.close()
             self._library_dialog = None
         dlg = LibraryDialog(
-            root, spec.space_id, self, organize_busy=self.task.busy)
+            root, spec.space_id, self, organize_busy=self.task.busy,
+            protected=list(self.manual_protect))
         dlg.finished.connect(lambda _=0: setattr(self, "_library_dialog", None))
         self._library_dialog = dlg
         dlg.show()
@@ -6313,34 +7162,47 @@ class MainWindow(QMainWindow):
         self._persist_ai_settings()
         self._refresh_ai_presence()
 
-    def on_ai_settings(self) -> None:
+    def on_ai_settings(self) -> bool:
         dlg = AiSettingsDialog(self._ai_settings, self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
+            return False
         self._ai_settings = dlg.result_settings()
+        self._ai_settings.enabled = False
+        self._bump_assistant_config()
         self._ai_consent_given = False
+        self._persist_ai_settings()
         self._refresh_ai_presence()
         self.on_plan_param_changed()
         self.statusBar().showMessage(self._ai_settings.status_text())
+        return True
+
+    def _confirm_file_send(self) -> bool:
+        """第一次把文件信息发出去之前，必须看到厂商和字段并点确认。"""
+        if self._ai_consent_given:
+            return True
+        if not self._ask_ai_consent():
+            return False
+        self._ai_consent_given = True
+        return True
 
     def _on_ai_toggled(self, *_):
         checked = self.ai_check.isChecked()
-        if checked and not self._ai_settings.enabled:
-            if not self._ai_settings.ready():
-                self._set_ai_checked(False)
-                self.on_ai_settings()
-                if not (self._ai_settings.ready() and self._ai_settings.enabled):
-                    self._set_ai_checked(False)
-                    self._refresh_ai_presence()
-                    return
-                self._ai_consent_given = True
-                self._refresh_ai_presence()
-                self.on_plan_param_changed()
-                return
-            if not self._ask_ai_consent():
-                self._set_ai_checked(False)
-                return
-            self._ai_consent_given = True
+        if checked and not self._ai_settings.ready():
+            self._set_ai_checked(False)
+            self.on_ai_settings()
+            # 配置页保存密钥不会打开发送，也不等于已经同意。
+            self._ai_settings.enabled = False
+            self._ai_consent_given = False
+            self._set_ai_checked(False)
+            self._persist_ai_settings()
+            self._refresh_ai_presence()
+            return
+        if checked and not self._confirm_file_send():
+            self._set_ai_checked(False)
+            self._ai_settings.enabled = False
+            self._persist_ai_settings()
+            self._refresh_ai_presence()
+            return
         self._ai_settings.enabled = bool(checked and self._ai_settings.ready())
         if checked and not self._ai_settings.ready():
             self._set_ai_checked(False)
@@ -6359,6 +7221,10 @@ class MainWindow(QMainWindow):
         self._apply_scope_to_scan()
         self._refresh_scope_within()
         if self._closing or self._close_pending or self.scan_result is None:
+            if self._destination_visible() and self.scan_result is None:
+                # 整页还在等预览时，不能什么都不说就返回。
+                self.destination_page.mark_failed(
+                    "扫描结果不在了。请返回重新选择文件夹并扫描。")
             return  # 关闭等待期间不启动新的计划任务
 
         # 上一个计划任务仍在跑时，请求它停止；它的所有信号都会因 seq 过期被丢弃
@@ -6382,20 +7248,22 @@ class MainWindow(QMainWindow):
             if self._config_error:
                 self._discard_plan(
                     "分类配置不可用：请打开「学期和目录规则」修复或恢复默认")
-                QMessageBox.critical(
-                    self, "归档盒",
-                    "该目录的分类配置不可用，已停止生成计划：\n\n"
-                    f"{self._config_error}\n\n"
-                    "为避免按错误规则分类，必须先修复配置或选择「恢复默认」。")
+                if self._destination_visible():
+                    # 整页在等预览：用页面自己的失败态收尾，不弹模态框卡住。
+                    self.destination_page.mark_failed(
+                        "分类配置不可用。请修复「学期和目录规则」"
+                        "或恢复默认后重试。")
+                else:
+                    QMessageBox.critical(
+                        self, "归档盒",
+                        "该目录的分类配置不可用，已停止生成计划：\n\n"
+                        f"{self._config_error}\n\n"
+                        "为避免按错误规则分类，必须先修复配置或选择「恢复默认」。")
                 return
             # 深拷贝：后台线程持有固定快照，不引用任何可编辑草稿对象
             plan_config = copy.deepcopy(self.classification_config)
-            # 阶段 2：本空间 / 全局偏好库是长期匹配的唯一来源。
-            # 先完成旧 JSON 一次性迁移；偏好库可用时清空配置里的长期规则，
-            # 避免同一 preference_id 被 JSON 和 SQLite 各应用一次。
-            root_now = self.scan_result.root if self.scan_result else ""
-            if self._refresh_preferences(root_now):
-                plan_config.long_term_rules = []
+            # 偏好迁移和读取改到计划线程里做，避免打开预览前卡住界面。
+            # 快照上的长期规则会在迁移之后清空，避免 JSON 和 SQLite 各用一次。
 
         # 新计划开始后，旧计划立即失效，取消/失败后都不允许执行旧计划
         self._plan_valid = False
@@ -6438,23 +7306,24 @@ class MainWindow(QMainWindow):
         self._update_button_states()
 
         try:
-            cache_entries, cache_note = scan_cache.load(self.scan_result.root)
-            if cache_note:
-                append_startup_log(f"增量缓存：{cache_note}")
             worker = PlanWorker(
                 seq, self.scan_result, mode, self.rules,
                 config=plan_config, ocr_enabled=use_ocr,
                 ai_settings=(self._ai_snapshot() if use_ai else None),
                 parent=self,
-                scan_cache_entries=cache_entries,
-                cache_note=cache_note,
                 merge_cache=(self._plan_scope != "space"),
-                handbook_pack=self._selected_pack())
+                handbook_pack=self._selected_pack(),
+                load_cache=True,
+                prepare_preferences=plan_config is not None)
             self._plan_worker = worker
             self._plan_workers.append(worker)
 
             worker.progress.connect(self._on_plan_progress)
             worker.stage.connect(self._on_plan_stage)
+            if getattr(worker, "observe", None) is not None:
+                worker.observe.connect(self._on_plan_observe)
+            if getattr(worker, "bytes_progress", None) is not None:
+                worker.bytes_progress.connect(self._on_plan_bytes)
             worker.finished_ok.connect(self._on_plan_done)
             worker.cancelled.connect(self._on_plan_cancelled)
             worker.failed.connect(self._on_plan_failed)
@@ -6472,10 +7341,15 @@ class MainWindow(QMainWindow):
         self._set_working(False)
         _log_worker_failure(f"{label}启动", exc)
         if not (self._close_pending or self._closing):
-            QMessageBox.critical(
-                self, "归档盒",
-                f"{label}没能启动：\n{_describe_exception(exc)}\n\n"
-                "界面已恢复空闲，可以重试或换一个目录。")
+            reason = _describe_exception(exc)
+            if self._destination_visible():
+                self.destination_page.mark_failed(
+                    f"{label}没能启动：{reason}")
+            else:
+                QMessageBox.critical(
+                    self, "归档盒",
+                    f"{label}没能启动：\n{reason}\n\n"
+                    "界面已恢复空闲，可以重试或换一个目录。")
 
     def _forget_plan_worker(self, worker):
         try:
@@ -6490,6 +7364,24 @@ class MainWindow(QMainWindow):
             return
         self.task.phase = stage
         self.statusBar().showMessage(f"{stage}…")
+        self._destination_stage(stage)
+        self._refresh_task_banner()
+
+    def _on_plan_observe(self, seq: int, stage_id: str, current: int, total: int):
+        if seq != self._current_plan_seq or not self._plan_working:
+            return
+        self.task.ledger.note(
+            stage_id=stage_id,
+            current=current if current else None,
+            total=total if total else None,
+        )
+        self._refresh_task_banner()
+
+    def _on_plan_bytes(self, seq: int, read: int, size: int):
+        if seq != self._current_plan_seq or not self._plan_working:
+            return
+        self.task.ledger.note_bytes(read, size)
+        self._refresh_task_banner()
 
     def _on_plan_progress(self, seq: int, cur: int, total: int, fname: str):
         if seq != self._current_plan_seq:
@@ -6500,6 +7392,9 @@ class MainWindow(QMainWindow):
         self._apply_progress(cur, total)
         prefix = self.task.phase or "生成计划"
         self.statusBar().showMessage(f"{prefix}… [{cur}/{total}] {fname}")
+        if self._destination_visible():
+            self.destination_page.set_plan_progress(cur, total, fname)
+        self._refresh_task_banner()
 
     def _on_plan_done(self, seq: int, plan: OrganizePlan):
         if self._closing or self._close_pending:
@@ -6511,13 +7406,35 @@ class MainWindow(QMainWindow):
         # 按取消处理，绝不发布这份计划
         if self._plan_cancel_requested or self._plan_cancel_seq == seq:
             self._discard_plan("计划生成已取消，请点击「重新生成预览」重新生成")
+            if self._destination_visible():
+                self.destination_page.mark_stopped(
+                    "已申请停止，预览没有生成，也没有移动文件。")
             return
 
         # 阶段 2：本轮预览按偏好库的启用偏好做长期匹配。
         # 只能在计划生成的最后一步应用，不能改 executor 的移动协议；
         # 最终是否移动仍由用户勾选 + 执行确认框决定。
         pref_result = None
-        if self._preferences_available:
+        prep = getattr(plan, "preference_prep", None)
+        if prep is not None:
+            self._preferences_available = bool(prep.get("available"))
+            self._preference_note = prep.get("note") or ""
+            if prep.get("inserted"):
+                append_startup_log(
+                    f"已把 classification_config.json 中的 {prep['inserted']} 条长期规则"
+                    "一次性迁入本空间偏好库；JSON 原内容保持不变。")
+            if prep.get("global_error"):
+                append_startup_log(str(prep["global_error"]) + "；本轮只使用本空间偏好。")
+            if self._preference_note:
+                append_startup_log(self._preference_note + "；本轮不使用 JSON 长期规则。")
+            if self._preferences_available:
+                try:
+                    pref_result = apply_preferences_to_plan(
+                        plan, prep.get("effective") or [], plan.root)
+                except Exception as e:
+                    self._preference_note = str(e)
+                    append_startup_log(f"偏好应用失败，本轮按原有分类显示：{e}")
+        elif self._preferences_available:
             try:
                 effective, global_error = effective_preferences_resilient(plan.root)
                 if global_error:
@@ -6529,6 +7446,19 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 self._preference_note = str(e)
                 append_startup_log(f"偏好应用失败，本轮按原有分类显示：{e}")
+
+        # 第二批第一切片：选过「整理到其他文件夹」时，把计划改成目标根下的路径。
+        if self._target_root:
+            try:
+                retarget_plan(plan, self._target_root)
+            except Exception as e:
+                append_startup_log(f"双根计划生成失败：{e}")
+                self._discard_plan("整理到其他文件夹的计划没有生成")
+                if self._destination_visible():
+                    self.destination_page.mark_failed(
+                        "整理到其他文件夹的计划没有生成。"
+                        "请返回重新选择目标文件夹再试。")
+                return
 
         self.current_plan = plan
         self._plan_valid = True
@@ -6548,6 +7478,8 @@ class MainWindow(QMainWindow):
             except OSError as e:
                 self._populate_table(plan)
                 self._update_button_states()
+                if self._destination_visible():
+                    self._leave_destination_page()
                 self.statusBar().showMessage("预览可用，但无法写入整理记录，已禁用「开始整理」")
                 self._apply_pending_drop_select()
                 QMessageBox.critical(
@@ -6592,10 +7524,18 @@ class MainWindow(QMainWindow):
         if plan.total == 0:
             self.statusBar().showMessage(self._empty_plan_text())
         else:
+            extra = []
+            if skip_note:
+                extra.append(skip_note.lstrip("，"))
+            if ocr_msg:
+                extra.append(ocr_msg.lstrip("；"))
+            suffix = (" " + "；".join(extra)) if extra else ""
             self.statusBar().showMessage(
-                f"预览完成：{plan.summary()}{ocr_msg}{skip_note}。请核对勾选项。"
+                "预览完成。请核对文件去向和勾选项。" + suffix
             )
         self._apply_pending_drop_select()
+        if self._destination_visible():
+            self._leave_destination_page()
 
     def _apply_carried_skips(self, plan) -> tuple:
         """在新计划上恢复拖放前记下的已跳过文件，然后丢弃记录。
@@ -6641,13 +7581,20 @@ class MainWindow(QMainWindow):
         if seq != self._current_plan_seq:
             return  # 旧任务的取消信号，与当前任务无关
         self._discard_plan("计划生成已取消，请点击「重新生成预览」重新生成")
+        if self._destination_visible():
+            self.destination_page.mark_stopped(
+                "已申请停止，预览没有生成，也没有移动文件。")
 
     def _on_plan_failed(self, seq: int, err: str):
         if self._closing or self._close_pending:
             return
         if seq != self._current_plan_seq:
             return  # 旧任务的失败信号，不能弹窗污染当前任务
+        self.task.mark_terminal("failed", err or "")
         self._discard_plan("计划生成失败，请点击「重新生成预览」重新生成")
+        if self._destination_visible():
+            self.destination_page.mark_failed(err or "生成预览失败")
+            return
         QMessageBox.critical(self, "归档盒", f"生成计划失败：\n{err}")
 
     def _discard_plan(self, message: str):
@@ -6741,6 +7688,13 @@ class MainWindow(QMainWindow):
             # 同一计划的条目可能被手动修正改变方向/类型：
             # 刷新筛选项，但保留仍然有效的当前筛选条件。
             self._refresh_filter_options_preserve()
+        self._source_name_map = shortest_unique_names(
+            [item.file.rel_path for item in plan.items])
+        self._target_name_map = shortest_unique_names(
+            [item.target_rel_path for item in plan.items
+             if item.target_rel_path
+             and getattr(item, "action_kind", "") != "keep"])
+        self._cancel_hover_path_tip()
         self._suppress_cell_signals = True
         self._filling_plan = True
         self._plan_materialized = set()
@@ -6753,7 +7707,19 @@ class MainWindow(QMainWindow):
     def _on_plan_scrolled(self, *_):
         if self._filling_plan or self._suppress_cell_signals:
             return
+        self._cancel_hover_path_tip()
         self._materialize_plan_window()
+
+    def _update_preview_geometry(self):
+        if not self.table.isVisible():
+            return
+        # 窄窗的详情栏已经包含当前行的依据，优先给原位置和目标位置留宽度。
+        hide_reason = (self.table.viewport().width() < 620
+                       and self.inspector_scroll.isVisible()
+                       and len(self.table.selectionModel().selectedRows()) == 1)
+        if self.table.isColumnHidden(3) != hide_reason:
+            self.table.setColumnHidden(3, hide_reason)
+        self._on_plan_scrolled()
 
     def _plan_row_window(self) -> tuple[int, int]:
         plan = self.current_plan
@@ -6814,23 +7780,188 @@ class MainWindow(QMainWindow):
         self._materialize_plan_window()
 
     def _clear_plan_row(self, row: int) -> None:
-        widget = self.table.cellWidget(row, 0)
-        if widget is not None:
-            self.table.removeCellWidget(row, 0)
-            widget.deleteLater()
+        for col in (0, 4):
+            widget = self.table.cellWidget(row, col)
+            if widget is not None:
+                self.table.removeCellWidget(row, col)
+                widget.deleteLater()
         for col in range(1, self.table.columnCount()):
             self.table.takeItem(row, col)
 
     def _plan_row_source_text(self, item) -> str:
-        """预览原位置列实际写下的文字。核对行身份时用同一份。"""
+        """预览「现在的位置」列写的短名字：默认文件名，同名补最短父目录。"""
+        names = getattr(self, "_source_name_map", {}) or {}
+        display = names.get(item.file.rel_path) or item.file.filename
         if item.is_manual_overridden:
-            return "✎ " + item.file.rel_path
+            return "✎ " + display
         folder_row = (
             getattr(item, "action_kind", "") in ("package", "keep")
             or getattr(item, "is_package", False))
         if folder_row:
             return item.file.filename
-        return item.file.rel_path
+        return display
+
+    def _plan_row_target_text(self, item) -> str:
+        """预览「整理后的位置」列写的短名字；留在原处的行直接说明。"""
+        if (getattr(item, "action_kind", "") == "keep"
+                or getattr(item, "skipped", False)):
+            return "留在原处"
+        names = getattr(self, "_target_name_map", {}) or {}
+        rel = str(getattr(item, "target_rel_path", "") or "")
+        return names.get(rel) or os.path.basename(rel.replace("\\", "/")) or "—"
+
+    def _abs_current_path(self, item) -> str:
+        return str(getattr(item.file, "abs_path", "") or "")
+
+    def _abs_target_path(self, item) -> str:
+        plan = self.current_plan
+        if plan is not None:
+            base = plan_target_base(plan)
+        else:
+            root = self.path_edit.text().strip()
+            base = os.path.join(root, TARGET_ROOT) if root else ""
+        rel = str(getattr(item, "target_rel_path", "") or "")
+        if not base or not rel:
+            return ""
+        return os.path.normpath(os.path.join(base, rel))
+
+    def _hover_path_text(self, item, column: int) -> str:
+        """悬停 1 秒后显示的完整位置（可换行）。"""
+        if column == 1:
+            path = self._abs_current_path(item)
+            if not path:
+                return ""
+            return "现在的位置（文件还在原处）\n" + wrap_path_for_tip(path)
+        target = self._abs_target_path(item)
+        if not target:
+            return ""
+        if (getattr(item, "action_kind", "") == "keep"
+                or getattr(item, "skipped", False)):
+            current = self._abs_current_path(item)
+            return "留在原处（这次不会移动）\n" + wrap_path_for_tip(current)
+        return "整理后的位置\n" + wrap_path_for_tip(target)
+
+    def _on_preview_mouse_move(self, event) -> None:
+        try:
+            pos = event.position().toPoint()
+        except AttributeError:
+            pos = event.pos()
+        index = self.table.indexAt(pos)
+        key = None
+        if index.isValid() and index.column() in (1, 2):
+            item = self._item_for_table_row(index.row())
+            if item is not None:
+                text = self._hover_path_text(item, index.column())
+                if text:
+                    key = (index.row(), index.column(), text)
+                    self._hover_tip_local = pos
+                    viewport = self.table.viewport()
+                    self._hover_tip_global = viewport.mapToGlobal(
+                        pos + QPoint(14, 18))
+        if key is None:
+            self._cancel_hover_path_tip()
+            return
+        if key != getattr(self, "_hover_tip_key", None):
+            self._hover_tip_key = key
+            self._hover_tip_timer.start()
+
+    def _show_hover_path_tip(self) -> None:
+        key = getattr(self, "_hover_tip_key", None)
+        local = getattr(self, "_hover_tip_local", None)
+        if not key or local is None:
+            return
+        row, column, text = key
+        index = self.table.indexAt(local)
+        if (not index.isValid() or index.row() != row
+                or index.column() != column
+                or self._item_for_table_row(row) is None):
+            self._cancel_hover_path_tip()
+            return
+        # 屏幕坐标要按「现在」算：这 1 秒里窗口可能被拖动或缩放过，
+        # 用移动鼠标时记下的旧坐标会让提示弹到别处。
+        viewport = self.table.viewport()
+        self._hover_tip_global = viewport.mapToGlobal(local + QPoint(14, 18))
+        QToolTip.showText(self._hover_tip_global, text, viewport)
+
+    def _cancel_hover_path_tip(self) -> None:
+        timer = getattr(self, "_hover_tip_timer", None)
+        if timer is not None:
+            timer.stop()
+        if getattr(self, "_hover_tip_key", None) is not None:
+            self._hover_tip_key = None
+            self._hover_tip_global = None
+            QToolTip.hideText()
+
+    def _copy_path(self, path: str, label: str) -> bool:
+        if not path:
+            self.statusBar().showMessage(f"没有可复制的{label}。")
+            return False
+        QGuiApplication.clipboard().setText(path)
+        self.statusBar().showMessage(f"已复制{label}：{path}")
+        return True
+
+    def _target_location_for_copy(self, item):
+        """复制「整理后的位置」时用的 (路径, 说法)。
+
+        留在原处 / 已跳过的行没有新的目标位置，复制到的就是现在的位置，
+        提示也必须写成「留在原处」，不能把原地位置说成「整理后的位置」。
+        """
+        if (getattr(item, "action_kind", "") == "keep"
+                or getattr(item, "skipped", False)):
+            return self._abs_current_path(item), "整理后的位置（留在原处）"
+        return self._abs_target_path(item), "整理后的位置"
+
+    def _copy_inspector_location(self, which: str) -> bool:
+        item = getattr(self, "_inspector_item", None)
+        if item is None:
+            self.statusBar().showMessage("先在表格里选中一行，再复制位置。")
+            return False
+        if which == "current":
+            return self._copy_path(self._abs_current_path(item), "现在的位置")
+        path, label = self._target_location_for_copy(item)
+        return self._copy_path(path, label)
+
+    def _copy_selected_location(self, which: str) -> bool:
+        if not hasattr(self, "table"):
+            return False
+        if self._destination_visible():
+            self.statusBar().showMessage("先回到预览，再复制文件位置。")
+            return False
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            self.statusBar().showMessage("先在表格里选中一行，再复制位置。")
+            return False
+        item = self._item_for_table_row(rows[0].row())
+        if item is None:
+            return False
+        if which == "current":
+            return self._copy_path(self._abs_current_path(item), "现在的位置")
+        path, label = self._target_location_for_copy(item)
+        return self._copy_path(path, label)
+
+    def _on_preview_context_menu(self, pos) -> None:
+        row = self.table.rowAt(pos.y())
+        item = self._item_for_table_row(row) if row >= 0 else None
+        if item is None:
+            return
+        self.table.selectRow(row)
+        menu = QMenu(self)
+        action_current = menu.addAction("复制现在的位置")
+        action_target = menu.addAction("复制整理后的位置")
+        target_copy_path, _target_copy_label = self._target_location_for_copy(item)
+        action_target.setEnabled(bool(target_copy_path))
+        menu.addSeparator()
+        action_reveal = menu.addAction("在文件管理器中显示")
+        action_reveal.setEnabled(os.path.exists(self._abs_current_path(item)))
+        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if chosen is action_current:
+            self._copy_path(self._abs_current_path(item), "现在的位置")
+        elif chosen is action_target:
+            self._copy_path(target_copy_path, _target_copy_label)
+        elif chosen is action_reveal:
+            error = _reveal_in_file_manager(self._abs_current_path(item))
+            self.statusBar().showMessage(
+                "已在文件管理器中显示。" if not error else error)
 
     def _fill_plan_row(self, row: int, item) -> None:
         # 只给手动修正整行上色。待定只标状态格，避免大表每一格都建代理对象。
@@ -6842,6 +7973,8 @@ class MainWindow(QMainWindow):
         if getattr(item, "action_kind", "") == "keep":
             cb.setEnabled(False)
             cb.setToolTip("手动保护，保持原位")
+        if getattr(self, "_preview_inputs_locked", False):
+            cb.setEnabled(False)
         cb.stateChanged.connect(
             lambda state, r=row: self._on_check_changed(r, state))
         cell_widget = QWidget()
@@ -6853,38 +7986,48 @@ class MainWindow(QMainWindow):
         if row_color is not None:
             cell_widget.setStyleSheet(f"background:{row_color.name()};")
 
+        abs_current = self._abs_current_path(item)
+        abs_target = self._abs_target_path(item)
         orig = QTableWidgetItem(self._plan_row_source_text(item))
+        orig.setToolTip(
+            "现在的位置（文件还在原处）\n"
+            + wrap_path_for_tip(abs_current))
         if getattr(item, "action_kind", "") == "keep":
             orig.setToolTip(
-                f"手动保护：{item.file.rel_path}\n"
-                "保持原位。整理不会移动这个文件夹。")
+                "手动保护：保持原位，整理不会移动这个文件夹。\n"
+                "现在的位置\n" + wrap_path_for_tip(abs_current))
         elif getattr(item, "is_package", False):
             orig.setToolTip(
                 f"整包归档：{item.file.rel_path}\n"
-                "内部文件不单独列出。默认不勾选，勾选后整个文件夹一起移动。")
-        else:
-            orig.setToolTip(f"源文件：{item.file.abs_path}")
+                "内部文件不单独列出。默认不勾选，勾选后整个文件夹一起移动。\n"
+                "现在的位置\n" + wrap_path_for_tip(abs_current))
         if row_color is not None:
             orig.setBackground(row_color)
         if manual:
-            orig.setText("✎ " + item.file.rel_path)
             orig.setToolTip(
                 "手动修正过的文件：\n"
+                f"现在的位置\n{wrap_path_for_tip(abs_current)}\n"
                 f"自动分类：{item.auto_rule_applied}\n"
-                f"当前目标：{item.target_rel_path}\n"
+                f"当前目标\n{wrap_path_for_tip(abs_target)}\n"
                 f"修正说明：{item.override_note or '(无)'}")
         self.table.setItem(row, 1, orig)
 
-        tgt = QTableWidgetItem(item.target_rel_path)
+        tgt = QTableWidgetItem(self._plan_row_target_text(item))
         if row_color is not None:
             tgt.setBackground(row_color)
         if item.conflict_with_existing:
             tgt.setForeground(Qt.red)
             tgt.setToolTip(
                 "⚠ 目标磁盘上已存在同名文件，计划已分配唯一名称\n"
-                f"{item.target_rel_path}")
+                "整理后的位置\n" + wrap_path_for_tip(abs_target))
+        elif (getattr(item, "action_kind", "") == "keep"
+                or getattr(item, "skipped", False)):
+            tgt.setToolTip(
+                "留在原处（这次不会移动）\n现在的位置\n"
+                + wrap_path_for_tip(abs_current))
         else:
-            tgt.setToolTip(f"目标位置：{item.target_rel_path}")
+            tgt.setToolTip(
+                "整理后的位置\n" + wrap_path_for_tip(abs_target))
         self.table.setItem(row, 2, tgt)
 
         reason = QTableWidgetItem(item.rule_applied)
@@ -6894,17 +8037,53 @@ class MainWindow(QMainWindow):
         self.table.setItem(row, 3, reason)
 
         status_text = self._plan_row_status(item)
-        st = QTableWidgetItem(status_text)
-        if row_color is not None:
-            st.setBackground(row_color)
-        elif pending:
-            st.setBackground(QColor("#FFF7ED"))
-        if item.conflict_with_existing:
-            st.setForeground(Qt.red)
-        self.table.setItem(row, 4, st)
+        old_status_widget = self.table.cellWidget(row, 4)
+        if old_status_widget is not None:
+            self.table.removeCellWidget(row, 4)
+            old_status_widget.deleteLater()
+        if (item.conflict_with_existing and item.selected
+                and not getattr(item, "skipped", False)):
+            # 冲突就在所在行处理：状态格给出「将改名」和行内入口。
+            # 只有真的要移动的行才给入口；取消勾选/已跳过的行不会改目标名。
+            status_widget = QWidget()
+            status_layout = QHBoxLayout(status_widget)
+            status_layout.setContentsMargins(2, 0, 2, 0)
+            status_layout.setSpacing(4)
+            status_label = QLabel("将改名")
+            status_label.setStyleSheet(
+                f"color:{RIBBON};font-size:12px;font-weight:600;")
+            status_label.setToolTip(
+                "目标文件夹里已有同名文件；打开对照可以改名、换去向，"
+                "或留在原处。")
+            btn_compare = QPushButton("查看两个文件")
+            btn_compare.setObjectName("conflictInlineAction")
+            btn_compare.setStyleSheet(
+                "QPushButton{min-height:20px;padding:1px 8px;font-size:11.5px;"
+                f"color:{PREVIEW_ACCENT};background:#FFFFFF;"
+                f"border:1px solid {PREVIEW_LINE};border-radius:5px;}}"
+                f"QPushButton:hover{{background:{PREVIEW_TINT};}}")
+            btn_compare.setToolTip(
+                "对照这个文件和目标文件夹里已有的同名文件"
+                "（位置 / 大小 / 修改时间）")
+            btn_compare.clicked.connect(
+                lambda _checked=False, it=item: self._open_conflict_row(it))
+            status_layout.addWidget(status_label)
+            status_layout.addWidget(btn_compare)
+            if row_color is not None:
+                status_widget.setStyleSheet(
+                    f"background:{row_color.name()};")
+            self.table.setCellWidget(row, 4, status_widget)
+        else:
+            st = QTableWidgetItem(status_text)
+            if row_color is not None:
+                st.setBackground(row_color)
+            elif pending:
+                st.setBackground(QColor("#FFF7ED"))
+            self.table.setItem(row, 4, st)
 
         size_item = QTableWidgetItem(item.file.size_display)
         size_item.setData(Qt.UserRole, item.file.size)
+        size_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if row_color is not None:
             size_item.setBackground(row_color)
         self.table.setItem(row, 5, size_item)
@@ -6975,10 +8154,27 @@ class MainWindow(QMainWindow):
         # 必须先转换再比较，否则行内复选框只能取消、不能勾选。
         item.selected = checked
         self._update_plan_counts()
+        self._refresh_status_cell(row, item)
+        self._update_button_states()
+
+    def _refresh_status_cell(self, row: int, item) -> None:
+        """勾选变化后重画状态格：冲突行只在真要移动时显示行内处理入口。
+
+        冲突行的状态格是 cellWidget（「将改名」+「查看两个文件」），
+        setText 对 widget 无效；取消勾选后必须换回普通状态文字，
+        否则这一行明明不会移动，却还提示「将改名」。
+        """
+        if getattr(item, "conflict_with_existing", False) or \
+                getattr(item, "skipped", False):
+            self._suppress_cell_signals = True
+            try:
+                self._fill_plan_row(row, item)
+            finally:
+                self._suppress_cell_signals = False
+            return
         status_item = self.table.item(row, 4)
         if status_item is not None:
-            status_item.setText(self._plan_row_status(self.current_plan.items[row]))
-        self._update_button_states()
+            status_item.setText(self._plan_row_status(item))
 
     # ============== 预览搜索 / 筛选 / 批量勾选（V1.6） ==============
 
@@ -7073,6 +8269,8 @@ class MainWindow(QMainWindow):
         fsrc = self.source_filter.currentData() or ""
         only_pending = self.pending_check.isChecked()
         only_conflict = self.conflict_check.isChecked()
+        self.btn_clear_filters.setVisible(bool(
+            text or ftype or fdir or fsrc or only_pending or only_conflict))
 
         flags: list[bool] = []
         for item in plan.items:
@@ -7092,11 +8290,14 @@ class MainWindow(QMainWindow):
                 ok = False
             if ok and only_conflict and not item.conflict_with_existing:
                 ok = False
+            if ok and self._collapsed_groups:
+                group_key, _label = group_key_for_item(item)
+                if group_key in self._collapsed_groups:
+                    ok = False
             flags.append(ok)
 
         self._visible_flags = flags
-        for row, ok in enumerate(flags):
-            self.table.setRowHidden(row, not ok)
+        self._update_row_visibility()
         self._update_plan_counts()
         self._update_button_states()
         self._schedule_tree_refresh()
@@ -7142,6 +8343,7 @@ class MainWindow(QMainWindow):
         """改选/跳过后，之前的确认不再代表最终批次。"""
         self._plan_revision += 1
         self._confirmed_revision = None
+        self._notify_assistant_stale("预览已经更新，之前的发送确认和草案不能继续用。")
 
     def _after_plan_mutation(self, message: str):
         self._invalidate_confirmation()
@@ -7223,11 +8425,187 @@ class MainWindow(QMainWindow):
     def on_skip_ambiguity(self):
         self.skip_ambiguity()
 
+    # ============== 同名文件在所在行处理（第一批细节②） ==============
+
+    def _conflict_selected_item(self):
+        plan = self.current_plan
+        if plan is None:
+            return None
+        rows = {index.row() for index in self.table.selectedIndexes()}
+        if len(rows) != 1:
+            return None
+        row = next(iter(rows))
+        if not (0 <= row < len(plan.items)) or self.table.isRowHidden(row):
+            return None
+        return plan.items[row]
+
+    def _on_inspector_conflict_clicked(self) -> None:
+        self._open_conflict_row(getattr(self, "_inspector_item", None))
+
+    def _conflict_existing_path(self, item) -> str:
+        """目标文件夹里已有的同名文件：用原文件名放在计划目录下。"""
+        plan = self.current_plan
+        root = plan.root if plan is not None else self.path_edit.text().strip()
+        rel = str(getattr(item, "target_rel_path", "") or "")
+        filename = str(getattr(item.file, "filename", "") or "")
+        if not root or not filename:
+            return ""
+        dir_rel = os.path.dirname(rel)
+        return os.path.normpath(os.path.join(root, dir_rel, filename))
+
+    def _conflict_target_dirs(self, item) -> list:
+        """对照时可以换到的去向：这一行当前目录 + 这一批里出现过的目录。"""
+        dirs = []
+        seen = set()
+        current = str(getattr(item, "target_dir_rel", "") or "")
+        if current:
+            dirs.append(current)
+            seen.add(os.path.normcase(current))
+        plan = self.current_plan
+        for other in (plan.items if plan is not None else []):
+            rel = str(getattr(other, "target_dir_rel", "") or "")
+            if not rel:
+                continue
+            key = os.path.normcase(rel)
+            if key in seen:
+                continue
+            seen.add(key)
+            dirs.append(rel)
+        return dirs
+
+    def _conflict_taken_targets(self, item) -> list:
+        plan = self.current_plan
+        if plan is None:
+            return []
+        taken = []
+        for other in plan.items:
+            if other is item:
+                continue
+            rel = str(getattr(other, "target_rel_path", "") or "")
+            if rel:
+                taken.append(rel)
+        return taken
+
+    def _conflict_target_taken(self, plan, item, rel: str) -> bool:
+        key = os.path.normcase(rel)
+        for other in plan.items:
+            if other is item:
+                continue
+            if os.path.normcase(str(
+                    getattr(other, "target_rel_path", "") or "")) == key:
+                return True
+        try:
+            return os.path.exists(os.path.join(plan.root, rel))
+        except OSError:
+            return False
+
+    def _open_conflict_row(self, item=None) -> bool:
+        """打开这一行的同名文件对照；只改计划，不移动任何文件。"""
+        if (self._close_pending or self._closing
+                or self._working or self._plan_working):
+            self.statusBar().showMessage("正在处理，暂时不能修改这一行。")
+            return False
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            self.statusBar().showMessage("预览已经失效；请先重新生成预览。")
+            return False
+        if item is None:
+            item = self._conflict_selected_item()
+        if item is None:
+            self.statusBar().showMessage(
+                "先在表格里选中那一行同名文件，再打开对照。")
+            return False
+        if not getattr(item, "conflict_with_existing", False):
+            self.statusBar().showMessage("这一行没有同名文件要处理。")
+            return False
+        source = self._abs_current_path(item)
+        existing = self._conflict_existing_path(item)
+        planned = self._abs_target_path(item)
+        if not source or not existing or not planned:
+            self.statusBar().showMessage(
+                "这一行的位置信息还不完整，暂时不能对照。")
+            return False
+        dialog = ConflictDialog(
+            source_path=source,
+            existing_path=existing,
+            planned_path=planned,
+            root=plan.root,
+            target_dirs=self._conflict_target_dirs(item),
+            current_dir_rel=item.target_dir_rel,
+            current_filename=item.target_filename,
+            taken_paths=self._conflict_taken_targets(item),
+            parent=self,
+        )
+        dialog.exec()
+        choice = dialog.choice()
+        action = choice.get("action")
+        if action == ACTION_KEEP:
+            return self._conflict_keep(item)
+        if action == ACTION_APPLY:
+            return self._apply_conflict_edit(item, choice)
+        self.statusBar().showMessage("已取消处理；这一行没有变化。")
+        return False
+
+    def _conflict_keep(self, item) -> bool:
+        if (self._close_pending or self._closing
+                or self._working or self._plan_working):
+            return False
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return False
+        updated = skip_plan_item(plan, item.file.rel_path)
+        if updated is None:
+            return False
+        self._after_plan_mutation(
+            f"已把「{updated.file.filename}」留在原处，不进入这次批次")
+        return True
+
+    def _apply_conflict_edit(self, item, choice) -> bool:
+        if (self._close_pending or self._closing
+                or self._working or self._plan_working):
+            return False
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return False
+        dir_rel = str(choice.get("dir_rel") or item.target_dir_rel or "")
+        filename = (str(choice.get("filename") or "").strip()
+                    or item.file.filename)
+        if not dir_rel or not filename:
+            return False
+        rel = os.path.join(dir_rel, filename)
+        # 对话框已经校验过批内唯一与磁盘占用；这里再兜底一次。
+        if self._conflict_target_taken(plan, item, rel):
+            self.statusBar().showMessage(
+                "这个位置已经有同名文件了，请重新打开对照换一个选择。")
+            return False
+        item.target_dir_rel = dir_rel
+        item.target_filename = filename
+        item.target_rel_path = rel
+        item.conflict_with_existing = False
+        item.is_manual_overridden = True
+        # 「按这个处理」意味着这一行要按新名字/新去向进入这次整理，
+        # 即使它原本是未勾选或已跳过的。
+        item.selected = True
+        item.skipped = False
+        item.override_note = f"处理同名文件：整理到「{dir_rel}」/「{filename}」"
+        self._after_plan_mutation(f"已更新这一行：{dir_rel}/{filename}")
+        return True
+
     def _clear_move_counts(self):
         if hasattr(self, "plan_counts_label"):
             self.plan_counts_label.setText("")
         if hasattr(self, "impact_label"):
             self.impact_label.setText("")
+        if hasattr(self, "plan_summary_label"):
+            self.plan_summary_label.setText("")
+            self.plan_summary_label.hide()
+        self._clear_group_bar()
+        if hasattr(self, "scope_hint_row"):
+            self.scope_hint_row.hide()
+        if hasattr(self, "btn_execute") and not self._plan_valid:
+            self.btn_execute.setText("开始整理")
+        if hasattr(self, "btn_plan_rescue"):
+            self.btn_plan_rescue.hide()
 
     def _update_plan_counts(self):
         if not hasattr(self, "plan_counts_label"):
@@ -7244,18 +8622,209 @@ class MainWindow(QMainWindow):
         hidden_selected = sum(
             1 for i, f in enumerate(flags)
             if not f and i < plan.total and plan.items[i].selected)
-        self.plan_counts_label.setText(
-            f"计划 {plan.total}｜可见 {visible}｜已勾选 {plan.selected_count}"
-            f"｜隐藏但仍勾选 {hidden_selected}")
+        pending = sum(1 for item in plan.items if item.direction == "待定")
         pending_amb = sum(1 for i in plan.items if getattr(i, "ambiguity", None))
         skipped = sum(1 for i in plan.items if getattr(i, "skipped", False))
-        move_count = plan.selected_count
-        if hasattr(self, "impact_label"):
+        counts = [f"计划 {plan.total} 项"]
+        if visible != plan.total:
+            counts.append(f"可见 {visible} 项")
+        if pending:
+            counts.append(f"待定 {pending} 项")
+        if pending_amb:
+            counts.append(f"待确认 {pending_amb} 项")
+        if hidden_selected:
+            counts.append(f"隐藏但仍勾选 {hidden_selected} 项")
+        self.plan_counts_label.setText("  ·  ".join(counts))
+        if self.plan_counts_label.property("hiddenSelection") != bool(hidden_selected):
+            self.plan_counts_label.setProperty("hiddenSelection", bool(hidden_selected))
+            self.plan_counts_label.style().unpolish(self.plan_counts_label)
+            self.plan_counts_label.style().polish(self.plan_counts_label)
+            self.plan_counts_label.update()
+        selected = plan.selected_count
+        if selected > 0:
             self.impact_label.setText(
-                f"将移动 {move_count}｜跳过 {plan.total - move_count}"
-                + (f"｜待确认歧义 {pending_amb}" if pending_amb else "")
-                + (f"｜已跳过 {skipped}" if skipped else ""))
+                f"将移动 {selected} 项"
+                + (f" · 已跳过 {skipped} 项" if skipped else ""))
+        else:
+            # 首用兜底：0 项可整理要说清「不是按钮坏了」，并把出路写在旁边。
+            self.impact_label.setText(
+                "将移动 0 项 · 没有可移动的文件"
+                + (f" · 已跳过 {skipped} 项" if skipped else ""))
+        self.btn_execute.setText(
+            f"整理这 {selected} 个文件" if selected > 0 else "开始整理")
+        visible_selected = sum(
+            1 for i, flag in enumerate(flags)
+            if flag and i < plan.total and plan.items[i].selected)
+        self._update_scope_hint(plan, selected, visible_selected)
+        self._update_plan_summary(plan, selected)
+        self._refresh_group_bar(plan)
         self._sync_header_select_all()
+
+    def _update_scope_hint(self, plan, selected: int,
+                           visible_selected: int) -> None:
+        """筛选后提前说清完整操作范围：会移动多少、当前显示多少。"""
+        if not hasattr(self, "scope_hint_row"):
+            return
+        if selected <= 0 or visible_selected >= selected:
+            self.scope_hint_row.hide()
+            return
+        self.scope_hint_label.setText(
+            f"本次将移动 {selected} 个文件，当前显示其中 {visible_selected} 个。"
+            f"确认时会按全部 {selected} 个执行。")
+        self.btn_show_selected.setText(f"查看这 {selected} 个")
+        self.scope_hint_row.show()
+
+    def _reveal_all_selected(self) -> bool:
+        """去掉筛选和折叠，把这次会移动的文件完整显示出来。"""
+        if self._close_pending or self._closing:
+            return False
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return False
+        if hasattr(self, "plan_search"):
+            self._clear_plan_filters()
+        if self._collapsed_groups:
+            self._collapsed_groups.clear()
+            for key, button in self._group_buttons.items():
+                button.blockSignals(True)
+                button.setChecked(True)
+                button.blockSignals(False)
+            self._apply_plan_filters()
+        rows = [i for i, item in enumerate(plan.items) if item.selected]
+        if rows:
+            self._reveal_plan_row(rows[0])
+        self.statusBar().showMessage(
+            f"已显示本次会移动的全部 {plan.selected_count} 个文件；"
+            "确认时会按全部执行。")
+        return True
+
+    def _update_plan_summary(self, plan, selected: int):
+        """预览上方一行：来源、实际整理到哪、文件现在是否还在原处。"""
+        if not hasattr(self, "plan_summary_label"):
+            return
+        root = plan.root or self.path_edit.text().strip()
+        if getattr(plan, "target_root", ""):
+            target_root = plan_target_base(plan)
+        else:
+            target_root = os.path.join(root, TARGET_ROOT) if root else TARGET_ROOT
+        if self._plan_scope == "intake":
+            scope = "范围：待整理清单"
+        else:
+            scope = "范围：整个文件夹"
+        self.plan_summary_label.setText(
+            f"来源：{root or '未选择'}　整理到：{target_root}\n"
+            f"{scope}　目前文件还在原处，确认之前不会移动。")
+        self.plan_summary_label.setToolTip(
+            f"来源文件夹：\n{root}\n\n这次整理的实际目标根目录：\n{target_root}")
+        self.plan_summary_label.show()
+
+    def _clear_group_bar(self):
+        if not hasattr(self, "group_flow"):
+            return
+        for key, button in list(getattr(self, "_group_buttons", {}).items()):
+            self.group_flow.removeWidget(button)
+            button.deleteLater()
+        self._group_buttons = {}
+        self._group_specs = {}
+        self._group_order = []
+        self._collapsed_groups = set()
+        self._row_group_keys = []
+        self.group_host.hide()
+
+    def _refresh_group_bar(self, plan):
+        """按最终去向重建分组条；只在界面上折叠，不碰勾选。"""
+        if not hasattr(self, "group_flow"):
+            return
+        if plan is None or not self._plan_valid or plan.total <= 0:
+            self._clear_group_bar()
+            return
+        groups = build_groups(plan)
+        row_keys = [""] * plan.total
+        for spec in groups:
+            for index in spec.item_indexes:
+                if 0 <= index < plan.total:
+                    row_keys[index] = spec.key
+        membership_changed = row_keys != self._row_group_keys
+        self._row_group_keys = row_keys
+        self._group_specs = {spec.key: spec for spec in groups}
+        self._group_order = [spec.key for spec in groups]
+        for key in list(self._group_buttons):
+            if key not in self._group_specs:
+                button = self._group_buttons.pop(key)
+                self.group_flow.removeWidget(button)
+                button.deleteLater()
+                self._collapsed_groups.discard(key)
+        stylesheet = (
+            f"QPushButton{{font-size:12px;padding:3px 10px;background:#FFFFFF;"
+            f"border:1px solid {PREVIEW_LINE};border-radius:9px;"
+            f"color:{PREVIEW_INK};}}"
+            f"QPushButton:hover{{background:{PREVIEW_TINT};}}"
+            f"QPushButton:checked{{background:{PREVIEW_TINT};"
+            f"border-color:{PREVIEW_ACCENT};}}")
+        for spec in groups:
+            button = self._group_buttons.get(spec.key)
+            if button is None:
+                button = QPushButton(self.group_flow_host)
+                button.setCheckable(True)
+                button.setCursor(Qt.CursorShape.PointingHandCursor)
+                button.setStyleSheet(stylesheet)
+                button.clicked.connect(
+                    lambda checked, key=spec.key: self._on_group_toggled(
+                        key, bool(checked)))
+                self._group_buttons[spec.key] = button
+                self.group_flow.addWidget(button)
+            collapsed = spec.key in self._collapsed_groups
+            button.blockSignals(True)
+            button.setChecked(not collapsed)
+            button.blockSignals(False)
+            button.setText(spec.format_label())
+            button.setToolTip(
+                f"「{spec.label}」这一组共 {spec.count} 个文件。\n"
+                "点击折叠或展开这一组；只影响显示，不会改变任何勾选。")
+        # 分组顺序按「最终去向」的既有顺序走：新增的组不能因为创建得晚就排到末尾。
+        if list(self._group_buttons) != self._group_order:
+            for key in list(self._group_buttons):
+                self.group_flow.removeWidget(self._group_buttons[key])
+            for key in self._group_order:
+                self.group_flow.addWidget(self._group_buttons[key])
+        self.group_host.setVisible(bool(groups))
+        if membership_changed:
+            self._update_row_visibility()
+
+    def _on_group_toggled(self, key: str, expanded: bool):
+        if expanded:
+            self._collapsed_groups.discard(key)
+        else:
+            self._collapsed_groups.add(key)
+        self._apply_plan_filters()
+
+    def _set_all_groups_collapsed(self, collapsed: bool):
+        if not hasattr(self, "_group_order"):
+            return
+        if collapsed:
+            self._collapsed_groups = set(self._group_order)
+        else:
+            self._collapsed_groups = set()
+        for key, button in self._group_buttons.items():
+            button.blockSignals(True)
+            button.setChecked(key not in self._collapsed_groups)
+            button.blockSignals(False)
+        self._apply_plan_filters()
+
+    def _update_row_visibility(self):
+        """筛选、折叠都只影响显示；勾选与计划保持原样。"""
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return
+        flags = self._visible_flags
+        if len(flags) != plan.total:
+            flags = [True] * plan.total
+        row_keys = self._row_group_keys
+        if len(row_keys) != plan.total:
+            row_keys = [""] * plan.total
+        for row, ok in enumerate(flags):
+            hidden = not ok or row_keys[row] in self._collapsed_groups
+            self.table.setRowHidden(row, hidden)
 
     def _set_visible_checked(self, value, invert: bool = False):
         if (self._close_pending or self._closing
@@ -7689,7 +9258,7 @@ class MainWindow(QMainWindow):
             "plan" if plan is not None else "scan")
 
     def _set_button_role(self, btn, role: str):
-        """同一时刻只把下一步操作标成印章红主按钮。"""
+        """同一时刻只突出当前可用的下一步操作。"""
         if (btn.property("role") or "") == role:
             return
         btn.setProperty("role", role)
@@ -7746,18 +9315,16 @@ class MainWindow(QMainWindow):
         if any(chip is None for chip in chips):
             return
         for index, chip in enumerate(chips, start=1):
-            if index == current:
-                chip.setStyleSheet(
-                    f"color:#FFF8F6;background:{RIBBON};border-radius:2px;"
-                    "padding:5px 12px;font-weight:700;")
-            elif index < current:
-                chip.setStyleSheet(
-                    f"color:{STAMP};background:{STAMP_SOFT};border-radius:2px;"
-                    "padding:5px 12px;font-weight:650;")
-            else:
-                chip.setStyleSheet(
-                    f"color:{MUTE};background:{PAPER_DEEP};border-radius:2px;"
-                    "padding:5px 12px;font-weight:500;")
+            active = index == current
+            if chip.property("currentStep") == active:
+                continue
+            chip.setProperty("currentStep", active)
+            chip.setAccessibleDescription("当前步骤" if active else "")
+            chip.setStyleSheet(
+                f"color:{PREVIEW_ACCENT if active else PREVIEW_MUTED};"
+                f"background:{PREVIEW_TINT if active else 'transparent'};"
+                f"font-weight:{700 if active else 500};"
+                "border-radius:5px;padding:4px 8px;")
 
     def _sync_home_focus(self):
         """没有有效预览时，给选目录、扫描和进度留出空间。"""
@@ -7772,17 +9339,54 @@ class MainWindow(QMainWindow):
         self.btn_scan.setText("重新扫描" if self._full_scan_result is not None else "扫描")
         self.home_empty.setVisible(not has_rows)
         self.home_empty_title.setVisible(not has_plan and not busy)
+        # 新手主线的主操作：没选来源时选文件夹；选好后先看预览。
+        home_action = getattr(self, "btn_home_primary", None)
+        if home_action is not None:
+            raw = path.rstrip("\\/")
+            name = os.path.basename(raw) or raw
+            if has_folder and not busy:
+                home_action.setText("先看预览")
+                home_action.setToolTip(
+                    f"扫描「{name}」，先看文件会放到哪里，确认后才移动。")
+                home_action.setAccessibleName(f"先看「{name}」的整理预览")
+            else:
+                home_action.setText("选择文件夹")
+                home_action.setToolTip(
+                    "选一个文件夹，先看预览再决定要不要移动。\n"
+                    "也可以直接把文件夹拖进窗口。")
+                home_action.setAccessibleName("选择要整理的文件夹")
+            home_action.setEnabled(not busy)
+        for widget in (getattr(self, "home_empty_subtitle", None),
+                       home_action,
+                       getattr(self, "home_empty_hint", None)):
+            if widget is not None:
+                widget.setVisible(not busy and not has_plan)
         if not has_plan and not busy:
+            subtitle = getattr(self, "home_empty_subtitle", None)
             if has_folder:
                 raw = path.rstrip("\\/")
-                self.home_empty_title.setText(f"扫描「{os.path.basename(raw) or raw}」")
+                name = os.path.basename(raw) or raw
+                self.home_empty_title.setText(f"扫描「{name}」")
+                if subtitle is not None:
+                    subtitle.setText(f"{PROMISE_SENTENCE}现在文件都还在原处。")
             else:
-                self.home_empty_title.setText("先预览文件去向，确认后再移动。")
+                self.home_empty_title.setText(PROMISE_SENTENCE)
+                if subtitle is not None:
+                    subtitle.setText(
+                        "选好文件夹后，先看每个文件会整理到哪里；确认之后才移动。")
         self.classifying_bar.setVisible(has_folder)
-        self.config_label.setVisible(has_folder)
+        details_open = self.btn_preview_details.isChecked() or bool(self._config_error)
+        self.btn_preview_details.setArrowType(
+            Qt.ArrowType.DownArrow if details_open else Qt.ArrowType.RightArrow)
+        self.preview_details.setVisible(has_folder and details_open)
         for control in (self.filter_host, self.table, self.plan_counts_label,
-                        self.impact_label, self.btn_execute):
-            control.setVisible(has_rows)
+                        self.impact_label, self.btn_execute,
+                        getattr(self, "plan_summary_label", None),
+                        getattr(self, "group_host", None)):
+            if control is not None:
+                control.setVisible(has_rows)
+        self.preview_footer.setVisible(has_rows or not self.btn_cancel.isHidden())
+        self.statusBar().setVisible(not (busy or has_rows))
 
     def _mark_next_action(self):
         has_folder = bool(self.path_edit.text().strip())
@@ -7840,6 +9444,7 @@ class MainWindow(QMainWindow):
             self._sync_intake_label()
             self._refresh_plan_hint()
             self._update_inspector()
+            self._sync_contextual_guide()
             return
 
         # 历史页面是只读视图，有数据库即可查看；
@@ -7919,6 +9524,7 @@ class MainWindow(QMainWindow):
         self._sync_intake_label()
         self._refresh_plan_hint()
         self._update_inspector()
+        self._sync_contextual_guide()
 
     def _empty_plan_text(self) -> str:
         scan = self.scan_result
@@ -7933,38 +9539,85 @@ class MainWindow(QMainWindow):
         plan = self.current_plan if self._plan_valid else None
         if plan is None:
             label.hide()
+            self._refresh_rescue_button()
             return
         if plan.total == 0:
             label.setText(self._empty_plan_text())
             label.show()
+            self._refresh_rescue_button()
             return
-        pending = sum(1 for item in plan.items if (item.direction or "") == "待定")
-        unselected = plan.total - plan.selected_count
-        if pending or unselected:
+        if plan.selected_count == 0:
+            # 首用兜底：默认分类方式（按方向/学期）在没配置时会把文件都判成
+            # 「待定」，主按钮直接禁用。这里解释原因，并给一条一键出路。
             label.setText(
-                f"未分类 {pending}，已选 {plan.selected_count} / {plan.total}。"
-                "未勾选的不会移动。")
+                "这次没有可移动的文件：文件可能已经在合适的位置，或分类方式"
+                "还没配置。可以点「换成分类型整理」再看一次预览，"
+                "也可以直接勾选要移动的文件。")
+            label.show()
+            self._refresh_rescue_button()
+            return
+        if len(self._visible_flags) == plan.total and not any(self._visible_flags):
+            label.setText("没有符合筛选条件的文件。")
             label.show()
         else:
             label.hide()
+        self._refresh_rescue_button()
+
+    def _refresh_rescue_button(self):
+        """0 项可整理时，只有当前不是「按类型」且确实有扫描结果才给一键切换。"""
+        button = getattr(self, "btn_plan_rescue", None)
+        if button is None:
+            return
+        plan = self.current_plan if self._plan_valid else None
+        mode = ""
+        if hasattr(self, "mode_combo"):
+            mode = self.mode_combo.currentData() or ""
+        show = (
+            plan is not None
+            and plan.selected_count == 0
+            and mode != MODE_BY_TYPE
+            and self.scan_result is not None
+            and not (self._working or self._plan_working)
+        )
+        button.setVisible(show)
+
+    def _rescue_plan_by_type(self):
+        """首用兜底：默认分类方式出 0 项时，一键改成按文件类型再看预览。"""
+        if self._closing or self._close_pending or self._working \
+                or self._plan_working:
+            return
+        if self.scan_result is None or not hasattr(self, "mode_combo"):
+            return
+        index = self.mode_combo.findData(MODE_BY_TYPE)
+        if index < 0:
+            return
+        if self.mode_combo.currentIndex() != index:
+            self.mode_combo.blockSignals(True)
+            self.mode_combo.setCurrentIndex(index)
+            self.mode_combo.blockSignals(False)
+            self._update_config_label()
+        self.statusBar().showMessage("已改成按文件类型分类，正在重新生成预览……")
+        self._generate_and_show_plan()
 
     def _plan_row_status(self, item) -> str:
-        if item.conflict_with_existing:
-            return "将改名"
+        # 状态要说明「这次会不会移动、为什么」，所以「不移动」的判断先于冲突：
+        # 已经取消勾选/跳过的行不会再改目标名，不能还提示「将改名」。
         if getattr(item, "skipped", False):
             return "已跳过"
         if getattr(item, "ambiguity", None):
             return "待确认"
         if getattr(item, "user_resolved", False):
             return "已改选"
-        if item.is_manual_overridden:
-            return "手动修正"
         if (item.direction or "") == "待定":
             return "待定"
-        if not item.selected and "默认不移动" in (item.rule_applied or ""):
-            return "留在原处"
         if not item.selected:
+            if "默认不移动" in (item.rule_applied or ""):
+                return "留在原处"
             return "未勾选"
+        if item.conflict_with_existing:
+            return "将改名"
+        if item.is_manual_overridden:
+            return "手动修正"
         return "将移动"
 
     def _refresh_undo_button_label(self):
@@ -7999,11 +9652,26 @@ class MainWindow(QMainWindow):
                   self.btn_select_visible, self.btn_deselect_visible,
                   self.btn_invert_visible, self.btn_target_tree):
             w.setEnabled(bool(enabled))
-        # S3 / guia F-07：忙碌时表格与行内勾选框都不可改；
-        # 计划失效（但空闲）时表格仍可滚动查看。
+        # 忙碌时预览仍可滚动；勾选和筛选停用，避免改到正在计算的计划。
         busy = (self._working or self._plan_working
                 or self._close_pending or self._closing)
-        self.table.setEnabled(not busy)
+        self._preview_inputs_locked = busy or not bool(enabled)
+        self.table.setEnabled(True)
+        self._sync_preview_checks()
+
+    def _sync_preview_checks(self):
+        locked = bool(getattr(self, "_preview_inputs_locked", False))
+        for row in range(self.table.rowCount()):
+            cell = self.table.cellWidget(row, 0)
+            if cell is None:
+                continue
+            cb = cell.findChild(QCheckBox)
+            if cb is None:
+                continue
+            if "手动保护" in (cb.toolTip() or ""):
+                cb.setEnabled(False)
+                continue
+            cb.setEnabled(not locked)
 
     # ============== 执行 & 撤销 ==============
 
@@ -8114,6 +9782,7 @@ class MainWindow(QMainWindow):
             self.btn_cancel.hide()
             self.btn_cancel.setEnabled(False)
         self._mark_next_action()
+        self._refresh_task_banner()
 
     def _tick_busy(self):
         """S3 / guia F-26：等待期间显示任务名与已等待时长，证明程序还活着。"""
@@ -8132,6 +9801,392 @@ class MainWindow(QMainWindow):
         else:
             label = TASK_KIND_LABELS.get(self.task.kind or "", "任务")
             self.progress_label.setText(f"{label}中 · 已等 {elapsed}s")
+        self._refresh_task_banner()
+
+    def _refresh_task_banner(self):
+        if not hasattr(self, "task_headline"):
+            return
+        now = time.monotonic()
+        self.task.ledger.note_ui(now)
+        view = self.task.ledger.view()
+        head, detail = render_status(view, now)
+        self.task_headline.setText(head)
+        self.task_detail.setText(detail)
+        self.task_banner.setVisible(view.has_task)
+        show_cancel = bool(view.running and view.cancelable and not self._close_pending)
+        self.btn_task_cancel_inline.setVisible(show_cancel)
+        if view.cancel_state == "requested":
+            self.btn_task_cancel_inline.setEnabled(False)
+            self.btn_task_cancel_inline.setText("正在取消")
+        else:
+            self.btn_task_cancel_inline.setEnabled(True)
+            self.btn_task_cancel_inline.setText("请求取消")
+
+    def _show_companion(self, attr: str, factory):
+        dlg = getattr(self, attr, None)
+        if dlg is None:
+            dlg = factory()
+            setattr(self, attr, dlg)
+        modal = QApplication.activeModalWidget()
+        parent = modal if modal is not None and modal is not self else self
+        if dlg.parent() is not parent:
+            dlg.setParent(parent, Qt.WindowType.Window)
+        dlg.setModal(False)
+        if parent is not self and hasattr(parent, "finished"):
+            def restore(parent=parent, dlg=dlg):
+                if dlg.parent() is parent:
+                    dlg.setParent(self, Qt.WindowType.Window)
+                    dlg.hide()
+            parent.finished.connect(restore)
+        if hasattr(dlg, "refresh"):
+            dlg.refresh()
+        elif hasattr(dlg, "refresh_status"):
+            dlg.refresh_status()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def on_show_task_status(self):
+        from task_status_dialog import TaskStatusDialog
+        return self._show_companion("_task_status_dialog", lambda: TaskStatusDialog(self))
+
+    def on_global_assistant(self):
+        from assistant_dialog import AssistantDialog
+        return self._show_companion("_assistant_dialog", lambda: AssistantDialog(self))
+
+    def task_diagnostic(self) -> str:
+        import platform
+        return diagnostic_summary(
+            self.task.ledger.view(),
+            commit=source_commit(),
+            system=platform.platform(),
+            now=time.monotonic(),
+        )
+
+    def assistant_space_id(self) -> str:
+        root = self.path_edit.text().strip() if hasattr(self, "path_edit") else ""
+        if not root or not os.path.isdir(root):
+            return ""
+        try:
+            from index_store import IndexStore
+            store = IndexStore()
+            try:
+                spec = store.find_space_by_root(root)
+            finally:
+                store.close()
+            if spec is not None and getattr(spec, "space_id", ""):
+                return spec.space_id
+        except Exception:
+            pass
+        return "space:" + os.path.normcase(os.path.realpath(root))
+
+    def assistant_config_version(self) -> int:
+        return int(getattr(self, "_assistant_config_version", 0))
+
+    def assistant_settings(self):
+        return getattr(self, "_ai_settings", None)
+
+    def assistant_index_store(self):
+        root = self.path_edit.text().strip() if hasattr(self, "path_edit") else ""
+        if not root:
+            return None
+        try:
+            from index_store import IndexStore
+            store = IndexStore()
+        except Exception:
+            return None
+        try:
+            spec = store.find_space_by_root(root)
+        except Exception:
+            store.close()
+            return None
+        if spec is None:
+            store.close()
+            return None
+        return store
+
+    def assistant_scan_names(self):
+        result = getattr(self, "scan_result", None)
+        if result is not None:
+            return [entry.rel_path for entry in getattr(result, "files", []) or []]
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None:
+            return []
+        return [item.file.rel_path for item in plan.items]
+
+    def assistant_binding(self) -> dict:
+        from assistant_core import connection_id
+        return {
+            "space_id": self.assistant_space_id(),
+            "plan_seq": int(self._current_plan_seq if self._plan_valid else 0),
+            "plan_revision": int(getattr(self, "_plan_revision", 0) or 0),
+            "config_version": self.assistant_config_version(),
+            "connection_id": connection_id(getattr(self, "_ai_settings", None)),
+        }
+
+    def assistant_space_label(self) -> str:
+        root = self.path_edit.text().strip() if hasattr(self, "path_edit") else ""
+        if not root:
+            return "未选择"
+        return os.path.basename(os.path.normpath(root)) or root
+
+    def assistant_connection_label(self) -> str:
+        from assistant_core import connection_label
+        return connection_label(getattr(self, "_ai_settings", None))
+
+    def _assistant_record(self, item) -> dict:
+        return {
+            "file_id": item.file.rel_path,
+            "rel_path": item.file.rel_path,
+            "name": item.file.filename,
+            "size": int(item.file.size or 0),
+            "mtime_ns": int(getattr(item.file, "mtime_ns", 0) or 0),
+            "target": item.target_rel_path,
+            "space_id": self.assistant_space_id(),
+            "direction": item.direction or "",
+            "semester": item.semester or "",
+            "category": item.category or "",
+            "inner_path": item.inner_path or "",
+            "rule": item.rule_applied or "",
+            "excerpt": (getattr(item, "content_text", "") or "")[:400],
+        }
+
+    def assistant_files(self):
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None or not hasattr(self, "table"):
+            return []
+        model = self.table.selectionModel()
+        rows = sorted({idx.row() for idx in model.selectedRows()}) if model else []
+        files = []
+        for row in rows:
+            if row >= len(plan.items):
+                continue
+            files.append(self._assistant_record(plan.items[row]))
+        return files
+
+    def assistant_candidate_files(self) -> list:
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None:
+            return []
+        return [self._assistant_record(item) for item in plan.items]
+
+    def assistant_pending_files(self) -> list:
+        pending = []
+        for item in self.assistant_candidate_files():
+            target = item.get("target") or ""
+            if item.get("direction") == "待定" or "待定" in target:
+                pending.append(item)
+        return pending
+
+    def assistant_catalog(self) -> list:
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is None:
+            return []
+        names = []
+        for item in plan.items:
+            for value in (item.category, item.course):
+                text = (value or "").strip()
+                if text and text != "待定" and text not in names:
+                    names.append(text)
+        return names
+
+    def _assistant_inside(self, rel_path: str) -> str:
+        root = self.path_edit.text().strip() if hasattr(self, "path_edit") else ""
+        if not root or not rel_path or rel_path.startswith(("/", "\\")) or ".." in rel_path.replace("\\", "/").split("/"):
+            return ""
+        root_real = os.path.realpath(root)
+        path = os.path.realpath(os.path.join(root_real, rel_path))
+        try:
+            if os.path.commonpath([root_real, path]) != root_real:
+                return ""
+        except ValueError:
+            return ""
+        return path
+
+    def assistant_excerpts(self, files: list) -> list:
+        excerpts = []
+        for item in files or []:
+            rel = item.get("rel_path") or item.get("file_id") or ""
+            file_id = item.get("file_id") or rel
+            excerpt = (item.get("excerpt") or "")[:400]
+            status = "预览里有摘录" if excerpt else ""
+            note = ""
+            path = self._assistant_inside(rel) if rel else ""
+            if not path and rel:
+                note = "路径不在当前空间，没有读取。"
+                status = "拒绝读取"
+            elif path and not excerpt:
+                if not os.path.isfile(path):
+                    note = "当前空间里找不到这个文件。"
+                    status = "找不到文件"
+                else:
+                    ext = os.path.splitext(path)[1].lower()
+                    if ext not in {".txt", ".md", ".csv", ".log"}:
+                        note = "这个格式没有在本地抽出正文。不能把它当成已经读过。"
+                        status = "无法解析正文"
+                    else:
+                        try:
+                            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                                excerpt = handle.read(400)
+                            status = "本地摘录"
+                        except OSError:
+                            note = "文件无法读取。"
+                            status = "无法读取"
+            if not status:
+                status = "没有正文证据"
+                note = note or "索引里没有这段的位置。"
+            excerpts.append({
+                "file_id": file_id,
+                "excerpt": excerpt,
+                "location": "正文开头" if excerpt else "",
+                "status": status,
+                "note": note,
+            })
+        return excerpts
+
+    def assistant_preview_texts(self) -> list:
+        """当前预览里已经能读到的短正文。只服务本空间，不代替索引。"""
+        rows = []
+        for item in self.assistant_candidate_files():
+            excerpt = item.get("excerpt") or ""
+            rel = item.get("rel_path") or ""
+            if not excerpt:
+                path = self._assistant_inside(rel)
+                ext = os.path.splitext(path)[1].lower() if path else ""
+                if path and ext in {".txt", ".md", ".csv", ".log"} and os.path.isfile(path):
+                    try:
+                        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                            excerpt = handle.read(800)
+                    except OSError:
+                        excerpt = ""
+            if excerpt:
+                rows.append({
+                    "rel_path": rel,
+                    "name": item.get("name") or rel,
+                    "text": excerpt,
+                    "space_id": item.get("space_id") or "",
+                })
+            if len(rows) >= 40:
+                break
+        return rows
+
+    def assistant_reveal(self, rel_path: str) -> str:
+        path = self._assistant_inside(rel_path)
+        if not path:
+            return "没有打开。这份路径不在当前空间里。"
+        plan = self.current_plan if getattr(self, "_plan_valid", False) else None
+        if plan is not None and hasattr(self, "table"):
+            for row, item in enumerate(plan.items):
+                if item.file.rel_path == rel_path:
+                    self.table.selectRow(row)
+                    self.table.scrollTo(self.table.model().index(row, 0))
+                    break
+        if not os.path.isfile(path):
+            return "当前空间里找不到这个文件，没有打开别的位置。"
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        self.raise_()
+        return f"已定位当前空间里的 {rel_path}"
+
+    def assistant_show_preview(self) -> str:
+        self.raise_()
+        self.activateWindow()
+        if hasattr(self, "table"):
+            self.table.setFocus()
+        return "已回到绿色预览。移动文件仍要在这里单独确认。"
+
+    def on_ai_review_pending(self):
+        if not self._ai_settings.ready():
+            if not self.on_ai_settings():
+                return
+        if not self._confirm_file_send():
+            return
+        dialog = self.on_global_assistant()
+        if hasattr(dialog, "start_review_pending"):
+            dialog.start_review_pending()
+
+    def on_ai_guide(self):
+        from ai_guide import AiGuideDialog
+        AiGuideDialog(self).exec()
+
+    def _notify_assistant_stale(self, reason: str) -> None:
+        dialog = getattr(self, "_assistant_dialog", None)
+        if dialog is not None and hasattr(dialog, "invalidate_pending"):
+            dialog.invalidate_pending(reason)
+
+    def assistant_navigate(self, action: str):
+        if action == "focus_mode" and hasattr(self, "mode_combo"):
+            self.mode_combo.setFocus()
+        elif action == "open_undo":
+            self.on_history()
+        elif action == "focus_scan" and hasattr(self, "btn_scan"):
+            self.btn_scan.setFocus()
+
+    def assistant_adopt(self, suggestions: list, binding: dict | None = None) -> str:
+        from plan_patch import (
+            OverrideParams, OverrideValidationError, apply_override_to_plan,
+            validate_override_params,
+        )
+        if not isinstance(binding, dict):
+            return "没有这次预览的确认信息，没有写入。"
+        current = self.assistant_binding()
+        for key in ("space_id", "plan_seq", "plan_revision", "config_version", "connection_id"):
+            if binding.get(key) != current.get(key):
+                return "范围或连接已经变了，旧建议不能采纳。请重新生成草案。"
+        plan = self.current_plan
+        if plan is None or not self._plan_valid:
+            return "当前没有可编辑的预览。"
+        if plan.mode != MODE_BY_DIRECTION_SEMESTER:
+            return "这次建议只在推荐模式的预览里采纳。"
+        stamps = {item.get("file_id"): item for item in binding.get("files") or []}
+        by_rel = {item.file.rel_path: item for item in plan.items}
+        prepared = []
+        for suggestion in suggestions:
+            file_id = suggestion.get("file_id")
+            stamp = stamps.get(file_id)
+            if stamp is None:
+                return "建议里有这次没有确认的文件，已整批拒绝。"
+            if stamp.get("space_id") != current["space_id"]:
+                return "建议属于另一个整理空间，已整批拒绝。"
+            rel = stamp.get("rel_path") or file_id
+            plan_item = by_rel.get(rel)
+            if plan_item is None:
+                return "不能用同名路径代替原来的文件，已整批拒绝。"
+            if int(plan_item.file.size or 0) != int(stamp.get("size") or 0):
+                return "原文件大小已经变了，旧建议不能采纳。"
+            if int(getattr(plan_item.file, "mtime_ns", 0) or 0) != int(stamp.get("mtime_ns") or 0):
+                return "原文件已经变了，旧建议不能采纳。"
+            if suggestion.get("direction") in {"", "待定"}:
+                continue
+            params = OverrideParams(
+                direction=suggestion.get("direction") or "",
+                semester=suggestion.get("semester") or "",
+                category=suggestion.get("category") or "",
+                inner_path=suggestion.get("inner_path") or "",
+                override_note=suggestion.get("reason") or "",
+            )
+            try:
+                params = validate_override_params(plan.mode, params)
+            except OverrideValidationError as exc:
+                return f"建议没有写入预览：{exc}"
+            prepared.append((plan_item.file.rel_path, params))
+        if not prepared:
+            return "这些项保持原位，预览没有改动。"
+        changed = 0
+        for rel, params in prepared:
+            try:
+                apply_override_to_plan(plan, rel, params)
+            except OverrideValidationError as exc:
+                return f"建议没有全部写入预览：{exc}"
+            changed += 1
+        self._populate_table(plan)
+        self._plan_revision = int(self._plan_revision) + 1
+        self._confirmed_revision = None
+        self._update_plan_counts()
+        self._update_button_states()
+        return f"已把 {changed} 条建议写进本次预览。执行前仍要单独确认。不会写入长期偏好。"
 
     def _set_working(self, working: bool, msg: str = ""):
         self._working = working
@@ -8213,6 +10268,13 @@ class MainWindow(QMainWindow):
                 "请先重新选择该目录并确认「核对恢复」，或撤销该批次后再开始新的整理。"
             )
             return
+
+        # 双根：执行前再校验一次目标（用户可能在预览期间把目标文件夹移走）。
+        if getattr(plan, "target_root", ""):
+            reason = validate_destination(plan.root, plan_target_base(plan))
+            if reason:
+                QMessageBox.warning(self, "整理到其他文件夹", reason)
+                return
 
         # 执行前确认（按全部勾选项统计；隐藏但仍勾选的项单独提醒）
         flags = self._visible_flags
@@ -8298,6 +10360,13 @@ class MainWindow(QMainWindow):
                 "正在取消：将在当前文件操作完成后停止……")
 
     def _on_execute_done(self, result):
+        # 先记下这批的真实目标根，供结果框「打开整理后的文件夹」使用（随后计划会被作废）。
+        done_plan = self.current_plan
+        plan_root = done_plan.root if done_plan is not None \
+            else self._current_root()
+        target_dir = plan_target_base(done_plan) if done_plan is not None else ""
+        if done_plan is None and plan_root:
+            target_dir = os.path.join(plan_root, TARGET_ROOT)
         # 文件已移动：范围守卫的快照与扫描结果都已不再代表磁盘现状，必须作废
         self._forget_scan_snapshot()
         if self._closing:
@@ -8308,6 +10377,8 @@ class MainWindow(QMainWindow):
         if self._storage is not None:
             self._import_learning_feedback(self._storage.display_root)
         self._discard_plan("整理已结束，本次预览已失效；如需再次整理请重新扫描生成预览")
+        if getattr(result, "moved", 0):
+            self._guide_organize_done = True
         # 刷新按钮状态（撤销现在应该可用）
         self._update_button_states()
 
@@ -8355,16 +10426,21 @@ class MainWindow(QMainWindow):
                 + "\n".join(result.errors[:20])
                 + ("\n…" if len(result.errors) > 20 else ""))
 
-        if result.failed > 0:
+        if result.failed > 0 and result.moved == 0:
             QMessageBox.warning(self, "归档盒", "\n".join(msg_lines))
             return
         if result.moved > 0 and not result.was_cancelled:
-            self._show_execute_success("\n".join(msg_lines))
+            # 部分失败（moved>0 且 failed>0）也走结果框：
+            # 「打开整理后的文件夹 / 按批次撤销 / 查看这批文件」都要在。
+            self._show_execute_success(
+                "\n".join(msg_lines), batch_id=result.batch_id,
+                target_dir=target_dir, batch_root=plan_root or "")
             return
         QMessageBox.information(self, "归档盒", "\n".join(msg_lines))
 
-    def _show_execute_success(self, text: str):
-        """整理成功不卡住主窗口，并可以直接撤销。"""
+    def _show_execute_success(self, text: str, batch_id: int = 0,
+                              target_dir: str = "", batch_root: str = ""):
+        """整理成功不卡住主窗口，并可以直接打开/撤销或按去向查看这批文件。"""
         previous = getattr(self, "_execute_result_box", None)
         if previous is not None:
             previous.close()
@@ -8375,15 +10451,67 @@ class MainWindow(QMainWindow):
         box.setWindowModality(Qt.WindowModality.NonModal)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         box.addButton("知道了", QMessageBox.ButtonRole.AcceptRole)
+        if target_dir and os.path.isdir(target_dir):
+            open_btn = box.addButton(
+                "打开整理后的文件夹", QMessageBox.ButtonRole.ActionRole)
+            open_btn.clicked.connect(
+                lambda _=False, path=target_dir: self._open_target_folder(path))
         undo_btn = box.addButton("按批次撤销", QMessageBox.ButtonRole.ActionRole)
         undo_btn.clicked.connect(lambda: self._undo_from_success(box))
+        if batch_id:
+            locate_btn = box.addButton(
+                "查看这批文件", QMessageBox.ButtonRole.ActionRole)
+            # 批次记录在来源根（双根时 target_dir 是另一个文件夹）；
+            # 单根结果框只传 target_dir 时仍按它推算。
+            locate_root = batch_root or (
+                os.path.dirname(target_dir) if target_dir else "")
+            locate_btn.clicked.connect(
+                lambda _=False, bid=batch_id, root=locate_root:
+                self._show_batch_locate(bid, root=root))
         box.finished.connect(self._drop_execute_result_box)
         self._execute_result_box = box
         box.show()
         box.raise_()
 
+    def _open_target_folder(self, path: str):
+        """结果框里的「打开整理后的文件夹」：打不开时把原因写进状态栏。"""
+        error = _reveal_in_file_manager(path)
+        if error:
+            self.statusBar().showMessage(error)
+
     def _drop_execute_result_box(self, *_):
         self._execute_result_box = None
+
+    def _show_batch_locate(self, batch_id: int, root: str = ""):
+        """按真实去向查看某一批文件；数据来自 history.db，重开窗口也一致。
+
+        root 由打开入口传入（结果框传当时的整理根），避免用户中途换了
+        文件夹后去别的空间的 history.db 里找这一批。
+        """
+        if self._closing or self._close_pending:
+            return
+        root = root or self._current_root()
+        if not root:
+            QMessageBox.information(
+                self, "归档盒", "请先选择整理根目录并完成一次整理后再查看。")
+            return
+        dialog = getattr(self, "_batch_locate_dialog", None)
+        if dialog is not None:
+            try:
+                dialog.close()
+            except Exception:
+                pass
+            self._batch_locate_dialog = None
+        try:
+            dialog = BatchLocateDialog(
+                root, batch_id, reveal=_reveal_in_file_manager, parent=self)
+        except Exception as exc:
+            QMessageBox.information(
+                self, "归档盒", f"这批文件的位置暂时打不开：{exc}")
+            return
+        self._batch_locate_dialog = dialog
+        dialog.show()
+        dialog.raise_()
 
     def _undo_from_success(self, box):
         box.close()
@@ -9162,6 +11290,13 @@ class MainWindow(QMainWindow):
             getter = getattr(consult_dialog, "running_workers", None)
             if callable(getter):
                 candidates.extend(getter())
+        library_dialog = getattr(self, "_library_dialog", None)
+        if library_dialog is not None:
+            getter = getattr(library_dialog, "running_workers", None)
+            if callable(getter):
+                candidates.extend(getter())
+            else:
+                candidates.append(getattr(library_dialog, "_worker", None))
         backup_dialog = getattr(self, "_backup_dialog", None)
         if backup_dialog is not None:
             getter = getattr(backup_dialog, "running_workers", None)
@@ -9169,6 +11304,9 @@ class MainWindow(QMainWindow):
                 candidates.extend(getter())
             else:
                 candidates.append(getattr(backup_dialog, "_worker", None))
+        jobs = getattr(self, "_assistant_jobs", None)
+        if jobs is not None:
+            candidates.extend(jobs.running_workers())
         candidates.extend(getattr(self, "_plan_workers", []) or [])
         candidates.extend(getattr(self, "_rule_preview_workers", []) or [])
         out, seen = [], set()
@@ -9184,6 +11322,9 @@ class MainWindow(QMainWindow):
         if watch is not None:
             watch.stop()
         if self._closing:
+            timer = getattr(self, "_folder_watch_timer", None)
+            if timer is not None:
+                timer.stop()
             event.accept()
             return
 
@@ -9236,9 +11377,13 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(200, self._retry_close)
             return
 
-        # 所有线程已结束，此时关闭数据库才安全
+        # 所有线程已结束，此时关闭数据库才安全。
+        # 先停掉监视定时器，避免窗口隐藏后定时器又启动 watchdog。
         self._closing = True
         self._close_pending = False
+        timer = getattr(self, "_folder_watch_timer", None)
+        if timer is not None:
+            timer.stop()
         self._close_child_windows()
         if self._storage is not None:
             try:
@@ -9252,7 +11397,8 @@ class MainWindow(QMainWindow):
         for attr in ("_history_dialog", "_intake_dialog", "_tree_dialog",
                      "_duplicate_dialog", "_recent_dialog", "_agent_dialog",
                      "_consult_dialog", "_folder_consult_dialog",
-                     "_index_dialog", "_search_dialog", "_backup_dialog"):
+                     "_index_dialog", "_search_dialog", "_backup_dialog",
+                     "_assistant_dialog", "_task_status_dialog"):
             dlg = getattr(self, attr, None)
             if dlg is None:
                 continue
@@ -9307,6 +11453,35 @@ def _checkbox_checked_url() -> str:
         )
         with open(path, "wb") as f:
             f.write(raw)
+    return path.replace("\\", "/")
+
+
+def _preview_checkbox_url(*, indeterminate: bool) -> str:
+    state = "mixed" if indeterminate else "checked"
+    path = os.path.join(tempfile.gettempdir(), f"archivebox-preview-{state}.png")
+    if not os.path.isfile(path):
+        image = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(PREVIEW_ACCENT))
+        painter.drawRoundedRect(1, 1, 30, 30, 6, 6)
+        mark = QPen(QColor("#FFFFFF"))
+        mark.setWidth(3)
+        mark.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(mark)
+        if indeterminate:
+            painter.drawLine(9, 16, 23, 16)
+        else:
+            painter.drawLine(8, 16, 14, 22)
+            painter.drawLine(14, 22, 24, 10)
+        painter.end()
+        output = QSaveFile(path)
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+            return _checkbox_checked_url() if not indeterminate else ""
+        if not image.save(output, "PNG") or not output.commit():
+            return _checkbox_checked_url() if not indeterminate else ""
     return path.replace("\\", "/")
 
 

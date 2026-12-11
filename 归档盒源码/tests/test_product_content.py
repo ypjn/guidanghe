@@ -25,6 +25,11 @@ SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+try:
+    from ._paths import symlinks_supported
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import symlinks_supported
+
 
 def _sha(path: str) -> str:
     digest = hashlib.sha256()
@@ -42,8 +47,11 @@ def _write(root: str, rel: str, text: str) -> str:
 
 
 def _pdf(path: str, pages: list[str], password: str = "") -> None:
-    from pypdf import PdfWriter
-    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    try:
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    except ImportError:
+        raise unittest.SkipTest("需要 pypdf：pip install pypdf")
 
     os.makedirs(os.path.dirname(path), exist_ok=True)
     writer = PdfWriter()
@@ -278,8 +286,12 @@ class ContentTests(unittest.TestCase):
         report = update_space(
             spec.space_id, store=store,
             limits=ContentLimits(max_chars=20, max_seconds=0, max_member_bytes=40))
-        self.assertTrue(any("秘密" in item or "Permission" in item or "权限" in item
-                            or "Operation not permitted" in item for item in report.errors))
+        # Windows 的 chmod 只切只读位，0o000 仍可读，造不出「无权限」；
+        # 这条只在 POSIX 上有意义。
+        if os.name != "nt":
+            self.assertTrue(any("秘密" in item or "Permission" in item or "权限" in item
+                                or "Operation not permitted" in item
+                                for item in report.errors))
         hidden = search_files(store, SearchQuery(text="LATEHIDDEN", scope="body"))
         self.assertEqual(hidden.hits, [])
         partial = store.conn.execute(
@@ -337,14 +349,16 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(
             _paths(search_files(store, SearchQuery(text="NEWTOKEN", scope="body")), "body"),
             {"race.txt"})
-        os.remove(path)
-        os.symlink(outside, path)
-        update_space(spec.space_id, store=store)
-        self.assertEqual(search_files(store, SearchQuery(text="SENTINELUNIQUE")).hits, [])
-        self.assertEqual(_sha(outside), outside_hash)
-        direct = extract_document(path, root)
-        self.assertEqual(direct.status, "failed")
-        self.assertEqual(direct.chunks, [])
+        if symlinks_supported():
+            os.remove(path)
+            os.symlink(outside, path)
+            update_space(spec.space_id, store=store)
+            self.assertEqual(
+                search_files(store, SearchQuery(text="SENTINELUNIQUE")).hits, [])
+            self.assertEqual(_sha(outside), outside_hash)
+            direct = extract_document(path, root)
+            self.assertEqual(direct.status, "failed")
+            self.assertEqual(direct.chunks, [])
 
     def test_pause_remove_rebuild_upgrade_and_query_safety(self):
         from content_search import search_files

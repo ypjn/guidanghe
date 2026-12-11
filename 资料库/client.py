@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import urllib.error
+import uuid
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -57,8 +59,12 @@ class LibraryClient:
         node_id: str,
         parent_id: str = "",
         name: str | None = None,
+        excerpt: list | None = None,
+        expected_sha256: str | None = None,
     ) -> CommitResult:
         planned = plan_file(path)
+        if expected_sha256 is not None and planned.whole_sha256 != expected_sha256:
+            raise LibraryError("读取期间文件变了，未上传")
         chunks = _read_blocks(path, planned.blocks)
         listing = self._json("POST", "/blocks/query", {"digests": [digest for digest, _size in planned.blocks]})
         missing = set(listing["missing"])
@@ -72,26 +78,39 @@ class LibraryClient:
                 {"Content-Type": "application/octet-stream"},
             )
         stat = os.stat(path)
-        result = self._json(
-            "POST",
-            "/nodes",
-            {
-                "device_id": self.device_id,
-                "node_id": node_id,
-                "parent_id": parent_id,
-                "name": name or os.path.basename(path),
-                "size": stat.st_size,
-                "mtime_ns": stat.st_mtime_ns,
-                "whole_sha256": planned.whole_sha256,
-                "blocks": [{"digest": digest, "size": size} for digest, size in planned.blocks],
-            },
-        )
+        body = {
+            "device_id": self.device_id,
+            "node_id": node_id,
+            "parent_id": parent_id,
+            "name": name or os.path.basename(path),
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+            "whole_sha256": planned.whole_sha256,
+            "blocks": [{"digest": digest, "size": size} for digest, size in planned.blocks],
+        }
+        if excerpt:
+            body["excerpt"] = excerpt
+        result = self._json("POST", "/nodes", body)
         return CommitResult(
             int(result["rev"]),
             bool(result["conflict"]),
             str(result["content_id"]),
             bool(result["created"]),
         )
+
+    def fetch_excerpt(self, content_id: str) -> list[dict]:
+        """没有摘录时返回空列表。网络错误仍然抛出。"""
+        try:
+            body = self._json(
+                "GET", "/contents/" + urllib.parse.quote(content_id, safe="") + "/excerpt")
+        except LibraryError as exc:
+            if " -> 404 " in str(exc):
+                return []
+            raise
+        chunks = body.get("chunks")
+        if not isinstance(chunks, list):
+            return []
+        return [item for item in chunks if isinstance(item, dict)]
 
     def choose(self, node_id: str, content_id: str) -> CommitResult:
         """冲突时选定一份内容。另一份仍留在库里，直到这次选择写入。"""
@@ -109,13 +128,17 @@ class LibraryClient:
 
     def download_content(self, content_id: str, dest: str) -> None:
         found = self._json("GET", "/contents/" + urllib.parse.quote(content_id, safe=""))
-        if os.path.exists(dest):
-            if sha256_file(dest) == content_id:
+        if os.path.lexists(dest):
+            if os.path.isfile(dest) and not os.path.islink(dest) and sha256_file(dest) == content_id:
                 return
             raise LibraryError("目标已有不同内容，未覆盖")
-        partial = dest + ".partial"
+        parent = os.path.dirname(os.path.abspath(dest)) or "."
+        os.makedirs(parent, exist_ok=True)
+        owned: tuple[int, str] | None = None
         try:
-            with open(partial, "wb") as handle:
+            owned = _exclusive_partial(parent)
+            fd, staging = owned
+            with os.fdopen(fd, "wb") as handle:
                 for block in found["blocks"]:
                     _status, data = self._open("GET", "/blocks/" + block["digest"])
                     if len(data) != int(block["size"]) or hashlib.sha256(data).hexdigest() != block["digest"]:
@@ -123,19 +146,21 @@ class LibraryClient:
                     handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            if sha256_file(partial) != content_id:
+            if sha256_file(staging) != content_id:
                 raise LibraryError("取回的正文和内容摘要不一致")
-            if os.path.exists(dest):
-                if sha256_file(dest) != content_id:
+            if os.path.lexists(dest):
+                if not (os.path.isfile(dest) and not os.path.islink(dest) and sha256_file(dest) == content_id):
                     raise LibraryError("目标已有不同内容，未覆盖")
                 return
-            os.replace(partial, dest)
+            _publish_download(staging, dest)
         finally:
-            if os.path.exists(partial):
-                try:
-                    os.remove(partial)
-                except OSError:
-                    pass
+            if owned is not None:
+                staging = owned[1]
+                if os.path.lexists(staging) and os.path.abspath(staging) != os.path.abspath(dest):
+                    try:
+                        os.remove(staging)
+                    except OSError:
+                        pass
 
     def pull(self, since: int, wait: int = 0) -> list[Change]:
         body = self._json("GET", f"/changes?since={since}&wait={wait}")
@@ -225,6 +250,39 @@ class LibraryClient:
             raise LibraryError(str(exc.reason)) from exc
         except OSError as exc:
             raise LibraryError(str(exc)) from exc
+
+
+def _exclusive_partial(directory: str) -> tuple[int, str]:
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    for _ in range(8):
+        path = os.path.join(directory, f".archivebox-{uuid.uuid4().hex}.partial")
+        try:
+            return os.open(path, flags, 0o600), path
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            if exc.errno == errno.EEXIST:
+                continue
+            raise
+    raise LibraryError("不能在目标文件夹建立独占的临时文件")
+
+
+def _publish_download(staging: str, dest: str) -> None:
+    if os.path.lexists(dest):
+        raise LibraryError("目标已有不同内容，未覆盖")
+    if os.name == "nt":
+        os.rename(staging, dest)
+        return
+    try:
+        os.link(staging, dest)
+    except OSError as exc:
+        if exc.errno == errno.EEXIST:
+            raise LibraryError("目标已有不同内容，未覆盖") from exc
+        if exc.errno in {
+            errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", 45),
+        }:
+            raise LibraryError("这个卷不能在不覆盖的前提下提交文件，请另选目的地") from exc
+        raise
 
 
 def _read_blocks(path: str, blocks: tuple[tuple[str, int], ...]) -> list[bytes]:

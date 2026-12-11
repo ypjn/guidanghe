@@ -22,3 +22,9 @@ ai.bundled.json
 *.pem
 *.key
 *.p12
+
+# 测试历史遗留的临时目录（历史污染，见 .tmp/audit 说明）
+Temp/
+
+# 源码模式运行时启动日志（默认写到包根，用 ARCHIVEBOX_LOG_DIR 可改）
+归档盒源码/启动日志.txt

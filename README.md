@@ -1,6 +1,8 @@
 # 归档盒
 
-本地桌面文件整理工具，当前版本 **V1.8.3（1.8.3）**。用 Python、PySide6 和 SQLite。默认离线：不调用付费接口，不上传文件正文，也不做云盘。
+[![tests](https://github.com/ypjn/guidanghe/actions/workflows/tests.yml/badge.svg)](https://github.com/ypjn/guidanghe/actions/workflows/tests.yml)
+
+本地桌面文件整理工具，当前开发版本 **V1.8.4-dev（1.8.4-dev）**，对外发布版为 V1.8.3。用 Python、PySide6 和 SQLite。默认离线：不调用付费接口，不上传文件正文，也不做云盘。
 
 选一个文件夹后，可以预览整理方案，确认后才移动文件。每次移动都有历史，可以撤销。模型和建议只生成方案，文件变更仍然走预览、确认、执行和撤销。
 
@@ -8,23 +10,27 @@
 
 产品页：[https://guidanghe.apps.grok.bot/](https://guidanghe.apps.grok.bot/)（源码在仓库 `website/`）。Mac 与 Windows **不是同一套安装包**。
 
+2026-12-11 在 Windows 上按提交 `5f98879c` 重新打了两只免安装包，并用 `打包/accept_windows_app.ps1` 验收通过（imports、整理、撤销、学习建议、备份、升级、离屏窗口）。这台机器打不出 macOS DMG，Apple 芯片包仍是 1.8.3。
+
 | 平台 | 形态 | 获取 |
 | --- | --- | --- |
-| **Windows x64** | 免安装 ZIP（解压后双击 `归档盒.exe`） | [归档盒-1.8.3-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.3/guidanghe-1.8.3-windows-x64.zip) |
-| **macOS Apple 芯片** | `.app` + 只读 DMG | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261204/guidanghe-1.8.3-20261204-macos-arm64.dmg) |
+| **Windows x64 标准包** | 免安装 ZIP，约 263 MB。界面和 PDF 可复制文字。不含监视、扫描渲染、OCR | [guidanghe-1.8.4-dev-windows-x64.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/guidanghe-1.8.4-dev-windows-x64.zip) |
+| **Windows x64 完整包** | 免安装 ZIP，约 378 MB。另含文件夹监视、扫描版 PDF 渲染、RapidOCR 和 Windows 系统文字识别，默认都关闭 | [guidanghe-1.8.4-dev-windows-x64-full.zip](https://github.com/ypjn/guidanghe/releases/download/v1.8.4-dev-20261211/guidanghe-1.8.4-dev-windows-x64-full.zip) |
+| **macOS Apple 芯片** | 1.8.3 的 `.app` + 只读 DMG，约 152 MB | [归档盒-1.8.3-macos-arm64.dmg](https://github.com/ypjn/guidanghe/releases/download/v1.8.3-20261205/guidanghe-1.8.3-20261205-macos-arm64.dmg) |
 
-发布页：[v1.8.3-20261204](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3-20261204)。Mac 安装镜像从提交 `9e5a840` 构建。Windows 免安装包仍是 [v1.8.3](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3) 里、从提交 `45eb2b4` 构建的那一只。
+Windows 发布页：[v1.8.4-dev-20261211](https://github.com/ypjn/guidanghe/releases/tag/v1.8.4-dev-20261211)。Mac 与更早的 Windows 包：[v1.8.3-20261205](https://github.com/ypjn/guidanghe/releases/tag/v1.8.3-20261205)（提交 `2bc8967`）。
 
 **SHA-256**
 
 ```
-58504af4d6531360dbae4f70fb51eec8ec52a8ab92d8b66e77f054d62c4dbe12  guidanghe-1.8.3-windows-x64.zip
-071a0927d1d3656e5d2ecaa0fa8f47f5e44c5d8cf128aef527ca95d8019b3ca3  guidanghe-1.8.3-20261204-macos-arm64.dmg
+19dc61753f347a5b66485d41172b2c5ce5eecab201011e68236e93e038f040f4  guidanghe-1.8.4-dev-windows-x64.zip
+e2433f1b41c1e6a1e3752f3ef2637282a64106963b6119e45b9c3038a50cb2c3  guidanghe-1.8.4-dev-windows-x64-full.zip
+d322c123c2a9e1ccf4f2e4c1adb73144157e51cb2eddff6328fa1fcce2e9a433  guidanghe-1.8.3-20261205-macos-arm64.dmg
 ```
 
-Windows 包约 91 MB，未签名，SmartScreen 可能提示未知发布者，请先对照哈希。Mac 包约 152 MB，是本机 ad-hoc 签名，没有 Apple 公证。
+两只 Windows 包都未签名，SmartScreen 可能提示未知发布者，请先对照哈希。Mac 包是本机 ad-hoc 签名，没有 Apple 公证。
 
-Windows 标准 ZIP 只带界面和 PDF 文字提取（PySide6 6.12.0、pypdf 6.4.0）。文件夹监视、扫描版 PDF 渲染和 RapidOCR 不在这个 ZIP 里。Mac 包包含这些组件，监视和扫描识别默认都不开。
+标准包依赖是 PySide6 6.12.0 和 pypdf 6.4.0。完整包再加 watchdog 7.1.1、pypdfium2 5.15.2、rapidocr 3.10.0、onnxruntime 1.31.1 和 Windows 系统文字识别组件。Mac 1.8.3 包包含监视和扫描识别，默认都不开。
 
 > **不做本地大模型**；AI 仅自备 API。
 
@@ -39,8 +45,8 @@ Windows 标准 ZIP 只带界面和 PDF 文字提取（PySide6 6.12.0、pypdf 6.4
 - 标题栏有 **AI 管家**，打开的是同一个顾问窗口。一句话查找仍在侧栏，整理和查找分开
 - 登记多个文件夹，做本地索引和增量更新
 - 在已登记的空间里按文件名和正文搜索，包括 PDF 里可复制的文字和中文
-- 勾选「识别图片文字」后，没有文字层的 PDF 最多渲染前 5 页再识别。Mac 包可以做；Windows 标准 ZIP 没有渲染组件
-- **文件夹监视**在「设置」里，默认关闭。打开后只提示当前空间有新文件，不自动移动。Windows 标准 ZIP 没有这个组件
+- 勾选「识别图片文字」后，没有文字层的 PDF 最多渲染前 5 页再识别。Mac 包和 Windows 完整包可以做；Windows 标准包没有渲染组件
+- **文件夹监视**在「设置」里，默认关闭。打开后只提示当前空间有新文件，不自动移动。Windows 标准包没有这个组件，完整包有
 - 受保护的项目可以只读纳入索引，但不会因此被移动
 - 本地版本备份与恢复到新空目录
 
@@ -56,7 +62,7 @@ Windows 标准 ZIP 只带界面和 PDF 文字提取（PySide6 6.12.0、pypdf 6.4
 | 验收 | `打包/accept_mac_app.sh` | `打包/accept_windows_app.ps1`（与 Mac 同一组产品命令） |
 | 运行时 | PyInstaller 冻结应用 | 嵌入式 Python + Go 启动器 `归档盒.exe` |
 | 签名 | 本地 ad-hoc；开发者签名/公证未做 | 未签名 |
-| OCR | 系统 Vision；扫描版 PDF 用 pypdfium2 | 标准 ZIP 不含 OCR 与扫描渲染 |
+| OCR | 系统 Vision；扫描版 PDF 用 pypdfium2 | 标准包不含。完整包含 RapidOCR、系统文字识别和 pypdfium2 |
 | 用户数据 | `~/Library/Application Support/归档盒`、`~/Library/Logs/归档盒` | `%APPDATA%\归档盒`、`%LOCALAPPDATA%\归档盒` |
 
 源码与业务逻辑同一套；**分发物、依赖裁剪和系统对接分开维护**。细节见 [打包/构建说明.md](打包/构建说明.md)。
@@ -98,16 +104,33 @@ cd 归档盒源码
 
 ## 测试
 
-在 `归档盒源码` 目录下执行。界面测试使用离屏 Qt。
+在仓库根目录执行，一条命令、一个退出码。每个测试文件跑在独立子进程里，界面测试自动使用离屏 Qt。
 
 ```sh
-QT_QPA_PLATFORM=offscreen ../.venv/bin/python -m unittest discover -s tests -p 'test_product_*.py' -v
+./scripts/test.sh              # 日常回归：跳过慢测，单文件超时 120s
+./scripts/test.sh --slow       # 发版前：含 10k/50k 索引规模测试
+./scripts/test.sh -k preview   # 只跑文件名含 preview 的模块
 ```
+
+Windows 上不依赖 bash，用同一个跨平台入口：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_tests.py
+```
+
+`scripts/test.sh` 只是 `scripts/run_tests.py` 的薄封装，两边行为一致。GitHub Actions 在 macOS 与 Windows 上各跑一遍（Windows 任务目前是观察状态，见 [交接单](docs/handoff/Windows-Linux-交接单.md)）。
+
+输出末尾一行 `文件：通过 N ｜ 失败 M ｜ 未接入 K    用例总数 T`，`M>0` 时退出码为 1。
+「未接入」是 unittest 下跑 0 个用例的文件；现在应为 0——早期用 `main()`/`check()` 写的历史脚本通过 `tests/_legacy_case.py` 以子进程方式接入，仍可单独 `python tests/<文件>.py` 运行并保留原来的逐项输出。
+
+用别的解释器时：`PYTHON=/path/to/python ./scripts/test.sh`，或 `python scripts/run_tests.py --python /path/to/python`。
+
+CI 在跑完测试后还会检查 `git status --porcelain` 是否为空：测试把产物写回被跟踪文件会立刻变红。
 
 AI 顾问全流程（假传输 + 截图证据）：
 
 ```sh
-QT_QPA_PLATFORM=offscreen ../.venv/bin/python tests/desktop_check_ai_consult_flow.py
+cd 归档盒源码 && QT_QPA_PLATFORM=offscreen python3 tests/desktop_check_ai_consult_flow.py
 ```
 
 更早的阶段测试仍在 `tests/` 里，文件名带阶段或日期。
@@ -116,17 +139,30 @@ QT_QPA_PLATFORM=offscreen ../.venv/bin/python tests/desktop_check_ai_consult_flo
 
 - **macOS（Apple 芯片）**：`打包/build_mac.sh` 生成 `.app` 和只读 DMG；解释器通过 `ARCHIVEBOX_BUILD_PYTHON` 传入。
 - **Windows x64**：`打包/build_windows.ps1` 生成免安装 ZIP。
+- 打包前会自动跑 `打包/check_release.py --strict`：正式版号必须先打 `v<版本>` 标签，避免出现「同一个版本号、多只包」。
 
 步骤、依赖和验收命令见 [打包/构建说明.md](打包/构建说明.md)。请使用本仓库最新提交重新构建；旧安装包可能不含搜索修复、备份、卷身份或 AI 顾问。Apple 开发者签名/公证与 Windows 代码签名都还没做。
 
 ## 目录
 
-- `归档盒源码/`：程序和测试
+现在要用的：
+
+- `归档盒源码/`：程序和测试。入口是 `main.py`，也可以双击根目录的 `启动归档盒.command`
 - `打包/`：Mac / Windows 构建与验收脚本
+- `website/`：下载页。线上页面以这里为准
+- `资料库/`：本机目录服务，测试和桌面整理分开
 - `docs/handbooks/`：分类手册
 - `docs/product-development/`：桌面产品进度、验收与证据（含 AI 顾问截图）
-- `课程交付/`、`归档盒-项目设计/`：课程材料和历史设计，产品开发不改这些记录
+- `docs/handoff/`：Windows / Linux 端交接单（交给另一台机器上的 DSH 执行）
+
+根目录里这些是历史记录或另一份页面，不是 1.8.3 的成品：
+
+- `index.html`、`styles.css`、`main.js`：给 Apps 发布用的页面副本，内容和 `website/` 不完全相同
+- `归档盒_V1.7_Windows开发交接_20261110.zip`、`归档盒_V1.7_Windows开发交接_20261110_UTF8.zip`、`归档盒_V1.7_Windows迁移开发完整包_20261110.zip`：2026-11-10 的源码交接包
+- `归档盒-过程记录.md`、`归档盒-交接文档_V1.7_20261112.md`、`归档盒-真人试用清单_V1.7.md`、`归档盒-日常试用记录.md`：当时的记录
+- `LINUX下一步.md`：资料库的后续步骤，写的是分支 `product/desktop-finish-win`
+- `课程交付/`、`归档盒-项目设计/`、`归档盒-分类清单/`：课程材料和历史设计。产品开发不改这些记录，里面的路径仍按当时的仓库根目录来写
 
 ## 还没做
 
-Apple 开发者签名/公证，Windows 代码签名，Windows 真盘拔插与原生窗口完整点击验收。同步、NAS 和手机不在这一版里。
+Apple 开发者签名/公证，Windows 代码签名，1.8.4-dev 的 macOS DMG（要在 Mac 上打），Windows 真盘拔插（清单见 [交接单](docs/handoff/Windows-Linux-交接单.md)）。同步、NAS 和手机不在这一版里。1.8.4-dev 的两只 Windows 包已在本机做过自动验收。

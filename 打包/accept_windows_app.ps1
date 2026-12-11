@@ -18,7 +18,8 @@ New-Item -ItemType Directory -Force -Path $ExtractRoot | Out-Null
 $ExtractRoot = [System.IO.Path]::GetFullPath($ExtractRoot)
 
 Write-Host "extract: $ExtractRoot"
-Expand-Archive -LiteralPath $ZipPath -DestinationPath $ExtractRoot -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $ExtractRoot)
 $AppRoot = Get-ChildItem -LiteralPath $ExtractRoot -Directory | Where-Object {
     Test-Path -LiteralPath (Join-Path $_.FullName "app\main.py")
 } | Select-Object -First 1
@@ -146,11 +147,15 @@ foreach ($Command in $AcceptanceCommands) {
     }
     $WorkDir = Join-Path $AcceptWork $AcceptanceWork[$Command]
     New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-    $Proc = Start-Process -FilePath $CurrentExe `
-        -ArgumentList @("--product-acceptance", $Command, $WorkDir) `
-        -WorkingDirectory (Split-Path $CurrentExe -Parent) `
-        -PassThru -Wait -NoNewWindow
-    $Code = $Proc.ExitCode
+    # 用调用运算符直接跑：受限/无交互会话里 Start-Process 可能被 UAC 取消，
+    # 而 & 继承当前控制台并可靠拿到退出码。
+    Push-Location (Split-Path $CurrentExe -Parent)
+    try {
+        & $CurrentExe --product-acceptance $Command $WorkDir
+        $Code = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
     if ($null -eq $Code) { $Code = -1 }
     Add-Check "${Command}_exit" ($Code -eq 0) "exit=$Code exe=$CurrentExe"
 }
@@ -161,8 +166,12 @@ Add-Check "package_unchanged" ($Before -eq $After) "before=$Before after=$After"
 
 $Bad = @(Get-ChildItem -LiteralPath $Root -Recurse -File | Where-Object {
     $_.Name -match "credentials|secrets|\.env$" -or
-    $_.FullName -match "\\tests\\" -or
-    $_.FullName -match "\\.venv\\"
+    $_.FullName -match "\\.venv\\" -or
+    (
+        # 只拒绝我们自己的 tests/。完整包的第三方库（certifi、colorama 等）自带 tests，不算产品测试。
+        $_.FullName -match "\\tests\\" -and
+        $_.FullName -notmatch "\\runtime\\Lib\\site-packages\\"
+    )
 })
 Add-Check "no_private_or_tests" ($Bad.Count -eq 0) ("count=" + $Bad.Count)
 

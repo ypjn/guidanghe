@@ -47,7 +47,7 @@ class WizardTests(unittest.TestCase):
         self.addCleanup(dialog.reject)
         dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("openai"))
         dialog.key_edit.setText("sk-from-openai-not-deepseek")
-        dialog._probe_stamp = dialog._stamp()
+        dialog._accepted = dialog._stamp()
         dialog._btn_save.setVisible(True)
         dialog._on_save()
         saved = dialog.result_settings()

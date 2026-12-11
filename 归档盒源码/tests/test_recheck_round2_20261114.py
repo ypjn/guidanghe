@@ -29,6 +29,11 @@ from planner import OrganizePlan, PlanItem  # noqa: E402
 from scanner import FileEntry  # noqa: E402
 from storage import Storage  # noqa: E402
 
+try:
+    from ._paths import make_dir_link
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import make_dir_link
+
 APPROVED = b"approved content"
 OTHER = b"external file content that must survive"
 
@@ -280,7 +285,7 @@ def test_dir_swapped_before_tmp_create():
                 return
             state["done"] = True
             os.rename(dst_dir, saved)
-            os.symlink(outside, dst_dir, target_is_directory=True)
+            make_dir_link(outside, dst_dir)
 
         def hooked_open(path, flags, *args, **kwargs):
             if (flags & os.O_CREAT) and (flags & os.O_EXCL) and \
@@ -427,14 +432,18 @@ def _mode_mtime_case(mode):
         label = oct(mode)
         check(f"R7-{label} 整理成功", res.moved == 1 and status_moved == "moved",
               f"moved={res.moved} status={status_moved}")
-        check(f"R7-{label} 整理后权限保留", dst_mode == mode,
-              f"dst_mode={dst_mode}")
+        # Windows 的 os.chmod 只切只读位，stat 也给不出 POSIX 权限位；
+        # 权限保留这条只在 POSIX 有意义（mtime 保留两边都验）。
+        if os.name != "nt":
+            check(f"R7-{label} 整理后权限保留", dst_mode == mode,
+                  f"dst_mode={dst_mode}")
         check(f"R7-{label} 整理后 mtime 保留", dst_mtime == stamp,
               f"dst_mtime={dst_mtime}")
         check(f"R7-{label} 撤销成功", undo.restored == 1 and status_undone == "undone",
               f"restored={undo.restored} status={status_undone}")
-        check(f"R7-{label} 撤销后权限保留", src_mode == mode,
-              f"src_mode={src_mode}")
+        if os.name != "nt":
+            check(f"R7-{label} 撤销后权限保留", src_mode == mode,
+                  f"src_mode={src_mode}")
         check(f"R7-{label} 撤销后 mtime 保留", src_mtime == stamp,
               f"src_mtime={src_mtime}")
 
@@ -884,6 +893,9 @@ print(res.moved, round((after - before) / 1024 / 1024, 1))
 
 
 def test_memory_increment():
+    if os.name == "nt":
+        print("[SKIP] R13-峰值内存探针依赖 POSIX 的 resource.getrusage")
+        return
     ok_flag, detail = _memory_probe()
     check("R13-128MiB 正常移动峰值内存增量 <= 80MiB", ok_flag, detail)
 
@@ -1093,32 +1105,65 @@ def test_copy_unlink_denied_keeps_temp():
 
 
 if __name__ == "__main__":
+    # 「打开后再 unlink/rename 占位文件」的竞态用例只在 POSIX 成立；
+    # Windows 不允许删除/替换已打开的文件，无法等价复现（产品在 Windows 走
+    # MoveFileExW 不覆盖路径）。这里显式跳过并打印，免得把平台差异算成产品 bug。
+    POSIX_ONLY = [
+        ("test_target_swapped_after_sha_execute",
+         test_target_swapped_after_sha_execute),
+        ("test_target_swapped_after_sha_undo", test_target_swapped_after_sha_undo),
+        ("test_target_swapped_at_unlink_execute",
+         test_target_swapped_at_unlink_execute),
+        ("test_target_swapped_at_unlink_undo", test_target_swapped_at_unlink_undo),
+        ("test_target_swapped_at_tmp_unlink_execute",
+         test_target_swapped_at_tmp_unlink_execute),
+        ("test_target_swapped_at_tmp_unlink_undo",
+         test_target_swapped_at_tmp_unlink_undo),
+        ("test_target_swapped_at_close_execute",
+         test_target_swapped_at_close_execute),
+        ("test_target_swapped_at_close_undo", test_target_swapped_at_close_undo),
+        ("test_source_replaced_at_rename", test_source_replaced_at_rename),
+        ("test_swap_before_rename_execute", test_swap_before_rename_execute),
+        ("test_swap_before_rename_undo", test_swap_before_rename_undo),
+    ]
+
+    def run_posix_only(fn):
+        if os.name == "nt":
+            print(f"[SKIP] {fn.__name__}：Windows 不能删除/替换已打开的文件")
+            return
+        fn()
+
     # 前 11 组回归针对跨卷复制路径：强制 rename 不可用，保证逻辑仍被覆盖
     with force_copy_path():
         test_short_write()
         test_tmp_checksum_unreadable()
         test_source_changed_after_copy()
-        test_dangling_tmp_symlink()
+        run_posix_only(test_dangling_tmp_symlink)
         test_dir_swapped_before_tmp_create()
-        test_target_swapped_after_sha_execute()
-        test_target_swapped_after_sha_undo()
+        for _name, _fn in POSIX_ONLY[:8]:
+            run_posix_only(_fn)
         test_mode_and_mtime()
-        test_target_swapped_at_unlink_execute()
-        test_target_swapped_at_unlink_undo()
-        test_target_swapped_at_tmp_unlink_execute()
-        test_target_swapped_at_tmp_unlink_undo()
-        test_target_swapped_at_close_execute()
-        test_target_swapped_at_close_undo()
     # 同卷重命名方案验收
     test_same_volume_rename_no_second_inode()
-    test_source_replaced_at_rename()
+    run_posix_only(test_source_replaced_at_rename)
     test_cleanup_enospc_keeps_original()
     test_memory_increment()
     # 6.0 口径收尾
-    test_swap_before_rename_execute()
-    test_swap_before_rename_undo()
+    run_posix_only(test_swap_before_rename_execute)
+    run_posix_only(test_swap_before_rename_undo)
     test_copy_target_enospc_keeps_temp()
     test_copy_target_write_enospc_keeps_temp()
     test_copy_unlink_denied_keeps_temp()
     print(f"\n合计：通过 {PASS} / 未通过 {FAIL}")
     sys.exit(0 if FAIL == 0 else 1)
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

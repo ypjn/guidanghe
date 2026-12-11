@@ -41,7 +41,19 @@ _result_cache: dict[tuple, tuple] = {}
 _result_cache_order: list[tuple] = []
 _result_cache_lock = threading.Lock()
 DEEPSEEK_BASE = "https://api.deepseek.com/v1"
-DEEPSEEK_MODEL = "deepseek-chat"
+DEEPSEEK_MODEL = "deepseek-flash"
+PROBE_USER_TEXT = "回复一个字：好"
+# 只迁移「官方地址上的旧预设」。自定义地址或自定义模型名保持原值。
+_RETIRED_PRESETS = {
+    ("deepseek", "deepseek-chat"),
+    ("deepseek", "deepseek-reasoner"),
+    ("moonshot", "moonshot-v1-8k"),
+    ("moonshot", "moonshot-v1-32k"),
+    ("moonshot", "moonshot-v1-128k"),
+    ("moonshot", "moonshot-v1-auto"),
+    ("groq", "llama-3.1-8b-instant"),
+    ("siliconflow", "deepseek-ai/DeepSeek-V3"),
+}
 _REQUEST_TIMEOUT = 20
 _IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg",
                ".jpeg": "image/jpeg", ".webp": "image/webp"}
@@ -60,6 +72,10 @@ _MODEL_RE = re.compile(
 class AiStop(Exception):
     """接口不可用，停止继续询问。已经得到的结果保留。"""
 
+    def __init__(self, message: str, *, kind: str = "") -> None:
+        super().__init__(message)
+        self.kind = kind
+
 
 class _AiCancelled(Exception):
     """用户在等待当前请求时取消。"""
@@ -74,6 +90,8 @@ class ProviderSpec:
     host_needles: tuple[str, ...] = ()
     key_prefixes: tuple[str, ...] = ()
     key_page_url: str = ""
+    top_up_url: str = ""
+    region_note: str = ""
 
 
 PROVIDERS: tuple[ProviderSpec, ...] = (
@@ -81,17 +99,21 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         "deepseek", "DeepSeek", DEEPSEEK_BASE, DEEPSEEK_MODEL,
         host_needles=("api.deepseek.com", "deepseek.com"),
         key_page_url="https://platform.deepseek.com/api_keys",
+        top_up_url="https://platform.deepseek.com/top_up",
     ),
     ProviderSpec(
         "openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini",
         host_needles=("api.openai.com",),
         key_page_url="https://platform.openai.com/api-keys",
+        region_note="密钥页面在境外，国内网络常常打不开。打不开就换 DeepSeek，或先去整理。",
     ),
     ProviderSpec(
         "moonshot", "月之暗面 Kimi", "https://api.moonshot.cn/v1",
-        "moonshot-v1-8k",
-        host_needles=("moonshot.cn", "moonshot.ai"),
-        key_page_url="https://platform.moonshot.cn/console/api-keys",
+        "kimi-k3.1-pro",
+        host_needles=("moonshot.cn", "moonshot.ai", "kimi.com"),
+        key_page_url="https://platform.kimi.com/console/api-keys",
+        top_up_url="https://platform.kimi.com/console/recharge",
+        region_note="用国内站 api.moonshot.cn。平台密钥和余额不与境外站通用。",
     ),
     ProviderSpec(
         "dashscope", "通义千问",
@@ -107,9 +129,10 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
     ),
     ProviderSpec(
         "siliconflow", "硅基流动", "https://api.siliconflow.cn/v1",
-        "deepseek-ai/DeepSeek-V3",
+        "deepseek-ai/DeepSeek-V4-Flash",
         host_needles=("siliconflow.cn",),
         key_page_url="https://cloud.siliconflow.cn/account/ak",
+        region_note="密钥页面对应国内接口 api.siliconflow.cn。",
     ),
     ProviderSpec(
         "openrouter", "OpenRouter", "https://openrouter.ai/api/v1",
@@ -117,12 +140,14 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         host_needles=("openrouter.ai",),
         key_prefixes=("sk-or-",),
         key_page_url="https://openrouter.ai/keys",
+        region_note="密钥页面在境外，国内网络常常打不开。打不开就换 DeepSeek，或先去整理。",
     ),
     ProviderSpec(
         "groq", "Groq", "https://api.groq.com/openai/v1",
-        "llama-3.1-8b-instant",
+        "openai/gpt-oss-20b",
         host_needles=("api.groq.com", "groq.com"),
         key_page_url="https://console.groq.com/keys",
+        region_note="密钥页面在境外，国内网络常常打不开。打不开就换 DeepSeek，或先去整理。",
     ),
     ProviderSpec(
         "ollama", "Ollama 本地", "http://127.0.0.1:11434/v1", "llama3.2",
@@ -147,7 +172,7 @@ class AiSettings:
     def ready(self) -> bool:
         if not (self.base_url.strip() and self.model.strip()):
             return False
-        if self.provider_id == "ollama":
+        if is_local_ollama(self):
             return True
         return bool(self.api_key.strip())
 
@@ -161,6 +186,10 @@ class AiSettings:
         return self.provider().name
 
     def status_text(self) -> str:
+        if is_local_ollama(self):
+            if self.enabled:
+                return f"本地模型已开启 · {self.model}"
+            return f"本地模型已就绪 · {self.model}"
         if not self.api_key.strip():
             return "AI 未配置"
         label = self.provider_label()
@@ -186,6 +215,32 @@ def provider_choices() -> list[tuple[str, str]]:
 
 def get_provider(provider_id: str) -> ProviderSpec:
     return _PROVIDER_BY_ID.get(provider_id) or _PROVIDER_BY_ID["custom"]
+
+
+def upgrade_retired_preset(provider_id: str, base_url: str, model: str) -> str:
+    """官方地址上的旧预设换成现行模型。自定义地址或自定义模型名不动。"""
+    model = (model or "").strip()
+    if (provider_id, model) not in _RETIRED_PRESETS:
+        return model
+    spec = get_provider(provider_id)
+    official = normalize_base_url(spec.base_url)
+    current = normalize_base_url(base_url)
+    if current and official and current != official:
+        return model
+    return spec.model
+
+
+def loopback_host(url: str) -> bool:
+    host = (urllib.parse.urlparse((url or "").strip()).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def is_local_ollama(settings) -> bool:
+    return (
+        getattr(settings, "provider_id", "") == "ollama"
+        and loopback_host(getattr(settings, "base_url", ""))
+        and bool(str(getattr(settings, "model", "") or "").strip())
+    )
 
 
 def normalize_base_url(url: str) -> str:
@@ -359,8 +414,9 @@ def load_settings() -> AiSettings:
             base_url = spec.base_url or DEEPSEEK_BASE
         if not model:
             model = spec.model or DEEPSEEK_MODEL
-    has_access = bool(key) or provider_id == "ollama"
-    enabled = bool(data.get("enabled")) and bool(base_url) and has_access
+    model = upgrade_retired_preset(provider_id, base_url, model)
+    local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
+    enabled = bool(data.get("enabled")) and bool(base_url) and (bool(key) or local)
     return AiSettings(
         base_url=base_url or DEEPSEEK_BASE,
         model=model or DEEPSEEK_MODEL,
@@ -709,6 +765,85 @@ def _image_part(item):
     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
 
 
+def _error_body(exc: urllib.error.HTTPError) -> str:
+    try:
+        raw = exc.read()
+    except Exception:
+        return ""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace")[:800]
+    return str(raw or "")[:800]
+
+
+def _http_failure(settings: AiSettings, exc: urllib.error.HTTPError) -> AiStop:
+    body = _error_body(exc).lower()
+    code = int(getattr(exc, "code", 0) or 0)
+    local = is_local_ollama(settings)
+    if local and (
+        code == 404
+        or "not found" in body
+        or "model" in body and ("not" in body or "unknown" in body or "pull" in body)
+    ):
+        return AiStop(
+            "选中的模型还没装到本机 Ollama。请换成已安装的模型，"
+            "或让助手按任务里的完整模型名下载后再测。",
+            kind="ollama_model",
+        )
+    if local:
+        return AiStop(
+            "本机 Ollama 已启动，但这次没有生成结果。可以换一个已安装的模型再测。",
+            kind="ollama_infer",
+        )
+    if code in (401, 403) or "invalid api key" in body or "authentication" in body:
+        return AiStop(
+            "认证失败。请核对这一家的密钥是否复制完整、有没有过期。",
+            kind="auth",
+        )
+    balance = code == 402 or any(
+        word in body for word in (
+            "insufficient", "balance", "quota", "payment", "余额", "欠费", "额度",
+        )
+    )
+    if balance:
+        url = get_provider(settings.provider_id).top_up_url
+        extra = f" 充值页面：{url}" if url else " 请到这家开放平台的充值页处理。"
+        return AiStop("余额不足。可以充值后再测，或先换一家。" + extra, kind="balance")
+    if code == 429 or "rate limit" in body or "too many" in body:
+        return AiStop("这一家暂时限流。请稍后再试，或先换一家。", kind="rate")
+    missing_model = code == 404 or (
+        "model" in body and any(
+            word in body for word in (
+                "not found", "does not exist", "unavailable", "不存在", "不可用",
+            )
+        )
+    )
+    if missing_model:
+        return AiStop(
+            "当前模型不可用。可以换一家，或改用这一家仍开放的模型后再测。",
+            kind="model",
+        )
+    return AiStop(
+        f"AI 接口返回 {code}。可以再测一次、换一家，或关掉窗口先去整理。",
+        kind="other",
+    )
+
+
+def _request_body(settings: AiSettings, messages, temperature: float) -> dict:
+    body = {
+        "model": settings.model.strip(),
+        "messages": messages,
+    }
+    # Kimi K3 的 temperature 是固定值，传 0 会被拒绝。推理强度用低档，避免试连等很久。
+    if settings.provider_id == "moonshot":
+        body["reasoning_effort"] = "low"
+        return body
+    body["temperature"] = float(temperature)
+    # deepseek-flash 默认会思考。试连和分类沿用旧 deepseek-chat 的非思考行为。
+    if settings.provider_id == "deepseek":
+        body["thinking"] = {"type": "disabled"}
+    return body
+
+
 def chat_completion(settings: AiSettings, messages, *,
                     temperature: float = 0,
                     timeout: float | None = None) -> str:
@@ -716,42 +851,107 @@ def chat_completion(settings: AiSettings, messages, *,
     if settings is None or not settings.ready():
         raise AiStop("还没有配置可用的 AI 接口密钥。")
     url = settings.base_url.strip().rstrip("/") + "/chat/completions"
-    body = json.dumps({
-        "model": settings.model.strip(),
-        "temperature": float(temperature),
-        "messages": messages,
-    }, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(url, data=body, method="POST")
+    payload = _request_body(settings, messages, temperature)
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(url, data=encoded, method="POST")
     request.add_header("Content-Type", "application/json")
-    if settings.api_key.strip():
+    if settings.api_key.strip() and not is_local_ollama(settings):
         request.add_header("Authorization", "Bearer " + settings.api_key.strip())
     wait = _REQUEST_TIMEOUT if timeout is None else float(timeout)
     try:
         with urllib.request.urlopen(request, timeout=wait) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            raise AiStop("AI 接口拒绝了密钥。") from exc
-        if exc.code == 400:
-            raise AiStop("AI 接口不接受这次请求。") from exc
-        raise AiStop(f"AI 接口返回 {exc.code}。") from exc
+        raise _http_failure(settings, exc) from exc
     except urllib.error.URLError as exc:
-        raise AiStop(f"连不上 AI 接口（{settings.base_url.strip()}）。") from exc
-    except (json.JSONDecodeError, TimeoutError) as exc:
-        raise AiStop("AI 接口没有返回可解析的结果。") from exc
+        if is_local_ollama(settings):
+            raise AiStop(
+                "本机的 Ollama 服务还没启动。有基础就先启动它；"
+                "否则把配置要求交给助手。",
+                kind="ollama_down",
+            ) from exc
+        raise AiStop(
+            "网络没有连上这一家。请检查网络后重试，也可以先去整理。",
+            kind="network",
+        ) from exc
+    except TimeoutError as exc:
+        if is_local_ollama(settings):
+            raise AiStop(
+                "本机的 Ollama 服务还没启动。有基础就先启动它；"
+                "否则把配置要求交给助手。",
+                kind="ollama_down",
+            ) from exc
+        raise AiStop(
+            "网络没有连上这一家。请检查网络后重试，也可以先去整理。",
+            kind="network",
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise AiStop("AI 接口没有返回可解析的结果。", kind="other") from exc
     try:
-        return str(payload["choices"][0]["message"]["content"] or "")
-    except (KeyError, IndexError, TypeError) as exc:
-        raise AiStop("AI 接口没有返回文本。") from exc
+        message = payload["choices"][0]["message"]
+        return str(message.get("content") or "")
+    except (KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise AiStop("AI 接口没有返回文本。", kind="empty") from exc
 
 
 def probe_settings(settings: AiSettings, *, timeout: float = 20) -> str:
-    """发一次最短对话，确认当前这家接口能通。"""
-    return chat_completion(
+    """发一次固定短句。空回复不算成功。"""
+    text = chat_completion(
         settings,
-        [{"role": "user", "content": "回复一个字：好"}],
+        [{"role": "user", "content": PROBE_USER_TEXT}],
         temperature=0,
         timeout=timeout,
+    )
+    if not str(text or "").strip():
+        raise AiStop("接口有响应，但没有有效内容。请再测一次。", kind="empty")
+    return str(text).strip()
+
+
+def list_ollama_models(base_url: str, *, timeout: float = 3) -> list[str]:
+    """读取本机已安装模型。服务没启动时抛出 AiStop。"""
+    parsed = urllib.parse.urlparse((base_url or "").strip())
+    if not parsed.scheme or not parsed.netloc:
+        raise AiStop("本机的 Ollama 地址不完整。", kind="ollama_down")
+    url = f"{parsed.scheme}://{parsed.netloc}/api/tags"
+    request = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise AiStop(
+            "本机 Ollama 已启动，但没有读到已安装模型。",
+            kind="ollama_model",
+        ) from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise AiStop(
+            "本机的 Ollama 服务还没启动。有基础就先启动它；"
+            "否则把配置要求交给助手。",
+            kind="ollama_down",
+        ) from exc
+    names = []
+    for item in payload.get("models") or []:
+        if isinstance(item, dict) and item.get("name"):
+            names.append(str(item["name"]))
+    return names
+
+
+def ollama_agent_prompt(model: str, system_name: str | None = None) -> str:
+    """交给助手的要求：下载并试生成的模型名，就是归档盒要测的那个。"""
+    name = (system_name if system_name is not None else sys.platform)
+    if name.startswith("darwin") or name == "Darwin":
+        machine = "这台 Mac"
+    elif name.startswith("win") or name == "Windows":
+        machine = "这台 Windows 电脑"
+    else:
+        machine = "这台 Linux 电脑"
+    model = (model or "").strip() or "llama3.2"
+    return (
+        f"请在{machine}上安装并启动 Ollama。"
+        f"下载一个适合这台电脑内存的本地模型，完整模型名必须是「{model}」。"
+        "下载完成后，用这个模型实际生成一次，确认有非空文字。"
+        "把完整模型名原样告诉我，不要改名。"
+        f"归档盒会用同一个模型名「{model}」访问 "
+        "http://127.0.0.1:11434/v1/chat/completions 做测试。"
     )
 
 

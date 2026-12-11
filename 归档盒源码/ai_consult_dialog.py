@@ -202,7 +202,6 @@ class AiConsultDialog(QDialog):
                 "步骤：扫描整个根目录 → 给出分工建议 → 多轮调整 → "
                 "生成可勾选方案 → 回主界面确认。不会直接移动文件。"
                 "只改正在分类的某一个文件夹时，用预览旁边的「AI 管家」。")
-        self.start_scan_and_analyze()
 
     def _build_ui(self):
         outer = QVBoxLayout(self)

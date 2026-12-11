@@ -654,6 +654,100 @@ class LibraryAgentTests(unittest.TestCase):
         self.assertIn("没有取回", restore_cold_file(
             path, root=root, space_id=spec.space_id, store=store, client=client))
 
+    def test_other_device_can_search_the_excerpt_without_the_body(self) -> None:
+        from content_search import search_files
+        from index_service import register_space, update_space
+        from index_store import IndexStore, SearchQuery
+        from library_agent import pull_remote, upload_local
+
+        root, spec, store = self._indexed_space({"笔记.txt": "跨设备正文标记\n"})
+        path = os.path.join(root, "笔记.txt")
+        client = self._library()
+        self.assertTrue(upload_local(
+            path, root=root, space_id=spec.space_id, store=store, client=client))
+        self.assertTrue(os.path.exists(path))
+
+        other_root = os.path.join(self.tmp, "另一台")
+        os.makedirs(other_root)
+        other = IndexStore(os.path.join(self.tmp, "other.db"))
+        self.addCleanup(other.close)
+        other_spec = register_space(other_root, "另一台", store=other)
+        added = pull_remote(client, other, other_spec.space_id)
+        self.assertEqual(added, ["笔记.txt"])
+        self.assertFalse(os.path.exists(os.path.join(other_root, "笔记.txt")))
+        hits = search_files(other, SearchQuery(text="跨设备正文标记", scope="body")).hits
+        self.assertEqual([hit.rel_path for hit in hits], ["笔记.txt"])
+        self.assertEqual(hits[0].availability, "cold")
+        report = update_space(other_spec.space_id, store=other, read_content=True)
+        self.assertTrue(report.completed, report.errors)
+        hits = search_files(other, SearchQuery(text="跨设备正文标记", scope="body")).hits
+        self.assertEqual([hit.rel_path for hit in hits], ["笔记.txt"])
+
+    def test_watch_does_not_upload_after_a_change_or_delete(self) -> None:
+        import urllib.parse
+
+        from library_agent import consume_watch
+        from library_watch import LibraryWatch
+        from 资料库.directory import directory_node_id
+
+        clock = {"now": 0.0}
+        watch = LibraryWatch(clock=lambda: clock["now"])
+        watch.mark_reconciled(0.0)
+        root, spec, store = self._indexed_space({"笔记.txt": "监视上传摘录\n"})
+        path = os.path.join(root, "笔记.txt")
+        client = self._library()
+        watch.note(path, "changed")
+        self.assertEqual(consume_watch(
+            watch, root=root, space_id=spec.space_id, store=store, client=client, now=5.0), [])
+        self.assertTrue(os.path.exists(path))
+        done = consume_watch(
+            watch, root=root, space_id=spec.space_id, store=store, client=client, now=15.0)
+        self.assertEqual(done, [])
+        self.assertEqual(open(path, encoding="utf-8").read(), "监视上传摘录\n")
+        node_id = directory_node_id("笔记.txt")
+        from 资料库.blocks import LibraryError
+        with self.assertRaises(LibraryError):
+            client._json("GET", "/nodes/" + urllib.parse.quote(node_id, safe=""))
+        os.remove(path)
+        watch.note(path, "deleted")
+        self.assertEqual(consume_watch(
+            watch, root=root, space_id=spec.space_id, store=store, client=client, now=80.0), [])
+        self.assertFalse(os.path.exists(path))
+
+    def test_place_file_copies_onto_another_drive(self) -> None:
+        import errno
+        from unittest.mock import patch
+
+        from library_agent import _different_device, place_file
+
+        src_dir = os.path.join(self.tmp, "来源盘")
+        dst_dir = os.path.join(self.tmp, "目标盘")
+        os.makedirs(src_dir)
+        os.makedirs(dst_dir)
+        src = os.path.join(src_dir, "正文.bin")
+        dest = os.path.join(dst_dir, "正文.bin")
+        with open(src, "wb") as handle:
+            handle.write(b"cross-device")
+        real = os.replace
+
+        def wrapped(src_path, dst_path):
+            if os.path.dirname(src_path) != os.path.dirname(dst_path):
+                error = OSError(errno.EXDEV, "cross")
+                raise error
+            return real(src_path, dst_path)
+
+        with patch("library_agent.os.replace", wrapped):
+            place_file(src, dest)
+        with open(dest, "rb") as handle:
+            self.assertEqual(handle.read(), b"cross-device")
+        self.assertFalse(os.path.exists(src))
+        self.assertFalse(os.path.exists(dest + ".partial"))
+        self.assertTrue(_different_device(OSError(errno.EXDEV, "cross")))
+        windows = OSError(17, "not same device")
+        windows.winerror = 17
+        self.assertTrue(_different_device(windows))
+        self.assertFalse(_different_device(OSError(errno.EACCES, "denied")))
+
     def _indexed_space(self, files: dict[str, str]):
         from index_service import register_space, update_space
         from index_store import IndexStore

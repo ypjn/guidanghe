@@ -157,6 +157,8 @@ class ConsultSettingsEntryTests(unittest.TestCase):
                     dialog = AiConsultDialog(
                         main_window, root, role=role, embedded=embedded)
                     try:
+                        # 构造对话框只搭界面；扫描由主窗口/「重新开始」显式触发。
+                        dialog.start_scan_and_analyze()
                         scan.assert_called_once_with(dialog, then_analyze=False)
                         dialog._on_scan_done(snapshot, False)
                         entry = dialog.btn_configure_ai

@@ -24,9 +24,10 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -37,8 +38,16 @@ from protect_config import (
     load_manual_protect, manual_scan_specs, normalize_manual_path,
     save_manual_protect, config_path,
 )
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
 
-BASE = "/tmp/_v11_manual_protect_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v11_manual_protect_verify")
 RESULTS: list[dict] = []
 
 
@@ -76,7 +85,7 @@ def mk(root, *parts, content=None):
 
 def plan_rel_paths(scan_result):
     plan = generate_plan(scan_result, MODE_BY_TYPE, [])
-    return {i.file.rel_path for i in plan.items}
+    return {norm_path(i.file.rel_path) for i in plan.items}
 
 
 DEFAULT_SPEC = lambda p: (p, "default", "默认保护（归档盒源码）")
@@ -375,6 +384,9 @@ def main():
     w.current_plan = plan
     w._plan_valid = True
     w._populate_table(plan)
+    # 现行策略：待定项默认不勾选，这里模拟用户全选验证执行按钮启用
+    for _it in plan.items:
+        _it.selected = True
     w._update_button_states()
     pre_execute = w.btn_execute.isEnabled()
 
@@ -428,10 +440,10 @@ def main():
         "counts": {"total": len(RESULTS), "pass": passed,
                    "fail": failed, "unverified": unv},
     }
-    out = os.path.join(results_dir, "results_v11_manual_protect.json")
+    out = _results_path("results_v11_manual_protect.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    txt = os.path.join(results_dir, "results_v11_manual_protect.txt")
+    txt = _results_path("results_v11_manual_protect.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 V1.1 手动保护目录验证 — 结果清单\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -451,3 +463,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

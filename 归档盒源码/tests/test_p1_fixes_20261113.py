@@ -32,6 +32,10 @@ from planner import (                                       # noqa: E402
     assign_unique_targets, build_plan, CourseRule, FileEntry, OrganizePlan,
     PlanItem, MODE_BY_DIRECTION_SEMESTER,
 )
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 RESULTS: list = []
 WORK = tempfile.mkdtemp(prefix="p1_fixes_")
@@ -500,8 +504,7 @@ def main() -> int:
 
     fails = [r for r in RESULTS if r["status"] == "FAIL"]
     print(f"\n结果：PASS {len(RESULTS) - len(fails)} / FAIL {len(fails)}")
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                       "results_p1_fixes_20261113.json")
+    out = _results_path("results_p1_fixes_20261113.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump(RESULTS, f, ensure_ascii=False, indent=2)
     print(f"结果已写入 {out}")
@@ -510,3 +513,14 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

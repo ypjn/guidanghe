@@ -23,10 +23,11 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import time
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -41,8 +42,12 @@ from planner import generate_plan, MODE_BY_DIRECTION_SEMESTER, DEFAULT_COURSE_RU
 from storage import Storage
 from executor import execute_plan, undo_latest_batch, interrupted_batch_id
 from executor import RecoverResult as _RecoverResult
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
-BASE = "/tmp/_v12_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v12_verify")
 RESULTS: list = []
 
 
@@ -121,6 +126,20 @@ def scan_and_plan(w, app, mode=MODE_BY_DIRECTION_SEMESTER):
     return ok
 
 
+def _no_batches_shown(d):
+    """历史页没有批次时只显示一行空状态提示，而不是 0 行。"""
+    if d is None:
+        return False
+    if not getattr(d, "_batches", []):
+        n = d.batch_table.rowCount()
+        if n == 0:
+            return True
+        item = d.batch_table.item(0, 0)
+        return (n == 1 and item is not None
+                and item.text() == "这个文件夹还没有整理记录")
+    return False
+
+
 def main():
     global BASE
     if os.path.exists(BASE):
@@ -131,6 +150,23 @@ def main():
     for n in ("information", "warning", "critical"):
         setattr(QMessageBox, n, staticmethod(lambda *a, **k: QMessageBox.Ok))
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+    # 撤销/待处理批次确认是直接 new QMessageBox 再 exec()，静态补丁管不到；
+    # offscreen 下会真的卡住。exec 前点掉 AcceptRole 按钮。
+    _orig_qmb_exec = QMessageBox.exec
+
+    def _auto_accept_exec(self):
+        target = None
+        for btn in self.buttons():
+            if self.buttonRole(btn) == QMessageBox.ButtonRole.AcceptRole:
+                target = btn
+                break
+        if target is None and self.buttons():
+            target = self.buttons()[0]
+        if target is not None:
+            target.animateClick()
+        return _orig_qmb_exec(self)
+
+    QMessageBox.exec = _auto_accept_exec
 
     class _AutoAcceptExecuteDialog(main_mod.ExecuteConfirmDialog):
         def exec(self):
@@ -164,7 +200,7 @@ def main():
     # ---- H1: 空历史（此时还没执行，先验证再执行） ----
     w.on_history()
     d = w._history_dialog
-    h1_ok = (d is not None and d.batch_table.rowCount() == 0
+    h1_ok = (d is not None and _no_batches_shown(d)
              and not d.btn_undo.isEnabled()
              and not d.btn_recover.isEnabled()
              and not d.btn_export.isEnabled()
@@ -266,8 +302,12 @@ def main():
     d.batch_table.selectRow(0)
     pump(app)
     it = d.item_table.item(0, 1)
-    h12_ok = (it is not None and it.toolTip().startswith(rootA + os.sep)
-              and d.item_table.item(0, 2).toolTip().startswith(rootA + os.sep)
+    h12_ok = (it is not None
+              and os.path.normcase(it.toolTip()).startswith(
+                  os.path.normcase(rootA + os.sep))
+              and os.path.normcase(
+                  d.item_table.item(0, 2).toolTip()).startswith(
+                      os.path.normcase(rootA + os.sep))
               and d.item_table.item(0, 3).text().endswith(("B", "KB", "MB")))
     rec("H12", "逐项明细：原/目标相对路径、大小、悬浮显示完整绝对路径",
         "通过" if h12_ok else "未通过",
@@ -529,18 +569,23 @@ def main():
     ur = undo_latest_batch(st)
     acts_u = {a.action_index: a for a in st.get_actions(bid)}
     st.close()
-    h9f_ok = (ur.restored >= 1
-              and acts_u[0].status == "undone"
-              and os.path.isfile(src_a) and not os.path.isfile(tgt_a)
-              and _sha(src_a) == sha_a
+    # 产品收紧（数据安全）：批次里还有 planned/paused 等状态未定的条目时，
+    # 撤销必须整体拒绝，避免只搬回一半、让剩余条目无从追溯。
+    h9f_ok = (getattr(ur, "refused", False)
+              and ur.restored == 0
+              and any("还有 3 个状态未确定的条目" in e for e in ur.errors_list)
+              and any("请先「核对恢复」或人工处理" in e for e in ur.errors_list)
+              and acts_u[0].status == "moved"
+              and os.path.isfile(tgt_a) and not os.path.isfile(src_a)
+              and _sha(tgt_a) == sha_a
               and acts_u[2].status == "paused" and acts_u[3].status == "paused"
               and os.path.isfile(tgt_c) and os.path.isfile(src_d)
               and os.path.isfile(tgt_d))
-    rec("H9f", "后续撤销：已确认 moved 项路径与内容恢复；paused 项保持现状",
+    rec("H9f", "后续撤销：批次仍有未定条目时整体拒绝（一个文件都不搬）",
         "通过" if h9f_ok else "未通过",
-        f"撤销恢复 {ur.restored} 项；动作0={acts_u[0].status}，"
-        f"源回位={os.path.isfile(src_a)}，内容一致={_sha(src_a) == sha_a}，"
-        f"目标已移走={not os.path.isfile(tgt_a)}；"
+        f"撤销被拒={getattr(ur, 'refused', False)}，恢复 {ur.restored} 项；"
+        f"动作0={acts_u[0].status}，源仍不在原位={not os.path.isfile(src_a)}，"
+        f"目标仍在={os.path.isfile(tgt_a)}，内容一致={_sha(tgt_a) == sha_a}；"
         f"paused 项保持={acts_u[2].status}/{acts_u[3].status}，文件保留="
         f"{os.path.isfile(tgt_c) and os.path.isfile(src_d) and os.path.isfile(tgt_d)}")
     if wD._history_dialog:
@@ -605,7 +650,8 @@ def main():
     wB.on_history()
     pump(app)
     h6c = (wB._history_dialog is not None
-           and wB._history_dialog.root == rootA
+           and os.path.normcase(os.path.realpath(wB._history_dialog.root))
+           == os.path.normcase(os.path.realpath(rootA))
            and wB._history_dialog.batch_table.rowCount() == nA)
     rec("H6", "根目录隔离：不同根目录历史不混用；切换时旧窗口关闭",
         "通过" if (h6a and h6b and h6c) else "未通过",
@@ -994,8 +1040,9 @@ def main():
         timer_fired = []
         QTimer.singleShot(60, lambda: timer_fired.append(True))
         pump(app, 0.3)
-        r1_busy = (wR1.task.kind == "recover" and wR1.task.root == rootR1
-                   and not wR1.task.cancelable
+        r1_busy = (wR1.task.kind == "recover"
+                   and os.path.realpath(wR1.task.root) == os.path.realpath(rootR1)
+                   and wR1.task.cancelable          # 核对恢复现在支持协作式取消
                    and not wR1.btn_cancel.isVisible()
                    and not wR1.btn_scan.isEnabled())
         r1_responsive = bool(timer_fired)
@@ -1175,9 +1222,11 @@ def main():
                         and wR5._recover_result.batch_id == bidR5
                         and bR5.status == "cancelled_clean")
     # 规范化一致性：尾斜杠/相对形式视为同一目录，大小写不转换
-    norm_ok = (main_mod._norm_root(rootR5 + "/") == main_mod._norm_root(rootR5)
+    norm_ok = (main_mod._norm_root(rootR5 + os.sep) == main_mod._norm_root(rootR5)
                and main_mod._norm_root(wrong_root) != main_mod._norm_root(rootR5)
-               and main_mod._norm_root("/tmp") == main_mod._norm_root("/private/tmp"))
+               and (sys.platform != "darwin"
+                    or main_mod._norm_root("/tmp")
+                    == main_mod._norm_root("/private/tmp")))
     rec("R5", "恢复回调 seq+root 双重校验：错误root的成功/失败/进度均忽略，旧seq忽略，真实结果正常接受",
         "通过" if (r5_done_ignored and r5_fail_ignored and r5_prog_ignored
                   and r5_oldseq_ignored and r5_no_new_task and r5_real_accepted
@@ -1330,7 +1379,7 @@ def main():
     h20_ok = (ok_p and fail_after["refresh"] and not fail_after["export"]
               and not fail_after["undo"]
               and wP.task.describe() == "空闲"
-              and dP.batch_table.rowCount() == 0)
+              and _no_batches_shown(dP))
     rec("H20", "执行失败后：历史按钮按真实条件恢复（刷新可用；无批次则导出/撤销保持禁用）",
         "通过" if h20_ok else "未通过",
         f"失败后按钮={fail_after}；任务状态={wP.task.describe()}；"
@@ -1424,10 +1473,10 @@ def main():
         "counts": {"total": len(RESULTS), "pass": passed,
                    "fail": failed, "unverified": untested},
     }
-    out = os.path.join(here, "results_v12_history_task.json")
+    out = _results_path("results_v12_history_task.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    with open(os.path.join(here, "results_v12_history_task.txt"), "w",
+    with open(_results_path("results_v12_history_task.txt"), "w",
               encoding="utf-8") as f:
         f.write("归档盒 V1.2（含第二轮：历史刷新修复/H9 重写/恢复后台化）— 历史与任务测试结果\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -1447,3 +1496,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

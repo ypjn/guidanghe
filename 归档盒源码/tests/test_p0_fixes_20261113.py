@@ -38,6 +38,10 @@ from planner import (                                       # noqa: E402
 )
 from storage import Storage                                 # noqa: E402
 from executor import execute_plan, undo_latest_batch        # noqa: E402
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 RESULTS: list = []
 WORK = tempfile.mkdtemp(prefix="p0_fixes_")
@@ -573,8 +577,7 @@ def main() -> int:
     skips = [r for r in RESULTS if r["status"] == "SKIP"]
     print(f"\n结果：PASS {len(RESULTS) - len(fails) - len(skips)} / "
           f"FAIL {len(fails)} / SKIP {len(skips)}")
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                       "results_p0_fixes_20261113.json")
+    out = _results_path("results_p0_fixes_20261113.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"work_dir": WORK, "results": RESULTS},
                   f, ensure_ascii=False, indent=2)
@@ -590,3 +593,14 @@ if __name__ == "__main__":
     # 在本脚本里没有收益且偶发退出期崩溃，直接以结果码退出。
     sys.stdout.flush()
     os._exit(code)
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

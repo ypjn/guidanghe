@@ -13,6 +13,11 @@ from folder_watch import (  # noqa: E402
     FolderWatch, accept_watch_path, coalesce_watch,
 )
 
+try:
+    from ._paths import make_dir_link
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import make_dir_link
+
 
 class FolderWatchPathTests(unittest.TestCase):
     def test_ignores_own_output_links_and_deletes(self):
@@ -25,7 +30,8 @@ class FolderWatchPathTests(unittest.TestCase):
             outside = os.path.join(tmp, "外面")
             os.makedirs(outside)
             link = os.path.join(root, "逃逸")
-            os.symlink(outside, link, target_is_directory=True)
+            # Windows 没有符号链接权限时用 junction，产品同样按链接处理。
+            make_dir_link(outside, link)
             self.assertTrue(accept_watch_path(root, note, "created"))
             self.assertFalse(accept_watch_path(
                 root, os.path.join(root, "_已整理", "a.txt"), "created"))
@@ -129,6 +135,36 @@ class FolderWatchWindowTests(unittest.TestCase):
         self.assertIn("不会自动移动", window.statusBar().currentMessage())
         self.assertTrue(load_prefs().folder_watch_enabled)
         window.closeEvent(QCloseEvent())
+        self.assertEqual(window._folder_watch.root, "")
+        del app
+
+    def test_close_timer_does_not_restart_watch(self):
+        app_dir = tempfile.mkdtemp(prefix="archivebox_watch_app_")
+        os.environ["ARCHIVEBOX_APP_DIR"] = app_dir
+        from PySide6.QtGui import QCloseEvent
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        import main
+
+        app = QApplication.instance() or QApplication([])
+        window = main.MainWindow()
+        self.addCleanup(window._folder_watch.stop)
+        root = tempfile.mkdtemp(prefix="archivebox_watch_root_")
+        window.path_edit.setText(root)
+        window._act_folder_watch.setChecked(True)
+        if not window._act_folder_watch.isChecked():
+            self.skipTest(window.statusBar().currentMessage() or "监视组件不可用")
+        self.assertTrue(window._folder_watch.root)
+        window.closeEvent(QCloseEvent())
+        self.assertFalse(window._folder_watch_timer.isActive())
+        QTest.qWait(800)
+        self.assertEqual(window._folder_watch.root, "")
+        self.assertFalse(window._folder_watch_timer.isActive())
+        fresh = os.path.join(root, "关掉之后.txt")
+        with open(fresh, "w", encoding="utf-8") as handle:
+            handle.write("x\n")
+        QTest.qWait(1200)
+        self.assertIsNone(window._folder_watch.flush())
         self.assertEqual(window._folder_watch.root, "")
         del app
 

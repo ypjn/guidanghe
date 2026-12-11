@@ -23,6 +23,11 @@ from planner import (  # noqa: E402
 from scanner import FileEntry, ScanResult, scan_directory  # noqa: E402
 from storage import Storage  # noqa: E402
 
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
+
 
 def check(name, cond, detail=""):
     if not cond:
@@ -53,21 +58,25 @@ def t_semester_names():
 
 def t_directory_beats_filename():
     cfg = compiled()
-    paper = classify_context("高等数学/往年题/2019/期末试卷.pdf", cfg)
+
+    def native(path):
+        return path.replace("/", os.sep)
+
+    paper = classify_context(native("高等数学/往年题/2019/期末试卷.pdf"), cfg)
     check("往年题锚点", paper.anchor_index == 0 and paper.category == "高等数学",
           paper.rule_desc)
-    essay = classify_context("高等数学/英语作业.pdf", cfg)
+    essay = classify_context(native("高等数学/英语作业.pdf"), cfg)
     check("目录盖过英语作业", essay.category == "高等数学"
           and essay.direction == "课程", essay.rule_desc)
-    thesis = classify_context("高等数学/课程论文.docx", cfg)
+    thesis = classify_context(native("高等数学/课程论文.docx"), cfg)
     check("课程论文留在课程", thesis.direction == "课程"
           and thesis.category == "高等数学", thesis.rule_desc)
-    senior = classify_context("2023-2024-2/计组/实验报告.pdf", cfg)
+    senior = classify_context(native("2023-2024-2/计组/实验报告.pdf"), cfg)
     check("学长学年仍借用", senior.semester == "2023-2024-2"
           and senior.category == "计算机组成原理"
           and senior.rule_key.startswith("semester_dir_borrowed:"),
           senior.rule_desc)
-    own = classify_context("大二上/数据结构/作业.pdf", cfg)
+    own = classify_context(native("大二上/数据结构/作业.pdf"), cfg)
     check("本人学期目录", own.rule_key.startswith("semester_dir:")
           and own.semester == "大二上", own.rule_desc)
 
@@ -78,7 +87,7 @@ def t_directory_beats_filename():
     items, _ = classify_entries(
         scan_directory(root, detect_project_roots=False),
         MODE_BY_DIRECTION_SEMESTER, [])
-    by = {item.file.rel_path: item for item in items}
+    by = {norm_path(item.file.rel_path): item for item in items}
     kept = by["高等数学/往年题/2019/期末试卷.pdf"]
     check("内部路径保留", "往年题" in (kept.inner_path or "")
           and "2019" in (kept.inner_path or ""),
@@ -102,7 +111,7 @@ def t_neighbor_generic_unchecked():
     items, _ = classify_entries(
         scan_directory(root, detect_project_roots=False),
         MODE_BY_DIRECTION_SEMESTER, [])
-    by = {item.file.rel_path: item for item in items}
+    by = {norm_path(item.file.rel_path): item for item in items}
     stray = by["新建文件夹/实验报告2.docx"]
     check("实验报告不并进高数", not stray.rule_key.startswith("neighbor:"),
           stray.rule_applied)
@@ -267,3 +276,14 @@ if __name__ == "__main__":
         import traceback
         traceback.print_exc()
         raise SystemExit(1)
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

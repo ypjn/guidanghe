@@ -20,6 +20,11 @@ from planner import (  # noqa: E402
 )
 from scanner import scan_directory  # noqa: E402
 
+try:
+    from ._paths import by_rel
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import by_rel
+
 
 def _plan(paths):
     root = tempfile.mkdtemp(prefix="archivebox_contest_")
@@ -32,7 +37,7 @@ def _plan(paths):
             f.write("x")
     scan = scan_directory(root, detect_project_roots=False)
     items, _ = classify_entries(scan, MODE_BY_DIRECTION_SEMESTER, [])
-    return {item.file.rel_path: item for item in items}
+    return by_rel(items)
 
 
 def main() -> None:
@@ -105,14 +110,17 @@ def main() -> None:
          and in_folder.rule_key.startswith("semester_dir:")
          and "计组实验" in in_folder.target_rel_path,
          f"{in_folder.rule_key} {in_folder.target_rel_path}"),
+        # S4 / planner F-20：目录里已经认出计组后，.circ 兜底不再补默认学期；
+        # 路径里没有学期时如实归入「未识别学期」，不猜成大二上。
         (below.category == "计算机组成原理"
-         and below.rule_key == "ext:circ"
+         and below.rule_key.startswith("dir_course:")
          and below.target_rel_path
-         == "_已整理/课程/大二上/计算机组成原理/工程图/计组实验/个人实验/译码器.circ",
-         below.target_rel_path),
-        (misplaced.category == "计算机组成原理"
+         == "_已整理/课程/未识别学期/计算机组成原理/工程图/个人实验/译码器.circ",
+         f"{below.rule_key} {below.target_rel_path}"),
+        # S4：学期内目录（数据结构）比扩展名兜底更具体，.circ 保持目录给的分类。
+        (misplaced.category == "数据结构"
          and misplaced.target_rel_path
-         == "_已整理/课程/大二上/计算机组成原理/工程图/作业/误放.circ",
+         == "_已整理/课程/大二上/数据结构/工程图/作业/误放.circ",
          misplaced.target_rel_path),
     ])
     failed = [detail for ok, detail in checks if not ok]
@@ -129,3 +137,14 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

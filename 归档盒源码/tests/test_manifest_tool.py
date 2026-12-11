@@ -19,15 +19,25 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from manifest_tool import fs_manifest, compare_manifests, dup_stats
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
-BASE = "/tmp/_manifest_tool_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_manifest_tool_verify")
 RESULTS: list = []
+
+
+def norm(values):
+    """比较前把路径列表归一成 `/` 分隔（Windows 上产品返回 `\\`）。"""
+    return {str(v).replace("\\", "/") for v in values}
 
 
 def rec(tid, title, status, evidence=""):
@@ -80,7 +90,7 @@ def main():
     wr(r2, "课程/extra.txt", "新增文件")       # 清单建立后新增
     m2b, e2b, _ = fs_manifest(r2)
     c2 = compare_manifests(m2a, m2b, e2a, e2b)
-    ok2 = (c2["extra_n"] == 1 and "课程/extra.txt" in c2["extra"]
+    ok2 = (c2["extra_n"] == 1 and "课程/extra.txt" in norm(c2["extra"])
            and not c2["ok"])
     rec("T2", "清单建立后原目录新增文件 → 检测为多余，整体失败",
         "通过" if ok2 else "未通过",
@@ -95,8 +105,8 @@ def main():
     m3b, e3b, _ = fs_manifest(r3)
     c3 = compare_manifests(m3a, m3b, e3a, e3b)
     ok3 = (c3["extra_n"] == 1
-           and "_已整理/leftover.txt" in c3["extra"] and not c3["ok"]
-           and "_已整理/旧文件.txt" in m3a and "_已整理/旧文件.txt" in m3b)
+           and "_已整理/leftover.txt" in norm(c3["extra"]) and not c3["ok"]
+           and "_已整理/旧文件.txt" in norm(m3a) and "_已整理/旧文件.txt" in norm(m3b))
     rec("T3", "_已整理 残留文件 → 检测为多余；执行前已有文件本就在清单内",
         "通过" if ok3 else "未通过",
         f"多余 {c3['extra_n']} 个：{c3['extra']}；"
@@ -111,7 +121,7 @@ def main():
     os.remove(os.path.join(r4, "课程", "a.pdf"))
     m4b, e4b, _ = fs_manifest(r4)
     c4 = compare_manifests(m4a, m4b, e4a, e4b)
-    ok4 = (c4["missing_n"] == 1 and "课程/a.pdf" in c4["missing"]
+    ok4 = (c4["missing_n"] == 1 and "课程/a.pdf" in norm(c4["missing"])
            and not c4["ok"])
     rec("T4", "删除原文件 → 检测为缺失",
         "通过" if ok4 else "未通过",
@@ -124,7 +134,7 @@ def main():
     wr(r5, "笔记.txt", "BBBB")          # 仍是 4 字节，内容已变
     m5b, e5b, _ = fs_manifest(r5)
     c5 = compare_manifests(m5a, m5b, e5a, e5b)
-    ok5 = (c5["changed_n"] == 1 and "笔记.txt" in c5["changed"]
+    ok5 = (c5["changed_n"] == 1 and "笔记.txt" in norm(c5["changed"])
            and m5a["笔记.txt"][0] == m5b["笔记.txt"][0]     # 大小相同
            and m5a["笔记.txt"][1] != m5b["笔记.txt"][1]     # SHA 不同
            and not c5["ok"])
@@ -169,8 +179,8 @@ def main():
     wr(r7, "项目/main.py", "print(2)")                  # 修改保护目录内文件
     m7b, e7b, _ = fs_manifest(r7)
     c7 = compare_manifests(m7a, m7b, e7a, e7b)
-    ok7 = (c7["changed_n"] == 1 and "项目/main.py" in c7["changed"]
-           and "项目/.git/HEAD" in m7a and not c7["ok"])
+    ok7 = (c7["changed_n"] == 1 and "项目/main.py" in norm(c7["changed"])
+           and "项目/.git/HEAD" in norm(m7a) and not c7["ok"])
     rec("T7", "自动保护目录内的文件变化 → 仍能检测",
         "通过" if ok7 else "未通过",
         f"变化 {c7['changed_n']} 个：{c7['changed']}；"
@@ -183,29 +193,40 @@ def main():
     os.makedirs(outside)
     wr(outside, "外部文件.txt", "不应被枚举")
     wr(r8, "课程/a.pdf", "A" * 100)
-    os.symlink(outside, os.path.join(r8, "外部目录链接"))   # 目录链接 → 根外
-    os.symlink(outside + "/外部文件.txt",
-               os.path.join(r8, "外部文件链接.txt"))        # 文件链接 → 根外
-    inner = os.path.join(r8, "课程")
-    os.symlink(inner, os.path.join(r8, "课程自引用"))       # 目录链接 → 根内
-    m8, e8, _ = fs_manifest(r8)
-    escaped = [k for k in m8 if k.startswith("外部目录链接/")
-               or k.startswith("课程自引用/")]
-    ok8 = ("外部文件链接.txt" in m8
-           and m8["外部文件链接.txt"] == ["link", outside + "/外部文件.txt"]
-           and "外部目录链接" in m8 and "课程自引用" in m8
-           and not escaped and not e8)
-    rec("T8", "符号链接不跟随、不越界：链接记录目标，目标内容不枚举",
-        "通过" if ok8 else "未通过",
-        f"清单 {len(m8)} 条；链接条目="
-        f"{[k for k in m8 if m8[k][0] == 'link']}；"
-        f"越界条目={escaped}；错误={len(e8)}")
+    try:
+        os.symlink(outside, os.path.join(r8, "外部目录链接"))   # 目录链接 → 根外
+        os.symlink(outside + "/外部文件.txt",
+                   os.path.join(r8, "外部文件链接.txt"))        # 文件链接 → 根外
+        inner = os.path.join(r8, "课程")
+        os.symlink(inner, os.path.join(r8, "课程自引用"))       # 目录链接 → 根内
+    except OSError as exc:
+        # Windows 非管理员且未开开发者模式时不能建符号链接（WinError 1314）。
+        rec("T8", "符号链接不跟随、不越界：链接记录目标，目标内容不枚举", "未测",
+            f"当前环境不能创建符号链接：{exc}")
+    else:
+        m8, e8, _ = fs_manifest(r8)
+        escaped = [k for k in m8 if k.startswith("外部目录链接/")
+                   or k.startswith("课程自引用/")]
+        link_value = m8.get("外部文件链接.txt", [])
+        ok8 = ("外部文件链接.txt" in m8
+               and len(link_value) == 2 and link_value[0] == "link"
+               and norm([link_value[1]]) == {outside + "/外部文件.txt"}
+               and "外部目录链接" in m8 and "课程自引用" in m8
+               and not escaped and not e8)
+        rec("T8", "符号链接不跟随、不越界：链接记录目标，目标内容不枚举",
+            "通过" if ok8 else "未通过",
+            f"清单 {len(m8)} 条；链接条目="
+            f"{[k for k in m8 if m8[k][0] == 'link']}；"
+            f"越界条目={escaped}；错误={len(e8)}")
 
     # ---------- T9: 不可读文件 → 显式报错，不静默判定通过 ----------
     r9 = fresh("t9")
     wr(r9, "课程/a.pdf", "A" * 100)
     wr(r9, "课程/锁.pdf", "L" * 100)
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    if os.name == "nt":
+        rec("T9", "不可读文件 → 显式报错（Windows 无 POSIX 权限位，跳过 chmod 用例）",
+            "未测", "Windows 的 chmod 只切只读位，造不出不可读文件")
+    elif hasattr(os, "geteuid") and os.geteuid() == 0:
         rec("T9", "不可读文件 → 显式报错（以 root 运行，跳过 chmod 用例）",
             "未测", "root 权限下 chmod 000 仍可读取，用例不适用")
     else:
@@ -215,7 +236,7 @@ def main():
             m9b, e9b, _ = fs_manifest(r9)
             c9 = compare_manifests(m9a, m9b, e9a, e9b)
             ok9 = (len(e9b) >= 1
-                   and any(p == "课程/锁.pdf" for p, _ in e9b)
+                   and any(norm(p) == "课程/锁.pdf" for p, _ in e9b)
                    and not c9["ok"])
             rec("T9", "不可读文件 → 显式报错并判失败，不静默通过",
                 "通过" if ok9 else "未通过",
@@ -230,7 +251,7 @@ def main():
     wr(r10, ".organizer/history.db", "db-data")
     wr(r10, "_已整理/用户文件.txt", "用户文件必须纳入")
     m10, e10, _ = fs_manifest(r10)
-    ok10 = ("课程/a.pdf" in m10 and "_已整理/用户文件.txt" in m10
+    ok10 = ("课程/a.pdf" in norm(m10) and "_已整理/用户文件.txt" in norm(m10)
             and not any(k.startswith(".organizer") for k in m10)
             and len(m10) == 2)
     rec("T10", "排除规则：仅排除 .organizer，用户文件（含 _已整理）一律纳入",
@@ -241,7 +262,10 @@ def main():
     # ---------- T11: 无法进入的目录 → 显式报错，不静默跳过 ----------
     # 回归：旧版 fs_manifest 未给 os.walk 传 onerror，权限拒绝的目录
     # 会被 os.walk 默认静默跳过，目录内全部文件从清单里消失且无任何错误。
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    if os.name == "nt":
+        rec("T11", "无法进入的目录 → 显式报错（Windows 无 POSIX 权限位，跳过 chmod 用例）",
+            "未测", "Windows 的 chmod 只切只读位，造不出无法进入的目录")
+    elif hasattr(os, "geteuid") and os.geteuid() == 0:
         rec("T11", "无法进入的目录 → 显式报错（以 root 运行，跳过 chmod 用例）",
             "未测", "root 权限下 chmod 000 仍可进入，用例不适用")
     else:
@@ -295,10 +319,10 @@ def main():
         "counts": {"total": len(RESULTS), "pass": passed,
                    "fail": failed, "unverified": untested},
     }
-    out = os.path.join(HERE, "results_manifest_tool.json")
+    out = _results_path("results_manifest_tool.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    txt = os.path.join(HERE, "results_manifest_tool.txt")
+    txt = _results_path("results_manifest_tool.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 — 独立清单工具专项测试结果\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -318,3 +342,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

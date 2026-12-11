@@ -12,7 +12,7 @@
 import os, sys, tempfile, shutil, threading, time, json
 from collections import Counter
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 from scanner import scan_directory, _find_all_project_roots, _looks_like_project_root
@@ -25,8 +25,16 @@ from executor import (
     execute_plan, undo_latest_batch, recover_batch,
 )
 from utils import sha256_file
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
+try:
+    from ._paths import rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import rel as norm_path
 
-BASE = "/tmp/_v11_e2e_verify"
+BASE = os.path.join(tempfile.gettempdir(), "_v11_e2e_verify")
 RESULTS = []
 
 def rec(tid, title, status, evidence=""):
@@ -82,8 +90,10 @@ def t_paths():
 
     sr = scan_directory(root, detect_project_roots=False)
     plan = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [])
-    tmap = {i.file.rel_path: i.target_rel_path for i in plan.items}
-    imap = {i.file.rel_path: i.inner_path for i in plan.items}
+    tmap = {norm_path(i.file.rel_path): norm_path(i.target_rel_path)
+            for i in plan.items}
+    imap = {norm_path(i.file.rel_path): norm_path(i.inner_path)
+            for i in plan.items}
 
     cases = [
         # (源, 期望目标, 描述)
@@ -118,8 +128,8 @@ def t_paths():
 
     all_ok = True
     for idx, (src, exp_dst, desc) in enumerate(cases, 1):
-        got = tmap.get(src, "<缺失>")
-        ok = got == exp_dst
+        got = tmap.get(norm_path(src), "<缺失>")
+        ok = got == norm_path(exp_dst)
         if not ok:
             all_ok = False
             rec(f"P{idx}", desc, "未通过",
@@ -226,7 +236,10 @@ def t_protect_explicit():
     # 显式保护归档盒源码目录（模拟 main.py 会做的事）
     # 源码目录不在 root 下面，所以不会被 root.startswith(...) 匹配
     # 但 root 就是源码目录的情况... 让我们测一下 protect_dirs 指向外部目录
-    sr3 = scan_directory(root, protect_dirs=["/tmp/某个不存在的外部目录"], detect_project_roots=False)
+    sr3 = scan_directory(
+        root, protect_dirs=[os.path.join(tempfile.gettempdir(),
+                                         "某个不存在的外部目录")],
+        detect_project_roots=False)
     rec("PE3", "protect_dirs 指向 root 外部目录不报错", "通过"
         if sr3.protected_count == 0 else "未通过")
 
@@ -317,6 +330,9 @@ def t_e2e():
 
     sr = scan_directory(root, detect_project_roots=False)
     plan = generate_plan(sr, MODE_BY_DIRECTION_SEMESTER, [])
+    # 现行策略：待定项默认不勾选（planner F-20），端到端用例模拟用户全选
+    for _it in plan.items:
+        _it.selected = True
 
     rec("TE1", "端到端计划生成 5 项", "通过" if plan.total == 5 else "未通过",
         f"plan.total={plan.total}")
@@ -422,10 +438,10 @@ def main():
         "summary": {"total": len(RESULTS), "pass": passed,
                     "fail": failed, "unverified": unv},
     }
-    out = os.path.join(results_dir, "results_v11_e2e.json")
+    out = _results_path("results_v11_e2e.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
-    txt = os.path.join(results_dir, "results_v11_e2e.txt")
+    txt = _results_path("results_v11_e2e.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 V1.1 端到端验证 — 结果清单\n")
         f.write(f"时间: {meta['ts']}\n命令: {meta['command']}\n")
@@ -446,3 +462,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

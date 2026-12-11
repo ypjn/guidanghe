@@ -5,7 +5,6 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication, QPainter, QPen, QColor
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -26,23 +25,31 @@ from ai_fallback import (
     apply_provider_defaults,
     detect_from_paste,
     get_provider,
+    list_ollama_models,
     normalize_base_url,
+    ollama_agent_prompt,
     probe_settings,
     provider_choices,
     save_settings,
 )
 
-OLLAMA_AGENT_PROMPT = (
-    "请在这台 Mac 上安装并启动 Ollama，拉下一个能用的模型，"
-    "确认 http://127.0.0.1:11434/v1 可以访问。"
-    "配好后我回到归档盒，选择「Ollama 本地」，点测试连接。"
-)
+OLLAMA_AGENT_PROMPT = ollama_agent_prompt(get_provider("ollama").model)
+
+_TUTORIAL_NOTES = {
+    "deepseek": (
+        "登录页是 https://platform.deepseek.com 。登录后点左侧 API keys。"
+        "点 Create new API key，复制生成的那一串，贴进本窗口下方的 API Key 框，再点测试连接。"
+        "官网打不开：检查网络，或换一家，也可以点取消回去整理。"
+        "余额不足：打开 https://platform.deepseek.com/top_up 充值后再测。"
+        "测试失败时，已经贴上的密钥会留在输入框里。"
+    ),
+}
 
 _TUTORIALS = {
     "deepseek": (
-        "打开 DeepSeek 的密钥页面并登录。",
-        "新建一个 API Key。",
-        "复制密钥，贴回下面的输入框。",
+        "登录 platform.deepseek.com，打开左侧 API keys。",
+        "点 Create new API key，复制新密钥。",
+        "贴进本窗口下方的 API Key 框，再点测试连接。",
     ),
     "openai": (
         "打开 OpenAI 的密钥页面并登录。",
@@ -133,22 +140,25 @@ class _PictureStep(QWidget):
 
 
 class _ProbeThread(QThread):
-    finished_with = Signal(bool, str)
+    finished_with = Signal(int, object, bool, str)
 
-    def __init__(self, settings: AiSettings, parent=None):
+    def __init__(self, settings: AiSettings, token: int, stamp: tuple, parent=None):
         super().__init__(parent)
         self._settings = settings
+        self._token = token
+        self._stamp = stamp
 
     def run(self) -> None:
         try:
-            probe_settings(self._settings, timeout=20)
+            text = probe_settings(self._settings, timeout=20)
         except AiStop as exc:
-            self.finished_with.emit(False, str(exc))
+            self.finished_with.emit(self._token, self._stamp, False, str(exc))
             return
         except Exception as exc:  # noqa: BLE001 — 测试失败要显示在窗口上
-            self.finished_with.emit(False, f"测试没有完成：{exc}")
+            self.finished_with.emit(
+                self._token, self._stamp, False, f"测试没有完成：{exc}")
             return
-        self.finished_with.emit(True, "")
+        self.finished_with.emit(self._token, self._stamp, True, text)
 
 
 class AiSettingsDialog(QDialog):
@@ -165,7 +175,11 @@ class AiSettingsDialog(QDialog):
             setup_dismissed=settings.setup_dismissed,
         )
         self._probe: _ProbeThread | None = None
-        self._probe_stamp: tuple | None = None
+        self._probe_token = 0
+        self._accepted: tuple | None = None
+        self._drafts: dict[str, str] = {}
+        self._model_drafts: dict[str, str] = {}
+        self._form_provider = "deepseek"
         self._build_ui()
         self._load_into_form()
 
@@ -176,7 +190,7 @@ class AiSettingsDialog(QDialog):
 
         intro = QLabel(
             "选择要用的厂商。密钥只发给这一家，归档盒不提供密钥。"
-            "拿不准的文件要等你勾选下面的开关才会发请求。"
+            "保存不会把文件发出去。要问待定文件，回到预览后再确认。"
         )
         intro.setWordWrap(True)
         intro.setStyleSheet("color:#334155;")
@@ -204,15 +218,21 @@ class AiSettingsDialog(QDialog):
         root.addLayout(link_row)
 
         self.tutorial = QWidget()
-        tutorial_layout = QHBoxLayout(self.tutorial)
+        tutorial_layout = QVBoxLayout(self.tutorial)
         tutorial_layout.setContentsMargins(0, 0, 0, 0)
+        picture_row = QHBoxLayout()
         self._pictures = [
             _PictureStep(1, ""),
             _PictureStep(2, ""),
             _PictureStep(3, ""),
         ]
         for picture in self._pictures:
-            tutorial_layout.addWidget(picture)
+            picture_row.addWidget(picture)
+        tutorial_layout.addLayout(picture_row)
+        self.tutorial_note = QLabel("")
+        self.tutorial_note.setWordWrap(True)
+        self.tutorial_note.setStyleSheet("color:#334155;")
+        tutorial_layout.addWidget(self.tutorial_note)
         self.tutorial.hide()
         root.addWidget(self.tutorial)
 
@@ -234,8 +254,11 @@ class AiSettingsDialog(QDialog):
         self.btn_show_local = QPushButton("我有基础，自己检查")
         self.btn_show_local.setCheckable(True)
         self.btn_show_local.toggled.connect(self._toggle_local_details)
+        self.btn_skip_ollama = QPushButton("先不使用")
+        self.btn_skip_ollama.clicked.connect(self.reject)
         ollama_buttons.addWidget(self.btn_copy_agent)
         ollama_buttons.addWidget(self.btn_show_local)
+        ollama_buttons.addWidget(self.btn_skip_ollama)
         ollama_buttons.addStretch(1)
         self.ollama_buttons = QWidget()
         self.ollama_buttons.setLayout(ollama_buttons)
@@ -247,6 +270,19 @@ class AiSettingsDialog(QDialog):
         self.local_details.setStyleSheet("color:#475569;")
         self.local_details.hide()
         root.addWidget(self.local_details)
+
+        self.model_pick = QComboBox()
+        self.model_pick.setEditable(True)
+        self.model_pick.setObjectName("ollamaModel")
+        self.model_pick.currentTextChanged.connect(self._invalidate_probe)
+        model_row = QHBoxLayout()
+        self.model_pick_label = QLabel("要测的模型")
+        model_row.addWidget(self.model_pick_label)
+        model_row.addWidget(self.model_pick, stretch=1)
+        self.model_pick_host = QWidget()
+        self.model_pick_host.setLayout(model_row)
+        self.model_pick_host.hide()
+        root.addWidget(self.model_pick_host)
 
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -303,11 +339,18 @@ class AiSettingsDialog(QDialog):
         self.advanced.hide()
         root.addWidget(self.advanced)
 
-        self.enabled_check = QCheckBox("拿不准的文件问联网 AI")
-        root.addWidget(self.enabled_check)
+        self.send_note = QLabel(
+            "保存只记下这一家的密钥，不会打开「拿不准的文件问联网 AI」。"
+            "要问待定文件，回到预览，点「让 AI 复核待定项」。"
+            "第一次会说明发给哪一家、会发送哪些信息，确认后才发出。"
+        )
+        self.send_note.setWordWrap(True)
+        self.send_note.setStyleSheet("color:#334155;")
+        root.addWidget(self.send_note)
 
         tip = QLabel(
             "整理、预览和撤销不需要这把密钥。密钥保存在本机应用数据目录，不会上传到归档盒的服务器。"
+            "测试失败可以留着密钥重试、换一家，或点取消回去整理。"
         )
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#64748B;font-size:12px;")
@@ -327,7 +370,13 @@ class AiSettingsDialog(QDialog):
         self.feedback = install(root, self.status, hide_source=False)
 
     def _load_into_form(self) -> None:
-        idx = self.provider_combo.findData(self._settings.provider_id or "deepseek")
+        provider_id = self._settings.provider_id or "deepseek"
+        self._form_provider = provider_id
+        if provider_id != "ollama" and self._settings.api_key:
+            self._drafts[provider_id] = self._settings.api_key
+        if provider_id == "ollama" and self._settings.model:
+            self._model_drafts["ollama"] = self._settings.model
+        idx = self.provider_combo.findData(provider_id)
         if idx < 0:
             idx = self.provider_combo.findData("deepseek")
         self.provider_combo.blockSignals(True)
@@ -335,8 +384,8 @@ class AiSettingsDialog(QDialog):
         self.provider_combo.blockSignals(False)
         self.base_url_edit.setText(self._settings.base_url)
         self.model_edit.setText(self._settings.model)
-        self.key_edit.setText(self._settings.api_key)
-        self.enabled_check.setChecked(bool(self._settings.enabled))
+        self.key_edit.setText(self._drafts.get(provider_id, ""))
+        self._fill_model_pick(self._model_drafts.get("ollama") or get_provider("ollama").model)
         self._sync_provider_ui(keep_custom_fields=True)
         self._invalidate_probe()
 
@@ -349,6 +398,9 @@ class AiSettingsDialog(QDialog):
         if provider_id == "custom":
             base_url = normalize_base_url(self.base_url_edit.text())
             model = self.model_edit.text().strip()
+        elif provider_id == "ollama":
+            base_url = spec.base_url
+            model = self._ollama_model()
         else:
             base_url = spec.base_url
             model = spec.model
@@ -375,11 +427,12 @@ class AiSettingsDialog(QDialog):
             self.link_btn.setText(f"打开{spec.name}密钥页面")
         self.ollama_box.setVisible(ollama)
         self.ollama_buttons.setVisible(ollama)
+        self.model_pick_host.setVisible(ollama)
         self.local_details.setVisible(ollama and self.btn_show_local.isChecked())
-        if ollama:
+        if ollama and not self.btn_show_local.isChecked():
             self.local_details.setText(
-                f"地址 {spec.base_url}\n模型 {spec.model}\n"
-                "确认本机已经启动后，点测试连接。"
+                f"要测的模型名是「{self._ollama_model()}」。"
+                "助手任务里写的也是这一个名字。"
             )
         self.key_label.setVisible(not ollama)
         self.key_edit.setVisible(not ollama)
@@ -393,12 +446,50 @@ class AiSettingsDialog(QDialog):
         captions = _TUTORIALS.get(provider_id, _TUTORIALS["custom"])
         for picture, caption in zip(self._pictures, captions):
             picture.set_caption(caption)
+        note = _TUTORIAL_NOTES.get(provider_id, "")
+        if spec.region_note:
+            note = (note + " " + spec.region_note).strip()
+        self.tutorial_note.setText(note)
+        self.tutorial_note.setVisible(bool(note))
         can_test = self._draft().ready()
         self.btn_test.setEnabled(can_test and not (self._probe and self._probe.isRunning()))
 
+    def _ollama_model(self) -> str:
+        text = self.model_pick.currentText().strip()
+        return text or get_provider("ollama").model
+
+    def _fill_model_pick(self, current: str, extras: list[str] | None = None) -> None:
+        names: list[str] = []
+        for name in [current, *(extras or [])]:
+            name = (name or "").strip()
+            if name and name not in names:
+                names.append(name)
+        self.model_pick.blockSignals(True)
+        self.model_pick.clear()
+        for name in names:
+            self.model_pick.addItem(name)
+        if current:
+            self.model_pick.setCurrentText(current)
+        self.model_pick.blockSignals(False)
+
     def _on_provider_changed(self, *_args) -> None:
+        previous = self._form_provider
+        if previous == "ollama":
+            self._model_drafts["ollama"] = self._ollama_model()
+        elif previous:
+            self._drafts[previous] = self.key_edit.text()
         provider_id = self._selected_id()
-        if provider_id not in ("custom",):
+        self._form_provider = provider_id
+        self.key_edit.blockSignals(True)
+        self.key_edit.setText("" if provider_id == "ollama" else self._drafts.get(provider_id, ""))
+        self.key_edit.blockSignals(False)
+        if provider_id == "custom":
+            pass
+        elif provider_id == "ollama":
+            spec = get_provider(provider_id)
+            self.base_url_edit.setText(spec.base_url)
+            self._fill_model_pick(self._model_drafts.get("ollama") or spec.model)
+        else:
             spec = get_provider(provider_id)
             self.base_url_edit.setText(spec.base_url)
             self.model_edit.setText(spec.model)
@@ -406,13 +497,17 @@ class AiSettingsDialog(QDialog):
         self._invalidate_probe()
 
     def _invalidate_probe(self, *_args) -> None:
-        if self._probe_stamp != self._stamp():
-            self._probe_stamp = None
-            self._btn_save.setVisible(False)
-            if self.status.text() in ("密钥可用", "本机 Ollama 可以访问。"):
-                self.status.setText("")
-        self.btn_test.setEnabled(
-            self._draft().ready() and not (self._probe and self._probe.isRunning()))
+        self._probe_token += 1
+        self._accepted = None
+        self._btn_save.setVisible(False)
+        if (
+            self.status.text() in ("密钥可用",)
+            or self.status.text().startswith("本机 Ollama 可以访问")
+            or self.status.text().startswith("正在测试")
+        ):
+            self.status.setText("")
+        running = self._probe is not None and self._probe.isRunning()
+        self.btn_test.setEnabled(self._draft().ready() and not running)
 
     def _toggle_tutorial(self, checked: bool) -> None:
         self.tutorial.setVisible(checked)
@@ -421,7 +516,22 @@ class AiSettingsDialog(QDialog):
         self.advanced.setVisible(checked)
 
     def _toggle_local_details(self, checked: bool) -> None:
-        self.local_details.setVisible(checked and self._selected_id() == "ollama")
+        show = checked and self._selected_id() == "ollama"
+        self.local_details.setVisible(show)
+        if not show:
+            return
+        spec = get_provider("ollama")
+        try:
+            names = list_ollama_models(spec.base_url, timeout=2)
+        except AiStop as exc:
+            self.local_details.setText(str(exc) + f"\n地址 {spec.base_url}")
+            return
+        self._fill_model_pick(self._ollama_model(), names)
+        shown = "、".join(names) if names else "（还没有已安装的模型）"
+        self.local_details.setText(
+            f"地址 {spec.base_url}\n已安装：{shown}\n"
+            f"这次要测的模型名是「{self._ollama_model()}」。"
+        )
 
     def _open_key_page(self) -> None:
         url = get_provider(self._selected_id()).key_page_url
@@ -429,28 +539,60 @@ class AiSettingsDialog(QDialog):
             QDesktopServices.openUrl(QUrl(url))
 
     def _copy_agent_prompt(self) -> None:
-        QGuiApplication.clipboard().setText(OLLAMA_AGENT_PROMPT)
-        self.status.setText("已复制。贴给 WorkBuddy 或同类助手。")
+        prompt = ollama_agent_prompt(self._ollama_model())
+        QGuiApplication.clipboard().setText(prompt)
+        self.status.setText(
+            f"已复制。模型名是「{self._ollama_model()}」。贴给 WorkBuddy 或同类助手。"
+        )
         self.feedback.reflect(self.status.text())
+
+    def _apply_detected(self, detected) -> None:
+        idx = self.provider_combo.findData(detected.provider_id)
+        if idx < 0:
+            idx = self.provider_combo.findData("custom")
+        if detected.api_key and detected.provider_id != "ollama":
+            self._drafts[detected.provider_id] = detected.api_key
+        self.provider_combo.setCurrentIndex(max(0, idx))
+        if detected.provider_id == "custom":
+            self.base_url_edit.setText(detected.base_url)
+            self.model_edit.setText(detected.model)
+        if detected.api_key and self._selected_id() != "ollama":
+            self.key_edit.setText(detected.api_key)
 
     def _on_detect(self) -> None:
         text = self.paste_edit.toPlainText().strip()
         if not text:
             text = self.key_edit.text().strip() or self.base_url_edit.text().strip()
         detected = detect_from_paste(text)
-        idx = self.provider_combo.findData(detected.provider_id)
-        if idx < 0:
-            idx = self.provider_combo.findData("custom")
-        self.provider_combo.blockSignals(True)
-        self.provider_combo.setCurrentIndex(max(0, idx))
-        self.provider_combo.blockSignals(False)
-        self.base_url_edit.setText(detected.base_url)
-        self.model_edit.setText(detected.model)
-        if detected.api_key:
-            self.key_edit.setText(detected.api_key)
         note = f"识别结果：{detected.provider_name}。"
         if detected.notes:
             note += " " + " ".join(detected.notes)
+        # 普通 sk- 没有地址、也没有厂商前缀时，仍归当前选择，不改判成 DeepSeek。
+        if detected.confidence == "default":
+            if detected.api_key and self._selected_id() != "ollama":
+                self.key_edit.setText(detected.api_key)
+            note = "没有识别出另一家，仍按当前选择处理。"
+            if detected.api_key:
+                note += "密钥已留在当前这一家的输入框。"
+            self.status.setText(note)
+            self.feedback.reflect(note)
+            self._invalidate_probe()
+            return
+        if detected.provider_id != self._selected_id():
+            answer = QMessageBox.question(
+                self,
+                "联网 AI",
+                f"这段内容识别成「{detected.provider_name}」。\n"
+                f"接口：{detected.base_url}\n模型：{detected.model}\n\n"
+                "要改用这一家吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self.status.setText(note + " 没有切换。")
+                self.feedback.reflect(self.status.text())
+                return
+        self._apply_detected(detected)
         self.status.setText(note)
         self.feedback.reflect(note)
         self._sync_provider_ui(keep_custom_fields=True)
@@ -464,45 +606,46 @@ class AiSettingsDialog(QDialog):
             return
         if self._probe is not None and self._probe.isRunning():
             return
+        self._probe_token += 1
+        token = self._probe_token
+        stamp = self._stamp()
+        self._accepted = None
+        self._btn_save.setVisible(False)
         self.btn_test.setEnabled(False)
         self.status.setText("正在测试…")
-        self._probe = _ProbeThread(draft, self)
+        self._probe = _ProbeThread(draft, token, stamp, self)
         self._probe.finished_with.connect(self._on_probe_done)
         self._probe.start()
 
-    def _on_probe_done(self, ok: bool, detail: str) -> None:
+    def _on_probe_done(self, token: int, stamp: object, ok: bool, detail: str) -> None:
         self.btn_test.setEnabled(self._draft().ready())
-        if not ok:
-            if self._selected_id() == "ollama" and detail.startswith("连不上"):
-                detail = (
-                    "本机的 Ollama 还没就绪。有基础就检查它是否已启动；"
-                    "否则把配置要求交给 WorkBuddy 这类助手。"
-                )
-            self.status.setText(detail)
-            self.feedback.reflect(detail)
-            self._btn_save.setVisible(False)
-            self._probe_stamp = None
+        if token != self._probe_token or tuple(stamp) != self._stamp():
             return
-        self._probe_stamp = self._stamp()
-        text = "本机 Ollama 可以访问。" if self._selected_id() == "ollama" else "密钥可用"
+        if ok and not str(detail or "").strip():
+            ok = False
+            detail = "接口有响应，但没有有效内容。请再测一次。"
+        if not ok:
+            keep = "输入还在。可以再测一次、换一家，或点取消回去整理。"
+            text = f"{detail} {keep}".strip()
+            self.status.setText(text)
+            self.feedback.reflect(text)
+            self._btn_save.setVisible(False)
+            self._accepted = None
+            return
+        self._accepted = tuple(stamp)
+        if self._selected_id() == "ollama":
+            text = f"本机 Ollama 可以访问。模型「{self._ollama_model()}」返回了内容。"
+        else:
+            text = "密钥可用"
         self.status.setText(text)
         self.feedback.reflect(text)
         self._btn_save.setVisible(True)
 
     def _on_save(self) -> None:
         draft = self._draft()
-        if self._probe_stamp != self._stamp():
+        if self._accepted != self._stamp():
             self.feedback.reflect("先点测试连接。通了才能保存。")
             QMessageBox.warning(self, "联网 AI", "先点测试连接。通了才能保存。")
-            return
-        enabled = bool(self.enabled_check.isChecked())
-        if enabled and draft.provider_id != "ollama" and not draft.api_key:
-            self.feedback.reflect("要让拿不准的文件问联网 AI，请先填写 API Key。")
-            QMessageBox.warning(self, "联网 AI", "要让拿不准的文件问联网 AI，请先填写 API Key。")
-            return
-        if enabled and not draft.base_url:
-            self.feedback.reflect("要让拿不准的文件问联网 AI，请先填写接口地址。")
-            QMessageBox.warning(self, "联网 AI", "要让拿不准的文件问联网 AI，请先填写接口地址。")
             return
         if draft.provider_id != "custom" and (not draft.base_url or not draft.model):
             apply_provider_defaults(draft, draft.provider_id)
@@ -510,7 +653,8 @@ class AiSettingsDialog(QDialog):
         self._settings.base_url = draft.base_url
         self._settings.model = draft.model
         self._settings.api_key = draft.api_key
-        self._settings.enabled = bool(enabled and draft.ready())
+        # 保存密钥不等于同意把文件发给这一家。开关留在整理页，默认关。
+        self._settings.enabled = False
         self._settings.setup_dismissed = True
         try:
             save_settings(self._settings)

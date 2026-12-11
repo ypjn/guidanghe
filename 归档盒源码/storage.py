@@ -116,6 +116,8 @@ class BatchRecord:
     summary: str
     # V1.3：本批次实际使用的分类配置快照（推荐模式）；旧库迁移后为空字符串
     config_json: str = ""
+    # 第二批：双根整理时目标文件夹的绝对路径；空字符串表示旧单根批次。
+    target_root: str = ""
 
     # 运行时关联
     actions: List[ActionRecord] = field(default_factory=list)
@@ -270,7 +272,8 @@ class Storage:
                 finished_at TEXT DEFAULT '',
                 rules_json TEXT DEFAULT '',
                 summary TEXT DEFAULT '',
-                config_json TEXT DEFAULT ''
+                config_json TEXT DEFAULT '',
+                target_root TEXT DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS actions (
@@ -302,6 +305,10 @@ class Storage:
         if "config_json" not in cols:
             self.conn.execute(
                 "ALTER TABLE batches ADD COLUMN config_json TEXT DEFAULT ''")
+        # 第二批迁移：双根整理记录目标文件夹；旧批次为空，仍按单根解析。
+        if "target_root" not in cols:
+            self.conn.execute(
+                "ALTER TABLE batches ADD COLUMN target_root TEXT DEFAULT ''")
         # V1.4 迁移：actions 表增加手动修正信息（旧批次自动视为未修正）
         act_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(actions)")}
         for col in ("auto_target_rel", "auto_rule_applied", "override_note",
@@ -329,12 +336,15 @@ class Storage:
         config_json = json.dumps(
             plan.config_snapshot, ensure_ascii=False
         ) if plan.config_snapshot else ""
+        target_root = getattr(plan, "target_root", "") or ""
+        if target_root:
+            target_root = os.path.abspath(target_root)
         cur = self.conn.execute(
             "INSERT INTO batches(root, mode, status, created_at, finished_at, "
-            "rules_json, summary, config_json) "
-            "VALUES(?, ?, ?, ?, '', ?, ?, ?)",
+            "rules_json, summary, config_json, target_root) "
+            "VALUES(?, ?, ?, ?, '', ?, ?, ?, ?)",
             (self.root, plan.mode, BATCH_PLANNING, now, rules_json, summary,
-             config_json),
+             config_json, target_root),
         )
         batch_id = cur.lastrowid
         self.conn.commit()
@@ -431,12 +441,20 @@ class Storage:
 
     def _row_to_batch(self, row) -> BatchRecord:
         # row columns: id, root, mode, status, created_at, finished_at,
-        #              rules_json, summary, config_json
+        #              rules_json, summary, config_json, target_root
         return BatchRecord(
             batch_id=row[0], root=row[1], mode=row[2], status=row[3],
             created_at=row[4], finished_at=row[5] or "", rules_json=row[6] or "",
             summary=row[7] or "", config_json=row[8] or "",
+            target_root=(row[9] or "") if len(row) > 9 else "",
         )
+
+    def batch_target_base(self, batch: BatchRecord) -> str:
+        """这批文件实际整理到的根目录：双根批次用记录的目标，旧批次用整理空间。"""
+        target = getattr(batch, "target_root", "") or ""
+        if target:
+            return os.path.abspath(target)
+        return os.path.abspath(self.display_root)
 
     # ============== 动作操作 ==============
 

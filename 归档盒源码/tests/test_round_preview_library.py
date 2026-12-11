@@ -43,6 +43,47 @@ def _click_message(label: str) -> None:
     QTimer.singleShot(0, fire)
 
 
+def _click_until(label: str, tries: int = 80) -> None:
+    def fire(left: int = tries) -> None:
+        for widget in QApplication.topLevelWidgets():
+            if not isinstance(widget, QMessageBox):
+                continue
+            for button in widget.buttons():
+                if label in button.text():
+                    button.click()
+                    return
+        if left > 0:
+            QTimer.singleShot(50, lambda: fire(left - 1))
+
+    QTimer.singleShot(0, fire)
+
+
+def _make_dir_link(src: str, link: str) -> None:
+    """建一个目录链接。没有符号链接特权时，Windows 上改用目录联接。"""
+    try:
+        os.symlink(src, link, target_is_directory=True)
+        return
+    except OSError as exc:
+        text = str(exc)
+        denied = (
+            getattr(exc, "winerror", None) == 1314
+            or "没有所需的特权" in text
+            or "required privilege" in text.lower()
+        )
+        if not denied or os.name != "nt":
+            raise
+    import subprocess
+
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", link, src],
+        capture_output=True, text=True, encoding="utf-8",
+        errors="replace", check=False,
+    )
+    if created.returncode != 0 or not os.path.isdir(link):
+        detail = (created.stderr or created.stdout or "").strip()
+        raise OSError(detail or "无法创建目录联接")
+
+
 class PreviewBlackBoxTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -231,22 +272,44 @@ class LibraryDialogBlackBoxTests(unittest.TestCase):
     def _events(self, dialog) -> list[str]:
         return [dialog.events.item(i).text() for i in range(dialog.events.count())]
 
+    def _trial(self) -> None:
+        os.environ["ARCHIVEBOX_LIBRARY_TRIAL"] = "1"
+        self.addCleanup(os.environ.pop, "ARCHIVEBOX_LIBRARY_TRIAL", None)
+
+    def _bind(self, spec, root, dataset: str = "dataset-a") -> None:
+        from library_state import save_binding
+        save_binding(spec.space_id, root, dataset, "我的资料库")
+
+    def _wait_job(self, dialog, seconds: float = 8) -> None:
+        import time
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if not dialog._job_running() and not dialog._transfer_busy:
+                return
+            time.sleep(0.02)
+        self.fail("资料库任务没有结束")
+
     def test_user_records_a_remote_path_then_restores_it(self):
         from library_desktop import LibraryDialog
         from 资料库.directory import directory_node_id
 
+        self._trial()
         root, spec = self._space()
+        self._bind(spec, root)
         client = self._client()
         remote = os.path.join(self.tmp, "笔记.txt")
         with open(remote, "w", encoding="utf-8") as handle:
             handle.write("嵌套正文\n")
         client.upload_file(
-            remote, node_id=directory_node_id("课程/笔记.txt"), name="课程/笔记.txt")
+            remote, node_id=directory_node_id("课程/笔记.txt", "dataset-a"),
+            name="课程/笔记.txt")
         dialog = LibraryDialog(root, spec.space_id, client_factory=lambda: client)
         self.addCleanup(dialog.close)
         self.assertIn("连得上", dialog.status.text())
+        self.assertIn("我的资料库", dialog.binding_label.text())
         dialog.btn_sync.click()
-        self.app.processEvents()
+        self._wait_job(dialog)
         self.assertIn("记下路径（未下载正文）：课程/笔记.txt", self._events(dialog))
         local = os.path.join(root, "课程", "笔记.txt")
         self.assertFalse(os.path.exists(local))
@@ -257,8 +320,9 @@ class LibraryDialogBlackBoxTests(unittest.TestCase):
             if dialog.cold_files.item(row).text() == "课程/笔记.txt":
                 dialog.cold_files.setCurrentRow(row)
                 break
+        _click_message("取回")
         dialog.btn_restore.click()
-        self.app.processEvents()
+        self._wait_job(dialog)
         self.assertIn("正文已取回。", self._events(dialog))
         with open(local, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "嵌套正文\n")
@@ -276,7 +340,9 @@ class LibraryDialogBlackBoxTests(unittest.TestCase):
         from 资料库.client import LibraryClient
         from 资料库.directory import directory_node_id
 
+        self._trial()
         root, spec = self._space()
+        self._bind(spec, root)
         client = self._client()
         port = self.servers[-1].server_address[1]
         request = urllib.request.Request(
@@ -288,7 +354,7 @@ class LibraryDialogBlackBoxTests(unittest.TestCase):
         with urllib.request.urlopen(request, timeout=3) as response:
             other_id = json.loads(response.read().decode("utf-8"))["device_id"]
         other = LibraryClient(f"http://127.0.0.1:{port}", other_id)
-        node = directory_node_id("冲突.txt")
+        node = directory_node_id("冲突.txt", "dataset-a")
         first = os.path.join(self.tmp, "甲.txt")
         second = os.path.join(self.tmp, "乙.txt")
         with open(first, "w", encoding="utf-8") as handle:
@@ -300,9 +366,9 @@ class LibraryDialogBlackBoxTests(unittest.TestCase):
         self.assertTrue(uploaded.conflict)
         dialog = LibraryDialog(root, spec.space_id, client_factory=lambda: client)
         self.addCleanup(dialog.close)
-        _click_message("先不选")
+        _click_until("先不选")
         dialog.btn_sync.click()
-        self.app.processEvents()
+        self._wait_job(dialog)
         self.assertTrue(any(text.startswith("冲突先留着：") for text in self._events(dialog)))
         self.assertFalse(os.path.exists(os.path.join(root, "冲突.txt")))
 
@@ -324,7 +390,9 @@ class LibraryDialogBlackBoxTests(unittest.TestCase):
     def test_busy_organize_blocks_archive_but_restore_stays_available(self):
         from library_desktop import LibraryDialog
 
+        self._trial()
         root, spec = self._space()
+        self._bind(spec, root)
         client = self._client()
         dialog = LibraryDialog(
             root, spec.space_id, client_factory=lambda: client, organize_busy=True)
@@ -338,7 +406,11 @@ class LibraryDialogBlackBoxTests(unittest.TestCase):
 
         from library_desktop import LibraryDialog
 
+        self._trial()
+        os.environ["ARCHIVEBOX_LIBRARY_COLD"] = "1"
+        self.addCleanup(os.environ.pop, "ARCHIVEBOX_LIBRARY_COLD", None)
         root, spec = self._space()
+        self._bind(spec, root)
         client = self._client()
         sample = os.path.join(root, "留下.txt")
         host = QWidget()
@@ -415,7 +487,13 @@ class PackageBlackBoxTests(unittest.TestCase):
 
         root, project = self._project()
         plan = self._select_package(root)
-        os.mkfifo(os.path.join(project, "管道"))
+        special = os.path.join(project, "管道")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(special)
+        else:
+            target = os.path.join(root, "管道目标")
+            os.makedirs(target)
+            _make_dir_link(target, special)
         storage = Storage(root)
         self.addCleanup(storage.close)
 
@@ -498,7 +576,7 @@ class PackageWhiteBoxTests(unittest.TestCase):
         self.assertFalse(os.path.exists(inner))
 
         link = os.path.join(root, "链接包")
-        os.symlink(project, link)
+        _make_dir_link(project, link)
         ok, message, _conflict = _move_package(
             link, os.path.join(root, "_已整理", "链接包"), root)
         self.assertFalse(ok)
@@ -760,8 +838,10 @@ class LibraryWhiteBoxTests(unittest.TestCase):
             handle.write(b"x" * (MIN_BYTES + 1))
         link = os.path.join(root, "链接.txt")
         cold_link = os.path.join(root, "冷链接.txt")
-        os.symlink(real, link)
-        os.symlink(real, cold_link)
+        anchor = os.path.join(root, "链接目标")
+        os.makedirs(anchor)
+        _make_dir_link(anchor, link)
+        _make_dir_link(anchor, cold_link)
         generation = store.generation(spec.space_id)
         now = datetime.now().isoformat(timespec="seconds")
 

@@ -36,6 +36,10 @@ import scheme_store
 from intake_model import IntakeList, normalize_path
 from scanner import scan_directory
 from main import MainWindow
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 RESULTS = []
 BASE = os.path.join(tempfile.gettempdir(), "_v17_daily_entry")
@@ -578,8 +582,7 @@ def main():
     passed = sum(1 for r in RESULTS if r["status"] == "通过")
     failed = sum(1 for r in RESULTS if r["status"] == "未通过")
     exit_code = 0 if failed == 0 and RESULTS else 1
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                       "results_v17_daily_entry.json")
+    out = _results_path("results_v17_daily_entry.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"suite": "test_v17_daily_entry",
                    "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -598,3 +601,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

@@ -1,0 +1,23 @@
+{
+  "command": "upgrade-seed",
+  "ok": true,
+  "executable": "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows\\runtime\\pythonw.exe",
+  "frozen": false,
+  "checks": [
+    {
+      "name": "启动日志不在应用包内",
+      "ok": true,
+      "detail": "日志=C:\\Users\\Lenovo\\Desktop\\归档盒-Windows-免安装\\guidanghe\\docs\\product-development\\evidence\\batchD-win-74a30e5\\accept-workdir\\upgrade-logs\\启动日志.txt\n应用包=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 0c80d9a1\\归档盒-windows"
+    },
+    {
+      "name": "旧样本进入预览",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "旧历史已执行",
+      "ok": true,
+      "detail": "errors=[]"
+    }
+  ]
+}

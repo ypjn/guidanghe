@@ -29,7 +29,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-from planner import ACTION_KEEP, ACTION_PACKAGE, OrganizePlan, PlanItem, plan_action_kind
+from planner import (ACTION_KEEP, ACTION_PACKAGE, OrganizePlan, PlanItem,
+                      plan_action_kind, plan_target_base)
+from double_root import validate_destination
+from scanner import _is_junction
 from storage import (
     Storage, BatchRecord, ActionRecord,
     STATUS_PLANNED, STATUS_MOVED, STATUS_FAILED, STATUS_SKIPPED,
@@ -164,6 +167,11 @@ def execute_plan(
     """
     result = ExecuteResult()
     root = os.path.abspath(plan.root)
+    # 第二批：双根整理时目标文件夹可能在另一个根（同一磁盘的不同文件夹）。
+    # plan.target_root 为空就是旧单根批次，所有路径仍按 root 解析。
+    target_root = os.path.abspath(plan_target_base(plan))
+    double_root = (os.path.normcase(target_root)
+                   != os.path.normcase(root))
 
     blocked = interrupted_batch_id(storage)
     if blocked is not None:
@@ -176,6 +184,12 @@ def execute_plan(
     if unsafe:
         result.errors.append(f"已停止整理：{unsafe}")
         return result
+
+    if double_root:
+        reason = validate_destination(root, target_root)
+        if reason:
+            result.errors.append(f"已停止整理：{reason}")
+            return result
 
     selected_items = [i for i in plan.items if i.selected]
     result.batch_id = storage.create_batch(plan, f"待执行 {len(selected_items)} 项")
@@ -247,12 +261,12 @@ def execute_plan(
             break
 
         src_path = os.path.join(root, item.file.rel_path)
-        target_path = os.path.join(root, item.target_rel_path)
+        target_path = os.path.join(target_root, item.target_rel_path)
         target_dir = os.path.dirname(target_path)
 
-        # ---- 边界校验：目标真实路径必须留在整理空间内 ----
-        # 防止 _已整理 等目录是指向空间外的符号链接，导致文件被移到空间外。
-        if not _is_within_root(target_path, root):
+        # ---- 边界校验：目标真实路径必须留在目标根内 ----
+        # 单根时目标根就是整理空间；双根时是用户另选的目标文件夹。
+        if not _is_within_root(target_path, target_root):
             _record(idx, STATUS_FAILED,
                     error="目标路径越出整理空间（符号链接逃逸）")
             result.failed += 1
@@ -297,7 +311,7 @@ def execute_plan(
         if package:
             if not os.path.isdir(win_long_path(target_dir)):
                 try:
-                    for rel_dir in _makedirs_tracked(root, target_dir):
+                    for rel_dir in _makedirs_tracked(target_root, target_dir):
                         if rel_dir not in created_dirs:
                             storage.record_created_dir(result.batch_id, rel_dir)
                             created_dirs.add(rel_dir)
@@ -308,8 +322,12 @@ def execute_plan(
                         f"失败（创建目标目录）：{item.file.rel_path} → "
                         f"{item.target_rel_path}：{e}")
                     continue
-            moved_ok, move_err, is_conflict = _move_package(
-                src_path, target_path, root)
+            if double_root:
+                moved_ok, move_err, is_conflict = _move_package_between_roots(
+                    src_path, target_path, root, target_root)
+            else:
+                moved_ok, move_err, is_conflict = _move_package(
+                    src_path, target_path, root)
             if not moved_ok:
                 if is_conflict:
                     _record(idx, STATUS_SKIPPED, error=f"未移动：{move_err}")
@@ -364,7 +382,7 @@ def execute_plan(
         # ---- 创建目标目录（记录每一级新建目录，撤销时才能清干净）----
         if not os.path.isdir(win_long_path(target_dir)):
             try:
-                for rel_dir in _makedirs_tracked(root, target_dir):
+                for rel_dir in _makedirs_tracked(target_root, target_dir):
                     if rel_dir not in created_dirs:
                         storage.record_created_dir(result.batch_id, rel_dir)
                         created_dirs.add(rel_dir)
@@ -379,10 +397,14 @@ def execute_plan(
         # ---- 移动（不覆盖：复制到临时名 → 独占创建目标 → 原子替换 → 删源）----
         # 同卷优先一次「目标存在就失败」的重命名（renamex_np RENAME_EXCL）；
         # 跨卷/不支持时才走复制路径。两条路都不覆盖已存在的目标。
-        moved_ok, move_err, is_conflict = _move_file(
-            src_path, target_path, root,
-            on_tmp_ready=lambda rel, i=idx: storage.set_action_temp(
-                result.batch_id, i, rel))
+        if double_root:
+            moved_ok, move_err, is_conflict = _move_file_between_roots(
+                src_path, target_path, root, target_root)
+        else:
+            moved_ok, move_err, is_conflict = _move_file(
+                src_path, target_path, root,
+                on_tmp_ready=lambda rel, i=idx: storage.set_action_temp(
+                    result.batch_id, i, rel))
         if not moved_ok:
             if is_conflict:
                 _record(idx, STATUS_SKIPPED, error=f"未移动：{move_err}")
@@ -452,6 +474,10 @@ def undo_latest_batch(
     # S2 F-06：历史库就在当前整理空间内。目录改名/移动后批次里保存的旧
     # root 已经不存在，撤销必须按当前根目录解析文件，不能静默失效。
     root = os.path.abspath(storage.display_root)
+    # 第二批：双根批次的文件在另一处目标文件夹；旧批次 target_root 为空。
+    target_base = storage.batch_target_base(batch)
+    double_root = (os.path.normcase(target_base)
+                   != os.path.normcase(root))
 
     # ---- 拒绝条件 1：批次本身状态未确定（还在 planning/executing）----
     if batch.status in (BATCH_PLANNING, BATCH_EXECUTING):
@@ -527,16 +553,16 @@ def undo_latest_batch(
                 f"撤销已停止：已恢复 {result.restored} 项，"
                 f"剩余 {result.remaining} 项仍在整理目录，可以继续撤销。")
             break
-        target_abs = os.path.join(root, action.target_rel)
+        target_abs = os.path.join(target_base, action.target_rel)
         source_abs = os.path.join(root, action.source_rel)
 
         if progress_cb:
             progress_cb(idx + 1, len(recoverables), action.source_rel)
 
-        # ---- 边界校验：已整理文件的真实路径必须留在整理空间内 ----
+        # ---- 边界校验：已整理文件的真实路径必须留在它的目标根内 ----
         # 防止 _已整理 等目录在撤销前被换成指向空间外的链接，
         # 导致读到/删掉空间外的文件。
-        if not _is_within_root(target_abs, root):
+        if not _is_within_root(target_abs, target_base):
             _mark_conflict(
                 action, "目标路径越出整理空间（符号链接逃逸），无法恢复")
             _flush_undo()
@@ -570,8 +596,12 @@ def undo_latest_batch(
                     f"恢复失败：{action.source_rel} ← 创建父目录：{e}")
                 _flush_undo()
                 continue
-            moved_ok, move_err, is_conflict = _move_package(
-                target_abs, source_abs, root)
+            if double_root:
+                moved_ok, move_err, is_conflict = _move_package_between_roots(
+                    target_abs, source_abs, target_base, root)
+            else:
+                moved_ok, move_err, is_conflict = _move_package(
+                    target_abs, source_abs, root)
             if not moved_ok:
                 pending_updates.append(
                     (action.action_index, STATUS_CONFLICT,
@@ -641,10 +671,14 @@ def undo_latest_batch(
 
         # 不覆盖的落盘：与执行器同一套。原路径已被占用时返回冲突，
         # 绝不覆盖原路径上新出现的文件。
-        moved_ok, move_err, is_conflict = _move_file(
-            target_abs, source_abs, root,
-            on_tmp_ready=lambda rel, i=action.action_index: storage.set_action_temp(
-                batch.batch_id, i, rel))
+        if double_root:
+            moved_ok, move_err, is_conflict = _move_file_between_roots(
+                target_abs, source_abs, target_base, root)
+        else:
+            moved_ok, move_err, is_conflict = _move_file(
+                target_abs, source_abs, root,
+                on_tmp_ready=lambda rel, i=action.action_index: storage.set_action_temp(
+                    batch.batch_id, i, rel))
         if not moved_ok:
             pending_updates.append(
                 (action.action_index, STATUS_CONFLICT,
@@ -669,8 +703,8 @@ def undo_latest_batch(
 
     _flush_undo(force=True)
 
-    # 清理本批次创建且当前为空的目录（含父级，直到整理空间根）
-    _cleanup_empty_dirs(root, batch.created_dirs)
+    # 清理本批次创建且当前为空的目录（含父级，直到这批文件的目标根）
+    _cleanup_empty_dirs(target_base, batch.created_dirs)
 
     # ---- 批次最终状态（不得假成功，中途停止也不能写成 undone）----
     if db_write_failed:
@@ -796,8 +830,10 @@ def recover_batch(storage: Storage, batch_id: Optional[int] = None,
         return result
 
     result.batch_id = batch_id
-    # 目录改名/移动后，按当前根目录核对文件（批次里的旧 root 仅作记录）
+    # 目录改名/移动后，按当前根目录核对文件（批次里的旧 root 仅作记录）；
+    # 双根批次的目标文件按批次记录的目标文件夹核对。
     root = os.path.abspath(storage.display_root)
+    target_base = storage.batch_target_base(batch)
 
     # 只处理 status ∈ {planned, cancelled} 的动作
     # 进度统计口径：待核对（planned/cancelled）动作数
@@ -821,7 +857,7 @@ def recover_batch(storage: Storage, batch_id: Optional[int] = None,
         checked += 1
 
         src_abs = os.path.join(root, action.source_rel)
-        tgt_abs = os.path.join(root, action.target_rel)
+        tgt_abs = os.path.join(target_base, action.target_rel)
 
         if _action_is_package(action):
             src_dir = os.path.isdir(win_long_path(src_abs)) and not os.path.islink(src_abs)
@@ -1401,7 +1437,7 @@ def _move_package(src_path: str, dst_path: str, root: str) -> tuple[bool, str, b
     """
     if not _is_within_root(src_path, root) or not _is_within_root(dst_path, root):
         return False, "整包路径越出整理空间，未移动", False
-    if os.path.islink(src_path) or not os.path.isdir(src_path):
+    if os.path.islink(src_path) or _is_junction(src_path) or not os.path.isdir(src_path):
         return False, "整包来源不是普通文件夹，未移动", False
     if os.path.lexists(dst_path):
         return False, "目标位置已存在，为避免覆盖未移动", True
@@ -1501,8 +1537,8 @@ def _package_tree(src_path: str, root: str) -> tuple[list[str], list[tuple[str, 
             directories.append(rel_dir)
         for name in list(dirnames):
             path = os.path.join(dirpath, name)
-            if os.path.islink(path):
-                raise OSError("整包里有符号链接，跨卷未移动")
+            if os.path.islink(path) or _is_junction(path):
+                raise OSError("整包里有符号链接或特殊文件，跨卷未移动")
             if not _is_within_root(path, root):
                 raise OSError("整包路径越出整理空间，未移动")
         for name in filenames:
@@ -1600,6 +1636,65 @@ def _copy_regular_within(src_path: str, dst_path: str, root: str
                 os.close(dst_fd)
             except OSError:
                 pass
+
+
+def _move_file_between_roots(src_path: str, dst_path: str,
+                            src_root: str, dst_root: str
+                            ) -> tuple[bool, str, bool]:
+    """双根同盘：把一个文件直接改名到另一个根。
+
+    两个根各自的真实路径边界都先核对；目标已存在时不覆盖。
+    改名结果不确定时保留两边现有文件、返回失败，绝不装作成功。
+    """
+    if not _is_within_root(src_path, src_root):
+        return False, f"源路径越出整理空间：{src_path}", False
+    if not _is_within_root(dst_path, dst_root):
+        return False, f"目标路径越出目标文件夹：{dst_path}", False
+    if os.path.lexists(win_long_path(dst_path)):
+        return False, "目标路径已存在，为避免覆盖未移动", True
+    status, detail = _rename_no_replace(
+        win_long_path(src_path), win_long_path(dst_path))
+    if status == "exists":
+        return False, "目标路径已存在，为避免覆盖未移动", True
+    if status == "ok":
+        if (not os.path.lexists(win_long_path(src_path))
+                and os.path.lexists(win_long_path(dst_path))):
+            return True, "", False
+        return False, (
+            "改名后源和目标的状态不对（请先核对两边，本次不计为已移动）"), False
+    return False, (
+        f"这个位置暂时不能直接移过去（{detail or '系统不支持改名'}）；"
+        "文件仍在原处，本次不计为已移动"), False
+
+
+def _move_package_between_roots(src_path: str, dst_path: str,
+                               src_root: str, dst_root: str
+                               ) -> tuple[bool, str, bool]:
+    """双根同盘：把一个文件夹整包改名到另一个根；目标已存在时不覆盖。"""
+    if not _is_within_root(src_path, src_root):
+        return False, f"源路径越出整理空间：{src_path}", False
+    if not _is_within_root(dst_path, dst_root):
+        return False, f"目标路径越出目标文件夹：{dst_path}", False
+    if (os.path.islink(src_path) or _is_junction(src_path)
+            or not os.path.isdir(src_path)):
+        return False, "整包来源不是普通文件夹，未移动", False
+    if os.path.lexists(win_long_path(dst_path)):
+        return False, "目标位置已存在，为避免覆盖未移动", True
+    src_key = os.path.normcase(os.path.abspath(src_path))
+    dst_key = os.path.normcase(os.path.abspath(dst_path))
+    if dst_key == src_key or dst_key.startswith(src_key + os.sep):
+        return False, "目标落在被移动的文件夹里面，未移动", False
+    status, detail = _rename_no_replace(
+        win_long_path(src_path), win_long_path(dst_path))
+    if status == "ok":
+        if os.path.isdir(dst_path) and not os.path.exists(src_path):
+            return True, "", False
+        return False, "重命名后文件夹不在目标位置，未继续处理", False
+    if status == "exists":
+        return False, "目标位置已存在，为避免覆盖未移动", True
+    return False, (
+        f"这个位置暂时不能直接移过去（{detail or '系统不支持整包改名'}）；"
+        "文件夹仍在原处，本次不计为已移动"), False
 
 
 def _move_file(src_path: str, dst_path: str, root: str,

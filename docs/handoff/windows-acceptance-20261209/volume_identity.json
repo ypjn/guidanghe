@@ -1,0 +1,44 @@
+{
+  "before": {
+    "C:\\": {
+      "volume_id": "win:68C42C93",
+      "filesystem": "NTFS",
+      "label": "Windows-SSD",
+      "dev": 5938211923962375315
+    },
+    "D:\\": {
+      "volume_id": "win:420AA01A",
+      "filesystem": "NTFS",
+      "label": "Data",
+      "dev": 1459741020014682138
+    },
+    "G:\\": {
+      "volume_id": "win:6A12D786",
+      "filesystem": "exFAT",
+      "label": "YPJN",
+      "dev": 1779619718
+    }
+  },
+  "after": {
+    "C:\\": {
+      "volume_id": "win:68C42C93",
+      "filesystem": "NTFS",
+      "label": "Windows-SSD",
+      "dev": 5938211923962375315
+    },
+    "D:\\": {
+      "volume_id": "win:420AA01A",
+      "filesystem": "NTFS",
+      "label": "Data",
+      "dev": 1459741020014682138
+    },
+    "G:\\": {
+      "volume_id": "win:6A12D786",
+      "filesystem": "exFAT",
+      "label": "YPJN",
+      "dev": 1779619718
+    }
+  },
+  "stable": true,
+  "reletter": "拒绝访问"
+}

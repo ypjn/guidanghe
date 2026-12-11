@@ -17,13 +17,23 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 from collections import Counter
 from datetime import datetime
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
+
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
+try:
+    from ._paths import symlinks_supported
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import symlinks_supported
 
 from scanner import scan_directory                        # noqa: E402
 from planner import (                                     # noqa: E402
@@ -35,9 +45,9 @@ from executor import (                                    # noqa: E402
 )
 from utils import sha256_file                             # noqa: E402
 
-BASE = "/tmp/归档盒V10回归"
-OUT = "/tmp/归档盒V10回归_out"
-HARNESS = "/tmp/v10_harness"
+BASE = os.path.join(tempfile.gettempdir(), "归档盒V10回归")
+OUT = os.path.join(tempfile.gettempdir(), "归档盒V10回归_out")
+HARNESS = os.path.join(tempfile.gettempdir(), "v10_harness")
 RESULTS_DIR = os.path.dirname(os.path.abspath(__file__))
 TS = datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -151,9 +161,10 @@ def s01_scan():
     mk(root, "下载/.hidden_file", "隐藏")
     mk(root, ".git/config", "git")
     mk(root, "_已整理/残留/旧输出.txt", "不应被扫描")
-    os.symlink(os.path.join(root, "下载/高等数学_第一章.pdf"),
-               os.path.join(root, "下载/链接.pdf"))
-    os.symlink(os.path.join(root, "下载"), os.path.join(root, "链接目录"))
+    if symlinks_supported():
+        os.symlink(os.path.join(root, "下载/高等数学_第一章.pdf"),
+                   os.path.join(root, "下载/链接.pdf"))
+        os.symlink(os.path.join(root, "下载"), os.path.join(root, "链接目录"))
 
     write_before(root)
 
@@ -802,7 +813,7 @@ def main():
                    "fail": failed, "unverified": unv},
     }
 
-    txt = os.path.join(RESULTS_DIR, "results_v10_regression.txt")
+    txt = _results_path("results_v10_regression.txt")
     with open(txt, "w", encoding="utf-8") as f:
         f.write("归档盒 V1.0 最终回归 — 结果清单\n")
         f.write(f"时间: {TS}\n")
@@ -822,7 +833,7 @@ def main():
             f.write("\n")
     print(f"\n结果文件: {txt}")
 
-    json_path = os.path.join(RESULTS_DIR, "results_v10_regression.json")
+    json_path = _results_path("results_v10_regression.json")
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
     print(f"结果文件: {json_path}")
@@ -831,3 +842,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

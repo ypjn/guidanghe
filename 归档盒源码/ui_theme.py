@@ -22,6 +22,142 @@ AMBER = "#B45309"
 AMBER_BG = "#FFFBEB"
 AMBER_LINE = "#FDE68A"
 
+PREVIEW_PAPER = "#F1F5F3"
+PREVIEW_INK = "#172A25"
+PREVIEW_MUTED = "#42564F"
+PREVIEW_LINE = "#CEDAD5"
+PREVIEW_ACCENT = "#215D52"
+PREVIEW_TINT = "#E1EFE9"
+
+
+def preview_stylesheet(checked_url: str, mixed_url: str) -> str:
+    return f"""
+        QWidget#organizeWorkspace {{ background: {PREVIEW_PAPER}; }}
+        QFrame#organizeHeader, QFrame#previewFooter {{
+            background: #FFFFFF;
+        }}
+        QFrame#organizeHeader {{ border-bottom: 1px solid {PREVIEW_LINE}; }}
+        QFrame#previewFooter {{ border-top: 1px solid {PREVIEW_LINE}; }}
+        QLineEdit#organizePath,
+        QWidget#previewFilters QLineEdit,
+        QWidget#previewFilters QComboBox {{
+            min-height: 22px;
+            padding: 4px 9px;
+            background: #FFFFFF;
+            color: {PREVIEW_INK};
+            border: 1px solid {PREVIEW_LINE};
+            border-radius: 5px;
+            selection-background-color: {PREVIEW_TINT};
+            selection-color: {PREVIEW_INK};
+        }}
+        QWidget#previewFilters QComboBox {{ padding-right: 23px; }}
+        QLineEdit#organizePath:focus,
+        QWidget#previewFilters QLineEdit:focus,
+        QWidget#previewFilters QComboBox:focus {{ border-color: {PREVIEW_ACCENT}; }}
+
+        QPushButton#commandAction, QPushButton#aiAssist, QPushButton#functionMenu,
+        QPushButton#executeAction, QWidget#previewFilters QPushButton,
+        QToolButton#previewDetailsToggle {{
+            min-height: 22px;
+            padding: 4px 10px;
+            background: #FFFFFF;
+            color: {PREVIEW_INK};
+            border: 1px solid {PREVIEW_LINE};
+            border-radius: 6px;
+        }}
+        QPushButton#commandAction:hover, QPushButton#aiAssist:hover,
+        QPushButton#functionMenu:hover, QWidget#previewFilters QPushButton:hover,
+        QToolButton#previewDetailsToggle:hover, QToolButton#previewDetailsToggle:checked {{
+            background: {PREVIEW_TINT};
+        }}
+        QPushButton#commandAction:focus, QPushButton#aiAssist:focus,
+        QPushButton#functionMenu:focus, QPushButton#executeAction:focus,
+        QWidget#previewFilters QPushButton:focus,
+        QToolButton#previewDetailsToggle:focus {{ border-color: {PREVIEW_ACCENT}; }}
+        QPushButton#aiAssist, QToolButton#previewDetailsToggle {{
+            color: {PREVIEW_ACCENT};
+        }}
+        QPushButton#executeAction {{
+            min-height: 24px;
+            padding: 5px 14px;
+            font-weight: 650;
+        }}
+        QPushButton#commandAction[role="primary"], QPushButton#executeAction[role="primary"],
+        QPushButton#homePrimaryAction[role="primary"] {{
+            background: {PREVIEW_ACCENT};
+            color: #FFFFFF;
+            border-color: {PREVIEW_ACCENT};
+            font-weight: 650;
+        }}
+        QPushButton#commandAction[role="primary"]:hover,
+        QPushButton#executeAction[role="primary"]:hover,
+        QPushButton#homePrimaryAction[role="primary"]:hover {{ background: #174A41; }}
+        QPushButton#commandAction[role="primary"]:focus,
+        QPushButton#executeAction[role="primary"]:focus,
+        QPushButton#homePrimaryAction[role="primary"]:focus {{ border-color: #A6CEBE; }}
+        QPushButton#commandAction:disabled, QPushButton#aiAssist:disabled,
+        QPushButton#functionMenu:disabled, QPushButton#executeAction:disabled,
+        QPushButton#commandAction[role="primary"]:disabled,
+        QPushButton#executeAction[role="primary"]:disabled,
+        QPushButton#homePrimaryAction[role="primary"]:disabled,
+        QWidget#previewFilters QPushButton:disabled, QToolButton#previewDetailsToggle:disabled {{
+            background: #E3EAE6;
+            color: #5B6A64;
+            border-color: {PREVIEW_LINE};
+        }}
+
+        QFrame#classifyingBar {{ background: transparent; border: 0; }}
+        QFrame#previewDetails {{
+            background: #F8FAF9;
+            border: 1px solid {PREVIEW_LINE};
+            border-radius: 6px;
+        }}
+        QWidget#previewFilters QCheckBox {{
+            color: {PREVIEW_INK};
+            padding: 2px 3px;
+            spacing: 4px;
+        }}
+        QWidget#previewFilters QCheckBox::indicator:checked,
+        QTableWidget#previewTable QCheckBox::indicator:checked {{
+            image: url("{checked_url}");
+        }}
+        QTableWidget#previewTable QCheckBox::indicator:indeterminate {{
+            image: url("{mixed_url}");
+            border: 0;
+            width: 16px;
+            height: 16px;
+        }}
+        QTableWidget#previewTable {{
+            background: #FFFFFF;
+            alternate-background-color: #F7FAF8;
+            color: {PREVIEW_INK};
+            border: 1px solid {PREVIEW_LINE};
+            border-radius: 6px;
+            selection-background-color: {PREVIEW_TINT};
+            selection-color: {PREVIEW_INK};
+        }}
+        QTableWidget#previewTable:focus {{ border-color: {PREVIEW_ACCENT}; }}
+        QTableWidget#previewTable QHeaderView::section {{
+            background: #EAF1ED;
+            color: {PREVIEW_MUTED};
+            padding: 5px 8px;
+            border: 0;
+            border-bottom: 1px solid {PREVIEW_LINE};
+            font-weight: 650;
+        }}
+        QTableWidget#previewTable::item {{
+            padding: 3px 8px;
+            border-bottom: 1px solid #E9EFEC;
+        }}
+        QTableWidget#previewTable::item:selected {{
+            background: {PREVIEW_TINT};
+            color: {PREVIEW_INK};
+        }}
+        QLabel#previewCounts {{ color: {PREVIEW_MUTED}; }}
+        QLabel#previewCounts[hiddenSelection="true"] {{ color: #805019; }}
+        QLabel#previewImpact {{ color: {PREVIEW_INK}; font-weight: 650; }}
+    """
+
 
 def app_stylesheet(combo_arrow_url: str) -> str:
     arrow = combo_arrow_url.replace("\\", "/")

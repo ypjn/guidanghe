@@ -18,6 +18,12 @@ from safe_root import affected_reason, unsafe_root_reason
 from utils import win_long_path, strip_long_prefix
 
 
+def _notify_stage(stage_cb, stage_id: str, current: int = 0, total: int = 0) -> None:
+    if stage_cb is None:
+        return
+    stage_cb(stage_id, current, total)
+
+
 # 扫描时跳过的目录名（全小写匹配 + 显式保留）
 SKIP_DIRS = {
     # 归档盒自身产物
@@ -171,6 +177,17 @@ def _looks_like_project_root(dirpath: str) -> Optional[str]:
     return None
 
 
+def _is_junction(path: str) -> bool:
+    """目录联接。符号链接和普通文件都不是。没有这个接口的平台上为 False。"""
+    checker = getattr(os.path, "isjunction", None)
+    if checker is None:
+        return False
+    try:
+        return bool(checker(path))
+    except OSError:
+        return False
+
+
 def _is_junction_or_reparse(path: str) -> bool:
     """目录是否为 NTFS junction 或其他重解析点（不含普通符号链接）。
 
@@ -189,7 +206,8 @@ def _is_junction_or_reparse(path: str) -> bool:
 def _find_all_project_roots(root_dir: str,
                             on_error=None,
                             result: Optional["ScanResult"] = None,
-                            cancel_event=None) -> Dict[str, str]:
+                            cancel_event=None,
+                            stage_cb=None) -> Dict[str, str]:
     """扫描 root_dir 下所有目录，返回所有像项目根的目录。
 
     不再做"最深优先"互斥——父目录有 .git、子目录有 package.json，两个都保护。
@@ -201,12 +219,17 @@ def _find_all_project_roots(root_dir: str,
     """
     roots: Dict[str, str] = {}
     root_key = os.path.normcase(os.path.abspath(strip_long_prefix(root_dir)))
+    seen_dirs = 0
+    _notify_stage(stage_cb, "protect", 0, 0)
     try:
         for dirpath, dirnames, _filenames in os.walk(
                 win_long_path(root_dir), followlinks=False, onerror=on_error):
             # P2-3：探测项目根也要响应取消，否则取消后仍要整棵树再走一遍
             if cancel_event is not None and cancel_event.is_set():
                 break
+            seen_dirs += 1
+            if seen_dirs % 50 == 0:
+                _notify_stage(stage_cb, "protect", seen_dirs, 0)
             kept = []
             for name in dirnames:
                 if name.startswith(".") or name.lower() in SKIP_DIRS:
@@ -560,6 +583,7 @@ def scan_directory(
     detect_project_roots: bool = True,
     cancel_event=None,
     progress_cb=None,
+    stage_cb=None,
 ) -> ScanResult:
     """
     递归扫描目录，返回普通文件列表。
@@ -602,6 +626,7 @@ def scan_directory(
     walk_root = win_long_path(root)
     seen = 0
     last_emit = 0.0
+    _notify_stage(stage_cb, "enumerate", 0, 0)
     if progress_cb is not None:
         progress_cb(0, "")
     for dirpath, dirnames, filenames in os.walk(
@@ -641,8 +666,15 @@ def scan_directory(
     if detect_project_roots and not cancelled:
         detected = _find_all_project_roots(
             root, on_error=lambda e: _walk_error(result, e), result=result,
-            cancel_event=cancel_event)
+            cancel_event=cancel_event, stage_cb=stage_cb)
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+    else:
+        _notify_stage(stage_cb, "protect", seen, 0)
+    # 显式保护在取消后仍然套用；自动项目根探测已经停住。结果仍须由调用方丢弃。
     _apply_protection(result, root, protect_dirs, detected)
+    if not cancelled and not (cancel_event is not None and cancel_event.is_set()):
+        _notify_stage(stage_cb, "sort", len(result.files), len(result.files))
     result.files.sort(key=lambda e: e.rel_path.lower())
     result.skipped.sort(key=lambda e: e.abs_path.lower())
     return result
@@ -675,6 +707,7 @@ def scan_paths(
     detect_project_roots: bool = True,
     cancel_event=None,
     progress_cb=None,
+    stage_cb=None,
 ) -> ScanResult:
     """只读取给定的文件或目录，不遍历整理空间里的其他内容。
 
@@ -693,6 +726,7 @@ def scan_paths(
         result.errors.append(f"路径不是目录: {root}")
         return result
 
+    _notify_stage(stage_cb, "enumerate", 0, 0)
     checked_dirs = set()
     root_key = os.path.normcase(root)
     seen = 0
@@ -770,8 +804,13 @@ def scan_paths(
         progress_cb(seen, "")
 
     detected: Dict[str, str] = {}
-    if detect_project_roots:
+    cancelled = cancel_event is not None and cancel_event.is_set()
+    if detect_project_roots and not cancelled:
+        _notify_stage(stage_cb, "protect", 0, len(checked_dirs))
         for directory in checked_dirs:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
             reason = _looks_like_project_root(directory)
             if not reason:
                 continue
@@ -780,6 +819,8 @@ def scan_paths(
                 continue
             detected[directory] = reason
     _apply_protection(result, root, protect_dirs, detected)
+    if not cancelled:
+        _notify_stage(stage_cb, "sort", len(result.files), len(result.files))
     result.files.sort(key=lambda e: e.rel_path.lower())
     result.skipped.sort(key=lambda e: e.abs_path.lower())
     return result

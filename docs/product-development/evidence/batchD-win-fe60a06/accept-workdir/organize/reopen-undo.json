@@ -1,0 +1,23 @@
+{
+  "command": "reopen-undo",
+  "ok": true,
+  "executable": "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 41f38bb4\\归档盒-windows\\runtime\\pythonw.exe",
+  "frozen": false,
+  "checks": [
+    {
+      "name": "启动日志不在应用包内",
+      "ok": true,
+      "detail": "日志=C:\\Users\\Lenovo\\Desktop\\归档盒-Windows-免安装\\guidanghe\\docs\\product-development\\evidence\\batchD-win-fe60a06\\accept-workdir\\organize\\logs\\启动日志.txt\n应用包=C:\\Users\\Lenovo\\AppData\\Local\\Temp\\ArchiveBox Accept 41f38bb4\\归档盒-windows"
+    },
+    {
+      "name": "重新打开后历史仍在",
+      "ok": true,
+      "detail": "期望批次=1 实际=[1]"
+    },
+    {
+      "name": "撤销后路径和 SHA-256 恢复",
+      "ok": true,
+      "detail": "restored=1 errors=[]"
+    }
+  ]
+}

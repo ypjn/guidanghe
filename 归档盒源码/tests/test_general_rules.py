@@ -12,6 +12,11 @@ from classification_config import default_config, validate_config  # noqa: E402
 from planner import MODE_BY_DIRECTION_SEMESTER, classify_entries  # noqa: E402
 from scanner import scan_directory  # noqa: E402
 
+try:
+    from ._paths import by_rel
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import by_rel
+
 
 def _plan(paths):
     root = tempfile.mkdtemp(prefix="archivebox_general_")
@@ -24,7 +29,7 @@ def _plan(paths):
             f.write("x")
     scan = scan_directory(root, detect_project_roots=False)
     items, _ = classify_entries(scan, MODE_BY_DIRECTION_SEMESTER, [])
-    return {item.file.rel_path: item for item in items}
+    return by_rel(items)
 
 
 def main() -> None:
@@ -93,3 +98,14 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

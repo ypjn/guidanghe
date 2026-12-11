@@ -11,21 +11,30 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import tempfile
+import unittest
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import executor
 from executor import execute_plan, undo_latest_batch, _copy_then_replace
 from planner import OrganizePlan, PlanItem
 from scanner import FileEntry
 from storage import Storage, STATUS_MOVED, STATUS_SKIPPED, STATUS_CONFLICT
 
+try:
+    from ._paths import symlinks_supported
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import symlinks_supported
+
 PASS = 0
 FAIL = 0
+FAILED_CHECKS: list[str] = []
 
 
 def check(name, cond, evidence=""):
@@ -35,6 +44,7 @@ def check(name, cond, evidence=""):
         print(f"[PASS] {name}")
     else:
         FAIL += 1
+        FAILED_CHECKS.append(f"{name}  {evidence}".rstrip())
         print(f"[FAIL] {name}  {evidence}")
 
 
@@ -62,14 +72,38 @@ def make_plan(root, src_rel, target_rel, content="SRC-CONTENT"):
     return OrganizePlan(root=root, mode="by_type", rules=[], items=[item])
 
 
+_OPEN_STORAGES: list = []
+
+
 def storage_for(root):
-    return Storage(root)
+    st = Storage(root)
+    _OPEN_STORAGES.append(st)
+    return st
+
+
+def close_storages():
+    while _OPEN_STORAGES:
+        st = _OPEN_STORAGES.pop()
+        try:
+            st.close()
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def space_dir():
+    """临时空间：退出前先关掉 sqlite 连接，Windows 上否则删不掉 history.db。"""
+    with tempfile.TemporaryDirectory() as base:
+        try:
+            yield base
+        finally:
+            close_storages()
 
 
 # ===================== Bug 1：符号链接越界 =====================
 
 def test_symlink_escape():
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         outside = os.path.join(base, "outside")
@@ -105,7 +139,7 @@ def test_symlink_escape():
 
 def test_execute_no_overwrite_via_function():
     """直接测落盘函数：目标已存在且内容不同时不得覆盖。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         src = os.path.join(base, "src.txt")
         dst = os.path.join(base, "dst.txt")
         mk_file(src, "SRC-CONTENT")
@@ -122,7 +156,7 @@ def test_execute_no_overwrite_via_function():
 
 def test_execute_no_overwrite_in_flow():
     """执行流：exists 检查通过后、真正落盘前，目标被放入不同内容的文件。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "a.txt", "_已整理/a.txt", content="SRC-CONTENT")
@@ -162,7 +196,7 @@ def test_execute_no_overwrite_in_flow():
 
 def test_undo_no_overwrite():
     """撤销：原路径已被新文件占用时不得覆盖。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "a.txt", "_已整理/a.txt", content="ORIGINAL")
@@ -190,7 +224,7 @@ def test_undo_no_overwrite():
 
 def test_undo_no_overwrite_in_flow():
     """撤销流：exists 检查通过后、真正落盘前，原路径被放入不同内容文件。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "a.txt", "_已整理/a.txt", content="ORIGINAL")
@@ -231,7 +265,7 @@ def test_undo_no_overwrite_in_flow():
 
 def test_os_replace_overwrites_placeholder_execute():
     """独占创建成功后、落盘前，占位文件被换成不同内容文件；不得覆盖。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "a.txt", "_已整理/a.txt", content="SRC-CONTENT")
@@ -273,7 +307,7 @@ def test_os_replace_overwrites_placeholder_execute():
 
 def test_os_replace_overwrites_placeholder_undo():
     """撤销：独占创建原路径后、落盘前，原路径被换成不同内容；不得覆盖。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "a.txt", "_已整理/a.txt", content="ORIGINAL")
@@ -319,7 +353,7 @@ def test_os_replace_overwrites_placeholder_undo():
 
 def test_source_parent_swapped_to_outside_execute():
     """整理前把源文件父目录换成指向空间外的链接，外部同内容文件不得被删。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "sub/a.txt", "_已整理/a.txt",
@@ -349,7 +383,7 @@ def test_source_parent_swapped_to_outside_execute():
 
 def test_target_parent_swapped_to_outside_undo():
     """撤销前把已整理文件所在目录换成空间外链接，不得删除外部文件。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "a.txt", "_已整理/a.txt", content="ORIGINAL")
@@ -380,7 +414,7 @@ def test_target_parent_swapped_to_outside_undo():
 def test_target_dir_symlink_race_during_write():
     """目标边界校验通过后、写入前，_已整理 被换成空间外链接。
     文件不得出现在空间外；若已在外部建了自己的 inode，只回滚它，不碰外部原有文件。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "a.txt", "_已整理/a.txt", content="SRC")
@@ -421,7 +455,7 @@ def test_target_dir_symlink_race_during_write():
 
 def test_source_modified_after_copy():
     """复制完成之后、删源之前，源被写成新内容。源必须保留新内容，动作记失败。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         plan = make_plan(root, "a.txt", "_已整理/a.txt", content="OLD")
@@ -461,7 +495,7 @@ def test_source_modified_after_copy():
 
 def test_255_byte_filename():
     """255 字节文件名必须能整理成功，临时名不得超过同目录 255 字节限制。"""
-    with tempfile.TemporaryDirectory() as base:
+    with space_dir() as base:
         root = os.path.join(base, "space")
         os.makedirs(root)
         # 255 字节的文件名（ASCII，每字符 1 字节）
@@ -480,6 +514,87 @@ def test_255_byte_filename():
               not os.path.isfile(os.path.join(root, long_name)))
 
 
+# ============ 接入 unittest：每个场景一条用例 ============
+
+class _CopyPathCase(unittest.TestCase):
+    """每条用例都强制走「复制落盘」路径（同卷重命名假装不可用），并独立结算 check()。"""
+
+    def setUp(self):
+        global PASS, FAIL
+        PASS = 0
+        FAIL = 0
+        FAILED_CHECKS.clear()
+        self._real_rename = getattr(executor, "_rename_no_replace", None)
+        executor._rename_no_replace = lambda src, dst: ("unsupported", "test")
+
+    def tearDown(self):
+        if self._real_rename is None:
+            if hasattr(executor, "_rename_no_replace"):
+                delattr(executor, "_rename_no_replace")
+        else:
+            executor._rename_no_replace = self._real_rename
+        if FAIL:
+            self.fail(f"{FAIL} 项落盘检查未通过：\n" + "\n".join(FAILED_CHECKS))
+
+
+class MoveBoundaryTests(_CopyPathCase):
+    @unittest.skipUnless(
+        symlinks_supported(),
+        "当前环境不能创建符号链接（Windows 非管理员且未开开发者模式，WinError 1314）")
+    def test_symlink_escape(self):
+        test_symlink_escape()
+
+    def test_execute_no_overwrite_via_function(self):
+        test_execute_no_overwrite_via_function()
+
+    def test_execute_no_overwrite_in_flow(self):
+        test_execute_no_overwrite_in_flow()
+
+    def test_undo_no_overwrite(self):
+        test_undo_no_overwrite()
+
+    def test_undo_no_overwrite_in_flow(self):
+        test_undo_no_overwrite_in_flow()
+
+    @unittest.skipUnless(
+        os.name != "nt",
+        "该用例用 POSIX 的「打开后 unlink 占位文件」制造 check-then-replace 竞态；"
+        "Windows 不允许删除已打开的文件，无法等价复现（产品在 Windows 走 "
+        "MoveFileExW 不覆盖路径，由 test_symlink_escape 等覆盖）")
+    def test_os_replace_overwrites_placeholder_execute(self):
+        test_os_replace_overwrites_placeholder_execute()
+
+    @unittest.skipUnless(
+        os.name != "nt",
+        "POSIX 竞态用例；Windows 不允许删除已打开的文件")
+    def test_os_replace_overwrites_placeholder_undo(self):
+        test_os_replace_overwrites_placeholder_undo()
+
+    @unittest.skipUnless(
+        symlinks_supported(),
+        "当前环境不能创建符号链接（WinError 1314）")
+    def test_source_parent_swapped_to_outside_execute(self):
+        test_source_parent_swapped_to_outside_execute()
+
+    @unittest.skipUnless(
+        symlinks_supported(),
+        "当前环境不能创建符号链接（WinError 1314）")
+    def test_target_parent_swapped_to_outside_undo(self):
+        test_target_parent_swapped_to_outside_undo()
+
+    @unittest.skipUnless(
+        symlinks_supported(),
+        "当前环境不能创建符号链接（WinError 1314）")
+    def test_target_dir_symlink_race_during_write(self):
+        test_target_dir_symlink_race_during_write()
+
+    def test_source_modified_after_copy(self):
+        test_source_modified_after_copy()
+
+    def test_255_byte_filename(self):
+        test_255_byte_filename()
+
+
 if __name__ == "__main__":
     # 本文件的历史回归都针对「复制落盘」路径；同卷已改为重命名，
     # 这里强制重命名不可用，确保复制路径的每条安全约束仍被覆盖。
@@ -487,16 +602,19 @@ if __name__ == "__main__":
     _real_rename = getattr(_executor, "_rename_no_replace", None)
     _executor._rename_no_replace = lambda src, dst: ("unsupported", "test")
     try:
-        test_symlink_escape()
+        if symlinks_supported():
+            test_symlink_escape()
         test_execute_no_overwrite_via_function()
         test_execute_no_overwrite_in_flow()
         test_undo_no_overwrite()
         test_undo_no_overwrite_in_flow()
-        test_os_replace_overwrites_placeholder_execute()
-        test_os_replace_overwrites_placeholder_undo()
-        test_source_parent_swapped_to_outside_execute()
-        test_target_parent_swapped_to_outside_undo()
-        test_target_dir_symlink_race_during_write()
+        if os.name != "nt":
+            test_os_replace_overwrites_placeholder_execute()
+            test_os_replace_overwrites_placeholder_undo()
+        if symlinks_supported():
+            test_source_parent_swapped_to_outside_execute()
+            test_target_parent_swapped_to_outside_undo()
+            test_target_dir_symlink_race_during_write()
         test_source_modified_after_copy()
         test_255_byte_filename()
     finally:

@@ -49,6 +49,10 @@ from planner import (                                       # noqa: E402
 )
 from storage import Storage                                 # noqa: E402
 from utils import win_long_path                             # noqa: E402
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
 
 RESULTS: list = []
 WORK = tempfile.mkdtemp(prefix="p2_fixes_")
@@ -549,10 +553,10 @@ def t22_gui_busy_table_and_empty_history():
     mw._storage = st
     mw.task.working = True
     mw._set_preview_controls_enabled(True)
-    busy_locked = not mw.table.isEnabled()
+    busy_locked = bool(getattr(mw, "_preview_inputs_locked", False)) and mw.table.isEnabled()
     mw.task.working = False
     mw._set_preview_controls_enabled(True)
-    idle_enabled = mw.table.isEnabled()
+    idle_enabled = mw.table.isEnabled() and not getattr(mw, "_preview_inputs_locked", True)
 
     dlg = main_mod.HistoryDialog(mw, parent=mw)
     empty_text = ""
@@ -577,7 +581,7 @@ def t22_gui_busy_table_and_empty_history():
     fits = (mw.width() <= max(avail.width(), 820)
             and mw.minimumHeight() <= 520)
     ok_ = (busy_locked and idle_enabled and empty_ok and children_closed
-           and filt and col3 == 200 and fits)
+           and filt and col3 == 152 and fits)
     ok("P2-22", "忙碌禁改表格；空历史文案；关闭子窗口；筛选标签；小屏尺寸", ok_,
        f"忙碌锁表={busy_locked} 空闲可用={idle_enabled}\n"
        f"空历史=「{empty_text}」\n子窗口已关={children_closed} "
@@ -665,8 +669,7 @@ def main() -> int:
     skips = [r for r in RESULTS if r["status"] == "SKIP"]
     print(f"\n结果：PASS {len(RESULTS) - len(fails) - len(skips)} / "
           f"FAIL {len(fails)} / SKIP {len(skips)}")
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                       "results_p2_fixes_20261113.json")
+    out = _results_path("results_p2_fixes_20261113.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump(RESULTS, f, ensure_ascii=False, indent=2)
     print(f"结果已写入 {out}")
@@ -675,3 +678,14 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

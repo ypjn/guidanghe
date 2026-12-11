@@ -28,8 +28,14 @@ class ProductPrefs:
         "监视默认关闭。打开后只在本程序运行、且已选择空间时监听该空间。"
         "新文件不会自动移动。"
     )
-    # 首次打开引导里勾选过「不再提示」后为 True。默认每次启动都显示。
+    # 首次打开引导里点过「跳过」后为 True。旧文件里的同一字段继续有效。
     guide_dont_show: bool = False
+    # 已经点过「知道了」的步骤，逗号分隔：choose,scan,review,done。
+    guide_seen: str = ""
+    # 资料库上传和取回默认关闭。合成测试可单独打开。
+    library_trial_enabled: bool = False
+    # 联网 AI 首卡看过并离开后为 True。和整理引导的进度分开记。
+    network_ai_card_dismissed: bool = False
 
 
 def prefs_path() -> str:
@@ -58,6 +64,9 @@ def load_prefs() -> ProductPrefs:
             data.get("folder_watch_note")
             or default_prefs().folder_watch_note),
         guide_dont_show=bool(data.get("guide_dont_show", False)),
+        guide_seen=str(data.get("guide_seen") or ""),
+        library_trial_enabled=bool(data.get("library_trial_enabled", False)),
+        network_ai_card_dismissed=bool(data.get("network_ai_card_dismissed", False)),
     )
 
 
@@ -83,5 +92,29 @@ def set_folder_watch_enabled(enabled: bool) -> ProductPrefs:
 def set_guide_dont_show(flag: bool) -> ProductPrefs:
     prefs = load_prefs()
     prefs.guide_dont_show = bool(flag)
+    save_prefs(prefs)
+    return prefs
+
+
+def mark_guide_seen(phase: str) -> ProductPrefs:
+    prefs = load_prefs()
+    seen = [part for part in prefs.guide_seen.split(",") if part]
+    if phase and phase not in seen:
+        seen.append(phase)
+    prefs.guide_seen = ",".join(seen)
+    save_prefs(prefs)
+    return prefs
+
+
+def set_library_trial_enabled(enabled: bool) -> ProductPrefs:
+    prefs = load_prefs()
+    prefs.library_trial_enabled = bool(enabled)
+    save_prefs(prefs)
+    return prefs
+
+
+def set_network_ai_card_dismissed(flag: bool = True) -> ProductPrefs:
+    prefs = load_prefs()
+    prefs.network_ai_card_dismissed = bool(flag)
     save_prefs(prefs)
     return prefs

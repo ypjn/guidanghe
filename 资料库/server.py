@@ -153,6 +153,9 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 2 and parts[0] == "contents":
             self._get_content(urllib.parse.unquote(parts[1]))
             return
+        if len(parts) == 3 and parts[0] == "contents" and parts[2] == "excerpt":
+            self._get_excerpt(urllib.parse.unquote(parts[1]))
+            return
         if len(parts) == 2 and parts[0] == "nodes":
             self._get_node(urllib.parse.unquote(parts[1]))
             return
@@ -273,6 +276,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(200, found)
 
+    def _get_excerpt(self, content_id: str) -> None:
+        found = self.server.catalog.excerpt(content_id)
+        if found is None:
+            self._json(404, {"error": "missing_excerpt"})
+            return
+        self._json(200, {"chunks": found})
+
     def _get_node(self, node_id: str) -> None:
         found = self.server.catalog.node(node_id)
         if found is None:
@@ -325,6 +335,10 @@ class Handler(BaseHTTPRequestHandler):
         if not _DIGEST.fullmatch(whole) or sum(item[1] for item in blocks) != size:
             self._json(400, {"error": "bad_node"})
             return
+        excerpt = body.get("excerpt")
+        if "excerpt" in body and excerpt is not None and not isinstance(excerpt, list):
+            self._json(400, {"error": "bad_excerpt"})
+            return
         missing = [digest for digest, _size in blocks if not self.server.store.has(digest)]
         if missing:
             self._json(409, {"missing": missing})
@@ -340,6 +354,7 @@ class Handler(BaseHTTPRequestHandler):
                 whole_sha256=whole,
                 blocks=blocks,
                 mode="client",
+                excerpt=excerpt,
             )
         except LibraryError:
             self._json(400, {"error": "rejected"})

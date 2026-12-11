@@ -357,3 +357,50 @@ python3 -m unittest 资料库.tests.test_safety 资料库.tests.test_policy 资�
 - 包指纹运行前后都是 1421 条
 - 证据：`docs/product-development/evidence/batch-mac-1.8.3-7865889/`
 
+## Windows 复跑 74a30e5
+
+结果：通过。日期 2026-12-04。系统 Microsoft Windows 11 家庭版 中文版 10.0.26200，64 位。Python 3.14.10（仓库 `.venv\Scripts\python.exe`）。
+
+第一次在 `74a30e5` 上，资料库测试退出码 0，`归档盒源码` 一组退出码 1。随后只在 `tests/test_round_preview_library.py` 里给这三项加了跳过：
+
+- `test_special_file_makes_the_package_stay`：当前平台没有 `os.mkfifo` 时跳过
+- `test_bad_index_paths_are_not_archive_or_restore_candidates`：创建符号链接遇到 WinError 1314 或同等的「没有所需特权」时跳过
+- `test_package_refuses_escape_symlink_and_inner_target`：同上，只在符号链接这一步跳过
+
+跳过提交是 `223f6750796983952c254164ce53d964ffebaf76`。重跑后两组退出码都是 0。资料库 47 项 OK。`归档盒源码` 在 `QT_QPA_PLATFORM=offscreen` 下 59 项，skipped=3。
+
+跨盘取回：做了。资料库听 `127.0.0.1:60530`。系统盘临时文件 `C:\Users\Lenovo\AppData\Local\Temp\archivebox_upload_lpjpkc6k\笔记.txt` 上传后还在。取回到空目录 `D:\归档盒跨盘取回-74a30e5\笔记.txt`。两边字节都是 `跨盘取回74a30e5` 加换行。直接把系统盘文件改名到 D: 返回 WinError 17。取回结果是「正文已取回。」，目标旁没有留下 `.partial`。
+
+免安装包：
+
+- ZIP：`打包/dist/归档盒-1.8.3-windows-x64.zip`
+- SHA-256：`e07cbf0b28fa7b37c698fa1d8b9a4b43124818ef072b69e8f1bd9d732d02eb63`
+- 包内提交号：`223f6750796983952c254164ce53d964ffebaf76`，与打包时的 HEAD 一致
+- `accept_windows_app.ps1` 退出码 0
+- 证据：`docs/product-development/evidence/batchD-win-74a30e5/`
+
+相对路径 `打包\_tools\go\bin\go.exe` 在脚本进入 `win-launcher` 后加载失败（`CouldNotAutoLoadModule`）。成功的这一次用的是同一支 `go.exe` 的绝对路径，Python 与嵌入式压缩包仍是这台机器上一次打通的那两份。
+
+
+## Mac 1.8.4-dev 构建与验收（2026-12-08，提交 5cd7d59）
+
+1.8.3 之后的工程收口，Mac 侧一次做完：
+
+- 测试：`scripts/run_tests.py` 81 个文件 / 524 个用例 / 0 失败（约 7 分半）；Windows 用同一份入口，`scripts/test.sh` 只是薄封装。
+- CI：`.github/workflows/tests.yml`，macOS 必过并校验「跑完测试后工作树不变脏」；Windows 先以 `continue-on-error` 观察。
+- 版本闸门：`打包/check_release.py`，构建脚本一律 `--strict` 调用；`APP_VERSION` 为 `1.8.4-dev`。
+- 构建：干净工作树 + 闸门通过后，`打包/build_mac.sh` 出包；包内 `build_identity.json` 的 commit 与构建时 HEAD 一致。
+- 文件：`打包/dist/归档盒-1.8.4-dev-macos-arm64.dmg`（131 MB）
+- SHA-256：`320ca70b674824bd35382fff13b4d27e540f745987bacc7e2bea4ccbfeb29968`
+- `accept_mac_app.sh`：挂载/只读校验/八项进程退出码全 0/卸载后仍通过；包指纹运行前后都是 1181 条。
+- `打包/verify_release_features.py`：`ok: true`（搜索反例、两版备份恢复、索引 schema 2→3 升级）。
+- 证据：`.tmp/out/mac-accept-5cd7d59/`（未入库）；Windows/Linux 交给另一台机器的清单见 `docs/handoff/Windows-Linux-交接单.md`。
+
+未做：Apple 开发者签名与公证；Windows 原生点击验收（已备交接单）；Linux 桌面支持不在承诺范围。
+
+## CI 转绿（2026-12-08）
+
+- GitHub Actions：`macos` job 全绿（run 48070444801，commit `dd95b23`）——`文件：通过 81 ｜ 失败 0 ｜ 未接入 0    用例总数 524`，工作区干净检查通过。
+- 两处 CI 专属红灯已修：`test_double_root_ui` 退出 SIGABRT（改为 `shiboken6.delete` 立即销毁窗口）、`test_v15_long_term_rules` 的 T15 心跳写死 `>30`（改为「心跳 ≥5 且最大间隔 <0.2s」，测响应性而不是测机器快慢）。
+- `windows` job 仍为观察状态（`continue-on-error: true`）：`dd95b23` 上 25 个文件失败，根因分类见 `docs/handoff/Windows-Linux-交接单.md` 第 2.5 节。
+- 失败时 `run_tests.py` 会把完整输出写到 `.tmp/test-logs/`，工作流上传 `test-logs-<os>` artifact。

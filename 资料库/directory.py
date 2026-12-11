@@ -256,8 +256,15 @@ def _locate(root: str, rel: str) -> tuple[str, str] | None:
     return candidate, posix
 
 
-def directory_node_id(posix: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, "dir:" + posix))
+def directory_node_id(posix: str, dataset_id: str | None = None) -> str:
+    """同一数据集里的相对路径共用标识。不同数据集即使路径相同也不共用。
+
+    不传数据集时保持原来的「dir:相对路径」标识，已有冷文件仍能按旧标识取回。
+    """
+    token = "dir:" + posix
+    if dataset_id:
+        token = "dataset:" + dataset_id + "/" + token
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, token))
 
 
 def _node_id(posix: str) -> str:

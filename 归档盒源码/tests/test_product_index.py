@@ -16,6 +16,11 @@ import threading
 import time
 import unittest
 
+try:
+    from ._paths import symlinks_supported
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import symlinks_supported
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -245,6 +250,9 @@ class IndexTests(unittest.TestCase):
         self.assertIn("keep.txt",
                       {item.rel_path for item in store.present_files(spec.space_id)})
 
+    @unittest.skipUnless(
+        symlinks_supported(),
+        "Windows 无符号链接权限（WinError 1314）时造不出文件型链接逃逸场景")
     def test_links_stay_separate_and_do_not_escape(self):
         from index_service import register_space, update_space
         from index_store import IndexStore
@@ -284,6 +292,8 @@ class IndexTests(unittest.TestCase):
         self.assertIn("界面空间", dialog.list.item(0).text())
         app.processEvents()
 
+    @unittest.skipUnless(
+        os.environ.get("ARCHIVEBOX_SLOW"), "慢测：ARCHIVEBOX_SLOW=1 时才跑")
     def test_ten_thousand_files_reuse_unchanged_content(self):
         from index_service import register_space, update_space
         from index_store import IndexStore

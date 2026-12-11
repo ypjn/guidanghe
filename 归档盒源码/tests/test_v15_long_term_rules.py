@@ -37,7 +37,7 @@ import tempfile
 import time
 import traceback
 
-SRC = "/Users/ypjn/Desktop/NEU/大二上/aigc2/归档盒源码"
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -64,9 +64,17 @@ from plan_patch import (
     apply_override_to_plan, revert_auto_override,
     build_rule_draft, preview_rule_impact,
 )
+try:
+    from ._results import results_path as _results_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _results import results_path as _results_path
+try:
+    from ._paths import by_rel, rel as norm_path
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _paths import by_rel, rel as norm_path
 
 RESULTS = []
-BASE = "/tmp/_v15_long_term_rules"
+BASE = os.path.join(tempfile.gettempdir(), "_v15_long_term_rules")
 
 
 def rec(tid, title, status, evidence=""):
@@ -108,10 +116,11 @@ def plan_of(root, cfg=None, compute_duplicates=False):
 
 
 def item_of(plan, rel):
-    for i in plan.items:
-        if i.file.rel_path == rel:
-            return i
-    raise AssertionError(f"计划中缺少 {rel}")
+    index = by_rel(plan.items)
+    key = norm_path(rel)
+    if key not in index:
+        raise AssertionError(f"计划中缺少 {rel}")
+    return index[key]
 
 
 def dir_rule(name, source, direction, category="", sub=True,
@@ -141,7 +150,7 @@ def main():
         mk(root, "大二上/数据结构/作业/a.pdf", "t01-a")
         sr, plan = plan_of(root)
         rel = "大二上/数据结构/作业/a.pdf"
-        apply_override_to_plan(plan, rel, OverrideParams(
+        apply_override_to_plan(plan, norm_path(rel).replace("/", os.sep), OverrideParams(
             direction="项目", semester="", category="临时改判"))
         it = item_of(plan, rel)
         in_plan = (it.is_manual_overridden and it.direction == "项目"
@@ -216,8 +225,8 @@ def main():
         ok = (old_key.startswith("semester_dir:")
               and new.rule_key.startswith("long_term:")
               and new.direction == "项目"
-              and new.target_rel_path.startswith(
-                  os.path.join("_已整理", "项目", "数据大创"))
+              and norm_path(new.target_rel_path).startswith(
+                  "_已整理/项目/数据大创")
               and new.inner_path == "作业"
               and new.target_rel_path != old_target)
         rec("T03", "长期规则覆盖已命中「学期内目录」映射的文件",
@@ -398,7 +407,8 @@ def main():
                 real_changed += 1
         for rel, _old_t, new_t, why in impact.samples:
             actual = item_of(real_plan, rel)
-            if actual.target_rel_path != new_t or actual.rule_applied != why:
+            if norm_path(actual.target_rel_path) != norm_path(new_t) \
+                    or actual.rule_applied != why:
                 sample_ok = False
                 mismatches.append(rel)
         ok = (impact.error == ""
@@ -600,7 +610,7 @@ def main():
         plan = build_plan(sr, MODE_BY_DIRECTION_SEMESTER, [],
                           config=default_config(), compute_duplicates=False)
         rel = "大二上/数据结构/作业/a.pdf"
-        apply_override_to_plan(plan, rel, OverrideParams(
+        apply_override_to_plan(plan, norm_path(rel).replace("/", os.sep), OverrideParams(
             direction="项目", semester="", category="生命周期验证"))
         it = item_of(plan, rel)
 
@@ -779,10 +789,17 @@ def main():
             dlg._on_preview()
             call_elapsed = time.time() - t0
 
-            # 0.35 秒内主线程应能持续处理事件（心跳）
+            # 0.35 秒内主线程应能持续处理事件（心跳）。
+            # 这里只验证「主线程没有被占死」：心跳次数取决于机器快慢，
+            # CI 上 2 核 runner 每轮 processEvents 就要 ~25ms，写死 >30 会误报。
             ticks = 0
+            max_gap = 0.0
+            last = time.time()
             while time.time() - t0 < 0.35:
                 app.processEvents()
+                now = time.time()
+                max_gap = max(max_gap, now - last)
+                last = now
                 ticks += 1
                 time.sleep(0.005)
 
@@ -804,13 +821,13 @@ def main():
 
             released = (dlg._worker is None and not registry.workers)
             late_ignored = ("命中文件数" not in impact_text_after_close)
-            ok = (call_elapsed < 0.25 and ticks > 30
+            ok = (call_elapsed < 0.25 and ticks >= 5 and max_gap < 0.2
                   and running_mid and close_elapsed < 0.2
                   and released and late_ignored and dlg._closed)
             rec("T15", "试运行在后台线程执行：界面不阻塞、运行中可关闭、迟到结果丢弃、线程回收",
                 "通过" if ok else "未通过",
                 f"调用返回耗时={call_elapsed:.3f}s（应 <0.25s）\n"
-                f"0.35s 内事件心跳={ticks} 次（应 >30）\n"
+                f"0.35s 内事件心跳={ticks} 次（应 >=5）、最大间隔={max_gap:.3f}s（应 <0.2s）\n"
                 f"中途仍在运行={running_mid}\n"
                 f"关闭返回耗时={close_elapsed:.3f}s（应 <0.2s）\n"
                 f"关闭后迟到结果被忽略={late_ignored}\n"
@@ -971,8 +988,8 @@ def main():
         "note": "全部为 offscreen 自动化断言；合成样本，非真人分类错例。",
     }
     here = os.path.dirname(os.path.abspath(__file__))
-    out_json = os.path.join(here, "results_v15_long_term_rules.json")
-    out_txt = os.path.join(here, "results_v15_long_term_rules.txt")
+    out_json = _results_path("results_v15_long_term_rules.json")
+    out_txt = _results_path("results_v15_long_term_rules.txt")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump({**meta, "results": RESULTS}, f, ensure_ascii=False, indent=2)
     with open(out_txt, "w", encoding="utf-8") as f:
@@ -1005,3 +1022,14 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- 接入 unittest：把本文件当黑盒脚本执行，退出码即结论（见 tests/_legacy_case.py）----
+try:
+    from ._legacy_case import LegacyScriptCase as _LegacyScriptCase
+except ImportError:  # 直接执行本文件时没有包上下文
+    from _legacy_case import LegacyScriptCase as _LegacyScriptCase
+
+
+class ScriptTests(_LegacyScriptCase):
+    script = __file__

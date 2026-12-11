@@ -1,0 +1,13 @@
+# Windows 完整包。在标准包（界面 + PDF 文字提取）之外，加上：
+# 文件夹监视、扫描版 PDF 渲染、RapidOCR、Windows 系统文字识别。
+# Pillow 由 rapidocr 带入，pypdfium2 渲染页面时需要它。
+PySide6==6.12.0
+pypdf==6.4.0
+watchdog==7.1.1
+pypdfium2==5.15.2
+rapidocr==3.10.0
+onnxruntime==1.31.1
+winrt-Windows.Media.Ocr==4!10.0.28000.2957
+winrt-Windows.Graphics.Imaging==4!10.0.28000.2957
+winrt-Windows.Storage==4!10.0.28000.2957
+winrt-Windows.Globalization==4!10.0.28000.2957
