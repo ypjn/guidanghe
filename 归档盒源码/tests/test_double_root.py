@@ -68,8 +68,10 @@ class DestinationValidationTests(unittest.TestCase):
             return _FakeStat(devices[path])
 
         reason = validate_destination(self.source, self.target, stat_fn=fake_stat)
-        self.assertIn("另一块磁盘", reason)
-        self.assertIn("跨卷", reason)
+        self.assertIn("不在同一个盘", reason)
+        self.assertIn("文件都还在原处", reason)
+        self.assertIn("在来源所在的盘上另选一个文件夹", reason)
+        self.assertIn("分类整理到当前文件夹", reason)
 
     def test_rejects_linked_target(self):
         """目标本身是符号链接（Windows 上是目录联接）时要求选真实文件夹。"""

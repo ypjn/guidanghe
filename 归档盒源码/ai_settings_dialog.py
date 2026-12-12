@@ -23,6 +23,7 @@ from fit_combo import FitComboBox as QComboBox
 from ai_fallback import (
     AiSettings,
     apply_provider_defaults,
+    compatible_model,
     detect_from_paste,
     get_provider,
     is_local_ollama,
@@ -55,9 +56,8 @@ class AiSettingsDialog(QDialog):
         root.setSpacing(10)
 
         intro = QLabel(
-            "归档盒不内置任何密钥。把你自己的 API Key，或厂商文档里的 "
-            "curl / 脚本片段粘贴进来，程序会识别是哪家接口，并填好地址与模型。"
-            "只有你勾选「待定文件问 AI」后，才会在整理预览时发请求。"
+            "离线整理无需 API Key。要使用云端 AI，可在下方选择厂商并填写密钥，"
+            "或把厂商提供的接口示例粘贴到这里。识别和保存都不会发送测试请求。"
         )
         intro.setWordWrap(True)
         intro.setStyleSheet("color:#334155;")
@@ -65,6 +65,7 @@ class AiSettingsDialog(QDialog):
 
         paste_row = QHBoxLayout()
         self.paste_edit = QPlainTextEdit()
+        self.paste_edit.setUndoRedoEnabled(False)
         self.paste_edit.setPlaceholderText(
             "粘贴 API Key，或整段 curl / 环境变量脚本……\n"
             "例如：sk-...  或  https://api.deepseek.com/v1 + Authorization: Bearer sk-...")
@@ -83,6 +84,7 @@ class AiSettingsDialog(QDialog):
         root.addLayout(paste_row)
 
         self.detect_label = QLabel("")
+        self.detect_label.setTextFormat(Qt.TextFormat.PlainText)
         self.detect_label.setWordWrap(True)
         self.detect_label.setStyleSheet("color:#1D4ED8;font-size:12px;")
         root.addWidget(self.detect_label)
@@ -123,8 +125,8 @@ class AiSettingsDialog(QDialog):
         root.addLayout(form)
 
         tip = QLabel(
-            "本地「AI 管家」仍可离线使用；这里的密钥只用于联网补充分类。"
-            "密钥保存在本机应用数据目录，权限尽量收紧，不会上传到归档盒服务器。"
+            "启用上面的选项后，生成预览时可能向所选服务商发送待定文件的信息。"
+            "密钥保存在本机应用数据目录。请先核对接口地址和模型。"
         )
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#64748B;font-size:12px;")
@@ -154,6 +156,8 @@ class AiSettingsDialog(QDialog):
 
     def _on_provider_changed(self, *_args) -> None:
         provider_id = str(self.provider_combo.currentData() or "custom")
+        self.detect_label.setText("")
+        self.key_edit.clear()
         if provider_id == "custom":
             return
         spec = get_provider(provider_id)
@@ -163,8 +167,21 @@ class AiSettingsDialog(QDialog):
     def _on_detect(self) -> None:
         text = self.paste_edit.toPlainText().strip()
         if not text:
-            text = self.key_edit.text().strip() or self.base_url_edit.text().strip()
+            self.detect_label.setText(
+                "上方粘贴区为空。可以粘贴接口示例，或直接在下方填写并保存。尚未验证连接。")
+            return
         detected = detect_from_paste(text)
+        if detected.confidence == "default" and not detected.api_key:
+            self.detect_label.setText("没有识别到密钥或地址，请检查粘贴内容。尚未验证连接。")
+            return
+        if detected.confidence == "default":
+            # 只有通用密钥时，尊重用户选定的厂商和自定义地址。
+            self.key_edit.setText(detected.api_key)
+            self.paste_edit.clear()
+            self.detect_label.setText("已填入密钥，无法仅凭密钥确定厂商。请核对地址和模型。尚未验证连接。")
+            return
+        if normalize_base_url(self.base_url_edit.text()) != detected.base_url:
+            self.key_edit.clear()
         idx = self.provider_combo.findData(detected.provider_id)
         if idx < 0:
             idx = self.provider_combo.findData("custom")
@@ -175,9 +192,10 @@ class AiSettingsDialog(QDialog):
         self.model_edit.setText(detected.model)
         if detected.api_key:
             self.key_edit.setText(detected.api_key)
+        self.paste_edit.clear()
         self.detect_label.setText(
-            f"识别结果：{detected.provider_name}。"
-            + (" ".join(detected.notes) if detected.notes else ""))
+            f"已识别接口设置：{detected.provider_name}。尚未验证连接。"
+            + ("请填写 API Key。" if not self.key_edit.text() and detected.provider_id != "ollama" else ""))
 
     def _on_save(self) -> None:
         provider_id = str(self.provider_combo.currentData() or "custom")
@@ -201,7 +219,7 @@ class AiSettingsDialog(QDialog):
             local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
         self._settings.provider_id = provider_id
         self._settings.base_url = base_url
-        self._settings.model = model
+        self._settings.model = compatible_model(provider_id, base_url, model)
         self._settings.api_key = api_key
         self._settings.enabled = bool(enabled and base_url and (api_key or local or is_local_ollama(self._settings)))
         self._settings.setup_dismissed = True

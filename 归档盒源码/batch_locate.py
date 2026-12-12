@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -258,7 +259,7 @@ def summary_text(counts: Dict[str, int]) -> str:
 class BatchLocateDialog(QDialog):
     """按真实去向查看某一批文件；数据来自 history.db，可反复重开核对。"""
 
-    def __init__(self, root: str, batch_id: int, *,
+    def __init__(self, root: str, batch_id: Optional[int], *,
                  storage: Optional[Storage] = None,
                  reveal: Optional[Callable[[str], str]] = None,
                  parent=None):
@@ -266,7 +267,7 @@ class BatchLocateDialog(QDialog):
         self.root = os.path.abspath(root)
         # 双根批次的目标文件夹；旧批次为来源 root（读取批次记录后确定）。
         self.target_base = self.root
-        self.batch_id = int(batch_id)
+        self.batch_id = int(batch_id) if batch_id is not None else None
         self._own_storage = storage is None
         self._storage = storage
         self._reveal = reveal
@@ -275,6 +276,7 @@ class BatchLocateDialog(QDialog):
         self.counts: Dict[str, int] = {}
         self._group_buttons: List[QPushButton] = []
         self._row_labels: List[QLabel] = []
+        self._cards = []
         self._load_error = ""
 
         self.setWindowTitle("这批文件在哪里")
@@ -287,6 +289,13 @@ class BatchLocateDialog(QDialog):
         )
 
         self._build_ui()
+        self.refresh_batch()
+
+    def refresh_batch(self) -> None:
+        self._load_error = ""
+        self._groups = []
+        self.batch = None
+        self.feedback_label.clear()
         self._load_batch()
         self._render()
 
@@ -295,9 +304,9 @@ class BatchLocateDialog(QDialog):
     def _storage_or_none(self) -> Optional[Storage]:
         if self._storage is None:
             try:
-                self._storage = Storage(self.root)
+                self._storage = Storage(self.root, read_only=True)
             except Exception as exc:  # sqlite3 错误等不能让结果框崩掉
-                self._load_error = f"无法读取整理记录：{exc}"
+                self._load_error = f"无法读取「{self.root}」的整理记录。请确认来源和 .organizer 文件夹仍在。"
                 return None
         return self._storage
 
@@ -306,6 +315,11 @@ class BatchLocateDialog(QDialog):
         if storage is None:
             return
         try:
+            if self.batch_id is None:
+                self.batch_id = storage.latest_locatable_id()
+                if self.batch_id is None:
+                    self._load_error = f"「{self.root}」还没有移动过文件。请核对上次整理时选择的来源。"
+                    return
             self.batch = storage.get_batch(self.batch_id)
         except Exception as exc:  # sqlite3 错误统一留在对话框里说明
             self._load_error = f"读取批次记录失败：{exc}"
@@ -336,6 +350,7 @@ class BatchLocateDialog(QDialog):
         lay.addWidget(self.title_label)
 
         self.headline_label = QLabel("")
+        self.headline_label.setTextFormat(Qt.TextFormat.PlainText)
         self.headline_label.setWordWrap(True)
         self.headline_label.setStyleSheet(f"color:{PREVIEW_MUTED};font-size:12.5px;")
         lay.addWidget(self.headline_label)
@@ -349,7 +364,19 @@ class BatchLocateDialog(QDialog):
             "padding:6px 10px;font-size:13px;")
         lay.addWidget(self.summary_label)
 
+        search_row = QHBoxLayout()
+        self.name_filter = QLineEdit()
+        self.name_filter.setPlaceholderText("输入原文件名或整理后的文件名，支持部分名称")
+        self.name_filter.setAccessibleName("在这批文件中按名称查找")
+        self.name_filter.setClearButtonEnabled(True)
+        self.name_filter.textChanged.connect(self._filter_rows)
+        search_row.addWidget(self.name_filter, 1)
+        self.match_label = QLabel()
+        search_row.addWidget(self.match_label)
+        lay.addLayout(search_row)
+
         self.error_label = QLabel("")
+        self.error_label.setTextFormat(Qt.TextFormat.PlainText)
         self.error_label.setWordWrap(True)
         self.error_label.setStyleSheet(
             f"color:{RIBBON};background:#FFF7F4;"
@@ -370,6 +397,7 @@ class BatchLocateDialog(QDialog):
         lay.addWidget(self.scroll, 1)
 
         self.feedback_label = QLabel("")
+        self.feedback_label.setTextFormat(Qt.TextFormat.PlainText)
         self.feedback_label.setWordWrap(True)
         self.feedback_label.setStyleSheet(f"color:{PREVIEW_MUTED};font-size:12px;")
         lay.addWidget(self.feedback_label)
@@ -377,6 +405,7 @@ class BatchLocateDialog(QDialog):
         row = QHBoxLayout()
         row.addStretch(1)
         self.btn_close = QPushButton("关闭")
+        self.btn_close.setAutoDefault(False)
         self.btn_close.clicked.connect(self.close)
         row.addWidget(self.btn_close)
         lay.addLayout(row)
@@ -386,12 +415,16 @@ class BatchLocateDialog(QDialog):
             item = self.scroll_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
+        self._cards = []
         self._group_buttons = []
         self._row_labels = []
 
     def _render(self) -> None:
         self._clear_groups()
+        self.name_filter.setEnabled(bool(self._groups))
+        self.match_label.clear()
         if self._load_error:
             self.error_label.setText(self._load_error)
             self.error_label.show()
@@ -416,6 +449,25 @@ class BatchLocateDialog(QDialog):
             empty = QLabel("这批记录里还没有文件动作。")
             empty.setStyleSheet(f"color:{MUTE};padding:12px;")
             self.scroll_layout.insertWidget(0, empty)
+        self._filter_rows(self.name_filter.text())
+
+    def _filter_rows(self, query: str) -> None:
+        """只筛选已载入的批次，输入时无需重扫磁盘或重建所有控件。"""
+        word = query.strip().casefold()
+        total = 0
+        for card, title, group, entries in self._cards:
+            count = 0
+            for widget, names in entries:
+                matched = any(word in name for name in names)
+                widget.setVisible(matched)
+                count += int(matched)
+            card.setVisible(count > 0)
+            title.setText(group.title if not word else
+                          f"{group.category_label} · 匹配 {count} 个 · {group.folder_rel or '根目录'}")
+            total += count
+        self.match_label.setText((f"找到 {total} 个" if total else "这批里没有匹配的文件") if word else "")
+        self.feedback_label.clear()
+        self.scroll.verticalScrollBar().setValue(0)
 
     def _build_group_card(self, group: BatchGroup) -> QWidget:
         card = QFrame()
@@ -429,12 +481,14 @@ class BatchLocateDialog(QDialog):
 
         head = QHBoxLayout()
         title = QLabel(group.title)
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setStyleSheet(
             f"color:{PREVIEW_ACCENT};font-size:13px;font-weight:650;")
         title.setWordWrap(True)
         title.setToolTip(group.folder_abs or group.folder_rel)
         head.addWidget(title, 1)
         btn = QPushButton("在文件夹中显示")
+        btn.setAutoDefault(False)
         btn.setEnabled(group.folder_exists and self._reveal is not None)
         btn.setToolTip(
             group.folder_abs or "这个文件夹现在不存在（可能已被移动或删除）")
@@ -448,9 +502,18 @@ class BatchLocateDialog(QDialog):
         head.addWidget(btn)
         lay.addLayout(head)
 
+        entries = []
+        self._cards.append((card, title, group, entries))
         for row in group.rows:
+            item = QWidget()
+            row_lay = QHBoxLayout(item)
+            row_lay.setContentsMargins(0, 0, 0, 0)
             line = QLabel()
+            line.setTextFormat(Qt.TextFormat.PlainText)
             text = f"{row.name}　—　{row.detail}"
+            exists = bool(row.full_path and os.path.exists(row.full_path))
+            if not exists:
+                text += "（记录的位置已找不到文件）"
             line.setText(text)
             line.setWordWrap(True)
             line.setStyleSheet(f"color:{INK};font-size:12.5px;")
@@ -458,11 +521,30 @@ class BatchLocateDialog(QDialog):
                 line.setToolTip(row.full_path)
                 line.setTextInteractionFlags(
                     Qt.TextInteractionFlag.TextSelectableByMouse)
-            lay.addWidget(line)
+            row_lay.addWidget(line, 1)
+            locate = QPushButton("定位文件")
+            locate.setAccessibleName(f"定位文件 {row.name}")
+            locate.setAutoDefault(False)
+            locate.setEnabled(exists and self._reveal is not None)
+            locate.clicked.connect(lambda _=False, r=row, c=group.category: self._reveal_file(r, c))
+            row_lay.addWidget(locate)
+            lay.addWidget(item)
+            names = tuple(os.path.basename(p).casefold() for p in (row.source_rel, row.target_rel))
+            entries.append((item, names))
             self._row_labels.append(line)
         return card
 
     # ---------------- 动作 ----------------
+
+    def _reveal_file(self, row: BatchRow, category: str) -> None:
+        moved = category == CATEGORY_MOVED
+        path = resolve_inside(self.target_base if moved else self.root,
+                              row.target_rel if moved else row.source_rel)
+        if not path or path != row.full_path or not os.path.exists(path):
+            self.feedback_label.setText("记录的位置已找不到文件，可能已被移动、改名或撤销。")
+            return
+        if self._reveal is not None:
+            self.feedback_label.setText(self._reveal(path) or f"已在文件管理器中定位：{path}")
 
     def _on_reveal(self, group: BatchGroup) -> None:
         if self._reveal is None:

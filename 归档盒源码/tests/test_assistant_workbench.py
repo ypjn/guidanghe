@@ -32,7 +32,7 @@ from ai_fallback import AiSettings  # noqa: E402
 from ai_settings_dialog import AiSettingsDialog  # noqa: E402
 from assistant_core import (  # noqa: E402
     classify_intent, explain_files, find_in_space, payload_from_snapshot,
-    same_scope, stamp_files,
+    model_draft, same_scope, stamp_files,
 )
 from assistant_tasks import (  # noqa: E402
     BUILTIN_TEMPLATES, public_template, usage_summary, usage_text,
@@ -402,6 +402,76 @@ def test_workbench_flow():
     window.close()
 
 
+def test_model_review_to_preview():
+    root = tempfile.mkdtemp(prefix="wb_review_")
+    plan = sample_plan(root)
+    window = MainWindow()
+    window.path_edit.setText(root)
+    window.current_plan, window._plan_valid = plan, True
+    window._populate_table(plan)
+    window._ai_settings = ready_settings()
+    assistant = window.on_global_assistant()
+    first = plan.items[0]
+    target = first.target_rel_path
+    source = os.path.join(root, first.file.rel_path)
+    before = sha256_file(source)
+    calls = []
+    suggestion = {"file_id": "1", "direction": "课程", "category": "数学", "reason": "虚构示例"}
+
+    def fake(settings, messages, **kwargs):
+        calls.append(json.loads(messages[-1]["content"]))
+        return json.dumps([suggestion])
+
+    assistant_dialog.chat_completion = fake
+    window.table.selectRow(0)
+    assistant.start_example("复核待定项")
+    snap = assistant._snapshot
+    check("local draft before consent", not calls and assistant.draft_table.accessibleName() == "本地草案")
+    for invalid in ([dict(suggestion, file_id="2")], [dict(suggestion, category="../外部")],
+                    [dict(suggestion, category="NUL")], [dict(suggestion, inner_path="其他")],
+                    [dict(suggestion, action="move")], [dict(suggestion, category=["错"])],
+                    [suggestion, suggestion], {"suggestions": [suggestion], "other": 1}):
+        try:
+            model_draft(json.dumps(invalid), snap)
+        except ValueError:
+            continue
+        check("bad model output refused", False)
+    assistant.confirm_send()
+    check("one confirmed review", wait_until(lambda: not assistant._waiting) and len(calls) == 1)
+    check("numbered file only, no body", calls and calls[0]["files"][0]["file_id"] == "1"
+          and "excerpt" not in calls[0]["files"][0] and root not in str(calls))
+    check("model draft visible and unchecked", assistant.draft_table.accessibleName() == "模型建议"
+          and not assistant.draft_table.cellWidget(0, 5).isChecked(), assistant.status.text())
+    assistant._adopt()
+    check("unchecked review leaves preview", first.target_rel_path == target)
+    assistant.draft_table.cellWidget(0, 5).setChecked(True)
+    assistant._adopt()
+    check("missing semester can be corrected", assistant.btn_adopt.isEnabled() and first.target_rel_path == target)
+    assistant.draft_table.cellWidget(0, 6).setText("2026秋")
+    assistant.draft_table.cellWidget(0, 3).setText("微积分")
+    assistant._adopt()
+    check("review edited and adopted", "微积分" in first.target_rel_path and not assistant.btn_confirm.isEnabled(),
+          assistant.status.text())
+    check("adopt is preview only", os.path.isfile(source) and sha256_file(source) == before)
+    window.table.selectRow(0)
+    assistant.start_example("这些归哪")
+    assistant.confirm_send()
+    assistant.draft_table.cellWidget(0, 3).setText("自己填写")
+    check("preserve manual edits", wait_until(lambda: not assistant._waiting)
+          and assistant.draft_table.cellWidget(0, 3).text() == "自己填写")
+    assistant.start_example("这些归哪")
+    assistant.confirm_send()
+    assistant._withdraw()
+    check("withdraw ignores late reply", wait_until(lambda: not window._assistant_jobs.running_workers())
+          and not assistant._draft_rows and assistant._snapshot is None)
+    assistant.start_example("这些归哪")
+    assistant.confirm_send()
+    window.table.selectRow(1)
+    check("changed selection ignores reply", wait_until(lambda: not assistant._waiting)
+          and assistant.draft_table.accessibleName() == "本地草案")
+    window.close()
+
+
 def test_excerpts_do_not_escape():
     root = tempfile.mkdtemp(prefix="wb_read_")
     os.makedirs(root, exist_ok=True)
@@ -608,6 +678,7 @@ def main():
     test_guide_keeps_key()
     test_excerpts_do_not_escape()
     test_workbench_flow()
+    test_model_review_to_preview()
     test_template_record_strips_files_and_secrets()
     test_templates_use_current_files()
     test_close_does_not_abort()

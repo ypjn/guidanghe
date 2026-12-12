@@ -22,7 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault(
     "ARCHIVEBOX_LOG_DIR", tempfile.mkdtemp(prefix="archivebox_batch_locate_logs_"))
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from storage import (  # noqa: E402
     ActionRecord,
@@ -246,6 +246,69 @@ class BatchLocateMainWindowTests(unittest.TestCase):
         storage = self.window._storage
         executed = execute_plan(plan, storage)
         return executed
+
+    def test_home_find_last_batch_by_both_names(self):
+        root = tempfile.mkdtemp(prefix="归档盒查找-")
+        dest = tempfile.mkdtemp(prefix="归档盒去向-")
+        target = os.path.join(dest, "课程", "讲义 (2).txt")
+        os.makedirs(os.path.dirname(target))
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("虚构文件")
+        # 直接准备操作记录，不跑整理、同名冲突或撤销流程。
+        with Storage(root) as db:
+            db.conn.executemany(
+                "INSERT INTO batches(root, mode, status, created_at, target_root) "
+                "VALUES (?, 'test', 'done', '2026-12-12', ?)", [(root, dest), (root, dest)])
+            db.conn.executemany(
+                "INSERT INTO actions(batch_id, action_index, source_rel, target_rel, source_size, "
+                "source_sha256, status) VALUES (1, ?, ?, ?, 0, '', 'moved')",
+                [(0, "原稿.txt", os.path.relpath(target, dest)), (1, "缺失.txt", "缺失.txt")])
+            db.conn.commit()
+        window = self.window
+        window._home_recent_path = root
+        window._sync_home_focus()
+        self.assertTrue(window.btn_home_find.isVisible())
+        with patch.object(self.main, "_reveal_in_file_manager", return_value="") as reveal:
+            window.btn_home_find.click()
+            self.app.processEvents()
+            dialog = window._batch_locate_dialog
+            self.assertEqual(dialog.batch_id, 1)
+            self.assertEqual(dialog.counts["moved"], 2)
+            for query in ("原稿", "讲义 (2).TXT"):
+                dialog.name_filter.setText(query)
+                self.assertEqual(dialog.match_label.text(), "找到 1 个")
+                labels = [line.text() for line in dialog._row_labels if line.isVisible()]
+                self.assertEqual(len(labels), 1)
+                self.assertIn("讲义 (2).txt", labels[0])
+            locate = next(b for b in dialog.findChildren(QPushButton)
+                          if b.text() == "定位文件" and b.isVisible())
+            locate.click()
+            reveal.assert_called_once_with(os.path.realpath(target))
+            dialog.name_filter.setText("缺失")
+            self.assertTrue(any(line.isVisible() and "已找不到" in line.text() for line in dialog._row_labels))
+            self.assertFalse(any(b.isEnabled() and b.isVisible() and b.text() == "定位文件"
+                                 for b in dialog.findChildren(QPushButton)))
+            dialog.name_filter.setText("不匹配")
+            self.assertIn("没有匹配", dialog.match_label.text())
+            self.assertFalse(any(line.isVisible() for line in dialog._row_labels))
+            dialog.close()
+        self.assertTrue(window._open_recent_space(root))
+        self.assertTrue(window.btn_home_find.isVisible())
+        window.btn_home_find.click()
+        previous = window._batch_locate_dialog
+        self.assertTrue(window._open_recent_space(tempfile.mkdtemp(prefix="其他来源-")))
+        self.assertFalse(previous.isVisible())
+        self.assertFalse(window.btn_home_find.isVisible())
+
+    def test_home_find_missing_history_does_not_create_database(self):
+        root = tempfile.mkdtemp(prefix="没有记录-")
+        self.window._home_recent_path = root
+        self.window._sync_home_focus()
+        self.window.btn_home_find.click()
+        dialog = self.window._batch_locate_dialog
+        self.assertIn("无法读取整理记录", dialog.error_label.text().replace(f"「{root}」的", ""))
+        self.assertFalse(os.path.exists(os.path.join(root, ".organizer")))
+        dialog.close()
 
     def test_success_box_has_locate_button(self):
         self.window._show_execute_success("已移动 1 个文件", batch_id=3)

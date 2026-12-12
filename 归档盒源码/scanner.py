@@ -207,7 +207,8 @@ def _find_all_project_roots(root_dir: str,
                             on_error=None,
                             result: Optional["ScanResult"] = None,
                             cancel_event=None,
-                            stage_cb=None) -> Dict[str, str]:
+                            stage_cb=None,
+                            include_subdirs: bool = True) -> Dict[str, str]:
     """扫描 root_dir 下所有目录，返回所有像项目根的目录。
 
     不再做"最深优先"互斥——父目录有 .git、子目录有 package.json，两个都保护。
@@ -231,7 +232,7 @@ def _find_all_project_roots(root_dir: str,
             if seen_dirs % 50 == 0:
                 _notify_stage(stage_cb, "protect", seen_dirs, 0)
             kept = []
-            for name in dirnames:
+            for name in (dirnames if include_subdirs else ()):
                 if name.startswith(".") or name.lower() in SKIP_DIRS:
                     continue
                 full = os.path.join(dirpath, name)
@@ -297,6 +298,7 @@ class ScanResult:
     skipped_dirs: List[Tuple[str, str]] = field(default_factory=list)
     # S3 / filesafe F-16：os.walk 权限/路径错误（onerror）
     walk_errors: List[str] = field(default_factory=list)
+    include_subdirs: bool = True
 
     def add_skipped_dir(self, path: str, reason: str) -> None:
         self.skipped_dirs.append((strip_long_prefix(path), reason))
@@ -584,9 +586,11 @@ def scan_directory(
     cancel_event=None,
     progress_cb=None,
     stage_cb=None,
+    *,
+    include_subdirs: bool = True,
 ) -> ScanResult:
     """
-    递归扫描目录，返回普通文件列表。
+    扫描目录，返回普通文件列表。默认包含子文件夹。
 
     扫描规则：
     - 跳过 .git、_已整理、.organizer 目录
@@ -602,7 +606,7 @@ def scan_directory(
     - detect_project_roots: 自动识别含项目标记的根目录并整体保护（默认 True）
     """
     root = os.path.abspath(root_path)
-    result = ScanResult(root=root)
+    result = ScanResult(root=root, include_subdirs=include_subdirs)
     protect_dirs = protect_dirs or []
     blocked = unsafe_root_reason(root)
     if blocked:
@@ -636,11 +640,12 @@ def scan_directory(
         if cancel_event is not None and cancel_event.is_set():
             result.errors.append("扫描已取消（结果不完整）")
             break
-        # 计算当前路径相对于 root 的层级，以决定跳过规则
-        rel_dir = os.path.relpath(dirpath, walk_root)
-        depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
-
-        _prune_dirnames(result, dirpath, dirnames)
+        if include_subdirs:
+            _prune_dirnames(result, dirpath, dirnames)
+        if not filenames and not dirnames:
+            result.empty_dirs += 1
+        if not include_subdirs:
+            dirnames.clear()
         for fname in filenames:
             full = os.path.join(dirpath, fname)
             _consider_file(result, root, full)
@@ -652,8 +657,6 @@ def scan_directory(
                 progress_cb(
                     seen,
                     strip_long_prefix(os.path.relpath(full, walk_root)))
-        if not filenames and not dirnames:
-            result.empty_dirs += 1
 
     if progress_cb is not None and seen:
         progress_cb(seen, "")
@@ -666,7 +669,8 @@ def scan_directory(
     if detect_project_roots and not cancelled:
         detected = _find_all_project_roots(
             root, on_error=lambda e: _walk_error(result, e), result=result,
-            cancel_event=cancel_event, stage_cb=stage_cb)
+            cancel_event=cancel_event, stage_cb=stage_cb,
+            include_subdirs=include_subdirs)
         if cancel_event is not None and cancel_event.is_set():
             cancelled = True
     else:
@@ -869,7 +873,8 @@ def scope_diff(old: Dict[str, Tuple[int, int]],
 def rescan_snapshot_detail(root: str, only_paths=None,
                            protect_dirs: Optional[List[str]] = None,
                            cancel_event=None,
-                           progress_cb=None) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
+                           progress_cb=None, *,
+                           include_subdirs: bool = True) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
     """同 rescan_snapshot，另外返回扫描报告里的错误（根目录不存在、读取失败等）。
     调用方应把「新出现的错误」当作无法核对，而不是把读不到的文件当成已删除。"""
     if only_paths:
@@ -877,19 +882,22 @@ def rescan_snapshot_detail(root: str, only_paths=None,
                             cancel_event=cancel_event, progress_cb=progress_cb)
     else:
         result = scan_directory(root, protect_dirs=protect_dirs,
-                                cancel_event=cancel_event, progress_cb=progress_cb)
+                                cancel_event=cancel_event, progress_cb=progress_cb,
+                                include_subdirs=include_subdirs)
     return scope_snapshot(result), list(result.errors)
 
 
 def rescan_snapshot(root: str, only_paths=None,
                     protect_dirs: Optional[List[str]] = None,
                     cancel_event=None,
-                    progress_cb=None) -> Dict[str, Tuple[int, int]]:
+                    progress_cb=None, *,
+                    include_subdirs: bool = True) -> Dict[str, Tuple[int, int]]:
     """用与计划相同的扫描参数重扫，返回当前快照。取消时返回的快照不完整，
     调用方必须先检查 cancel_event 再比较。progress_cb(已检查数, 当前路径) 用于界面进度。"""
     snapshot, _errors = rescan_snapshot_detail(
         root, only_paths=only_paths, protect_dirs=protect_dirs,
-        cancel_event=cancel_event, progress_cb=progress_cb)
+        cancel_event=cancel_event, progress_cb=progress_cb,
+        include_subdirs=include_subdirs)
     return snapshot
 
 

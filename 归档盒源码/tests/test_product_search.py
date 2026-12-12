@@ -13,7 +13,9 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -297,6 +299,122 @@ class SearchTests(unittest.TestCase):
         dialog.shutdown()
         worker = None
         app.processEvents()
+
+    def test_return_starts_only_one_query_and_busy_close_is_safe(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from search_dialog import SearchDialog, run_lookup
+
+        app = QApplication.instance() or QApplication([])
+        for close in ("escape", "title"):
+            with self.subTest(close=close):
+                dialog = SearchDialog()
+                self.addCleanup(_destroy_widget, dialog)
+                button = next(b for b in dialog.findChildren(QPushButton)
+                              if b.text() == "搜索")
+                dialog.show()
+                dialog.query.setFocus()
+                dialog.query.setText("ArchiveSearchFixture")
+                app.processEvents()
+                release = threading.Event()
+
+                def slow_lookup(*args, **kwargs):
+                    release.wait(3)
+                    return run_lookup(*args, **kwargs)
+
+                with patch("search_dialog.run_lookup", slow_lookup), \
+                        patch.object(dialog, "start_search", wraps=dialog.start_search) as start:
+                    QTest.keyClick(dialog.query, Qt.Key_Return)
+                    worker = dialog.worker
+                    try:
+                        start.assert_called_once_with(0)
+                        QTest.keyClick(dialog.query, Qt.Key_Enter)
+                        QTest.mouseClick(button, Qt.LeftButton)
+                        self.assertIs(dialog.worker, worker)
+                        self.assertEqual(dialog.session.generation, 1)
+                        if close == "escape":
+                            QTest.keyClick(dialog.query, Qt.Key_Escape)
+                        else:
+                            dialog.close()
+                        self.assertTrue(dialog.isVisible())
+                    finally:
+                        release.set()
+                        self.assertTrue(worker.wait(5000))
+                        app.processEvents()
+                    self.assertFalse(dialog.isVisible())
+                    self.assertIsNone(dialog.worker)
+
+    def test_search_recovers_after_index_open_fails(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        from search_dialog import SearchDialog
+        app = QApplication.instance() or QApplication([])
+        dialog = SearchDialog()
+        self.addCleanup(_destroy_widget, dialog)
+        dialog.show()
+        dialog.query.setText("ArchiveSearchFixture")
+        with patch("search_dialog.IndexStore", side_effect=OSError("无法读取索引")):
+            QTest.keyClick(dialog.query, Qt.Key_Return)
+            self.assertTrue(dialog.worker.wait(5000))
+            app.processEvents()
+        self.assertIn("无法读取索引", dialog.status.text())
+        self.assertFalse(dialog.query.isReadOnly())
+        QTest.keyClick(dialog.query, Qt.Key_Enter)
+        self.assertTrue(dialog.worker.wait(5000))
+        app.processEvents()
+        self.assertIsNone(dialog.worker)
+        self.assertNotIn("搜索失败", dialog.status.text())
+        dialog.close()
+
+    def test_search_goes_from_empty_space_to_index_to_hit_and_no_match(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QPushButton
+        import main
+        from index_dialog import QFileDialog, QMessageBox
+
+        app = QApplication.instance() or QApplication([])
+        window = main.MainWindow()
+        self.addCleanup(_destroy_widget, window)
+        with patch("search_dialog.IndexStore", side_effect=OSError("目录不可用")), \
+                patch.object(QMessageBox, "warning") as warning:
+            window.on_search()
+            self.assertIsNone(window._search_dialog)
+            self.assertIn("无法打开本地索引", warning.call_args.args[2])
+        window.on_search()
+        dialog = window._search_dialog
+
+        def query(term):
+            dialog.query.setText(term)
+            QTest.keyClick(dialog.query, Qt.Key_Return)
+            self.assertTrue(dialog.worker.wait(5000))
+            app.processEvents()
+            return dialog.results.item(0).text()
+
+        self.assertIn("尚未建立索引", query("ArchiveSearchFixture"))
+        next(b for b in dialog.findChildren(QPushButton)
+             if b.text() == "管理文件空间").click()
+        spaces = window._index_dialog
+        root = os.path.join(self.tmp, "课程")
+        _write(root, "无标题.txt", "ArchiveSearchFixture")
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=root):
+            spaces._add()
+        self.assertEqual(dialog.spaces.count(), 2)
+        dialog.spaces.setCurrentIndex(1)
+        self.assertIn("尚未建立索引", query("ArchiveSearchFixture"))
+        self.assertEqual(spaces.refresh_button.text(), "建立索引")
+        with patch.object(QMessageBox, "information"):
+            spaces.refresh_button.click()
+        self.assertEqual(spaces.refresh_button.text(), "刷新索引")
+        self.assertEqual(dialog.spaces.currentIndex(), 1)
+        self.assertIn("无标题.txt", query("ArchiveSearchFixture"))
+        self.assertEqual(query("另一个不存在的词"), "没有匹配的文件")
+        spaces.store.set_status(spaces._current().space_id, "partial", "now")
+        spaces._reload()
+        self.assertIn("未完整更新", query("另一个不存在的词"))
+        window.close()
 
     def test_lookup_paginates_after_full_filters(self):
         """多词求交、排除词必须在分页前完成，页间不重复。"""

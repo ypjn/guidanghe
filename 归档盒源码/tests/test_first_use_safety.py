@@ -91,12 +91,15 @@ class FirstUseSafetyTests(unittest.TestCase):
         self.window.deleteLater()
         self.app.processEvents()
 
-    def _load_plan(self):
+    def _load_plan(self, *, include_subdirs=False):
         """走真实链路：选目录 → on_scan → 自动生成预览（带范围守卫）。"""
         window = self.window
         window.path_edit.setText(self.root)
         window.btn_scan.setEnabled(True)
         self.assertTrue(window._reset_for_new_dir(self.root))
+        self.assertFalse(window.scan_subfolders.isChecked())
+        if include_subdirs:
+            window.scan_subfolders.click()
         self.assertTrue(window.on_scan(), "扫描没有启动")
         ready = _wait_until(
             lambda: window.current_plan is not None and window._plan_valid,
@@ -122,9 +125,70 @@ class FirstUseSafetyTests(unittest.TestCase):
         self.assertEqual(_snapshot(self.root), before)
         self.assertFalse(os.path.exists(os.path.join(self.root, main_mod.TARGET_ROOT)))
 
+    def test_default_scan_cancel_confirm_and_undo_from_reopened_home(self):
+        """顶层移动与撤销不触碰已有课程文件，重开能从首页恢复。"""
+        def files():
+            return {path: digest for path, digest in _snapshot(self.root).items()
+                    if digest != "dir" and not path.startswith(".organizer" + os.sep)}
+
+        with open(os.path.join(self.root, "高等数学-第一章笔记.txt"), "w", encoding="utf-8") as f:
+            f.write("极限与导数")
+        before = files()
+        window = self.window
+        self.assertTrue(window._open_recent_space(self.root))
+        self.assertTrue(window.on_scan())
+        self.assertTrue(_wait_until(
+            lambda: window._plan_valid and not window.task.busy, self.app))
+        self.assertEqual(window.current_plan.total, 2)
+        for item in window.current_plan.items:
+            item.selected = "高等数学" in item.file.rel_path
+        window._update_button_states()
+        with mock.patch.object(main_mod.ExecuteConfirmDialog, "exec",
+                               side_effect=[main_mod.QDialog.Rejected, main_mod.QDialog.Accepted]), \
+                mock.patch.object(QMessageBox, "warning") as warning, \
+                mock.patch.object(QMessageBox, "critical") as critical:
+            window.on_execute()
+            self.assertEqual(files(), before)
+            self.assertFalse(os.path.exists(os.path.join(self.root, main_mod.TARGET_ROOT)))
+            window.on_execute()
+            self.assertTrue(_wait_until(lambda: not window.task.busy, self.app))
+            warning.assert_not_called()
+            critical.assert_not_called()
+        self.assertEqual(window.home_empty_subtitle.text(), "已移动 1 个文件，1 个留在原处。")
+        self.assertTrue(window.btn_home_undo.isVisible())
+        after = files()
+        self.assertEqual(sorted(after.values()), sorted(before.values()))
+        self.assertEqual(set(before) - set(after), {"高等数学-第一章笔记.txt"})
+        window._execute_result_box.close()
+        window.close()
+        window.deleteLater()
+        self.app.processEvents()
+        self.window = window = main_mod.MainWindow()
+        window.show()
+        self.app.processEvents()
+        self.assertTrue(window.btn_home_recent.isVisible())
+        self.assertFalse(window.btn_home_undo.isVisible())
+        window.btn_home_recent.click()
+        self.assertTrue(window.btn_home_undo.isVisible())
+        self.assertFalse(window.btn_home_open_result.isVisible())
+
+        def confirm_undo(box):
+            return next(button for button in box.buttons() if button.text() == "撤销")
+
+        with mock.patch.object(QMessageBox, "exec"), \
+                mock.patch.object(QMessageBox, "clickedButton", confirm_undo), \
+                mock.patch.object(QMessageBox, "information"), \
+                mock.patch.object(QMessageBox, "warning") as warning:
+            window.btn_home_undo.click()
+            self.assertTrue(_wait_until(lambda: not window.task.busy, self.app))
+            warning.assert_not_called()
+        self.assertEqual(files(), before)
+        self.assertFalse(window.btn_home_undo.isVisible())
+
     def _load_conflicted_plan(self):
         """先按真实流程出一版预览，再把它的真实目标位置占住，重扫得到冲突。"""
-        plan = self._load_plan()
+        # 同名冲突的两个 PDF 放在课程子目录，需明确选择包含子文件夹。
+        plan = self._load_plan(include_subdirs=True)
         item = next(i for i in plan.items
                     if i.file.rel_path.endswith("笔记.pdf"))
         existing = os.path.join(self.root, item.target_rel_path)

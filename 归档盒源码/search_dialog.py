@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QPushButton, QVBoxLayout,
@@ -38,32 +38,32 @@ def build_scope_baseline(root, plan):
 
 
 class _LookupThread(QThread):
-    finished_ok = Signal(int, object)
-
-    def __init__(self, store, understood, space_ids, offset, token):
+    def __init__(self, path, understood, space_ids, offset, token):
         super().__init__()
-        self.store = store
+        self.path = path
         self.understood = understood
         self.space_ids = space_ids
         self.offset = offset
         self.token = token
         self.error = ""
+        self.page = None
 
     def run(self):
-        store = IndexStore(self.store.path)
         try:
-            page = run_lookup(
-                store, self.understood, self.space_ids,
-                limit=PAGE_SIZE, offset=self.offset)
+            store = IndexStore(self.path)
+            try:
+                self.page = run_lookup(
+                    store, self.understood, self.space_ids,
+                    limit=PAGE_SIZE, offset=self.offset)
+            finally:
+                store.close()
         except Exception as exc:
-            self.error = str(exc)
-            page = None
-        finally:
-            store.close()
-        self.finished_ok.emit(self.token, page)
+            self.error = str(exc) or type(exc).__name__
 
 
 class SearchDialog(QDialog):
+    manage_spaces = Signal()
+
     def __init__(self, parent=None, store: IndexStore | None = None):
         super().__init__(parent)
         self.setWindowTitle("搜索")
@@ -76,6 +76,9 @@ class SearchDialog(QDialog):
         self.offset = 0
         self.worker = None
         self._closing = False
+        self._pending_close = None
+        self._reload_pending = False
+        self._specs = []
         self._pending_plan = None
         self._pending_root = ""
         self.query = QLineEdit()
@@ -92,9 +95,16 @@ class SearchDialog(QDialog):
         self.results.setTextElideMode(Qt.TextElideMode.ElideNone)
         search = QPushButton("搜索")
         more = QPushButton("下一页")
+        manage = QPushButton("管理文件空间")
+        manage.clicked.connect(lambda: self.manage_spaces.emit())
         reveal = QPushButton("定位到文件")
         organize = QPushButton("整理所选")
         confirm = QPushButton("确认移动")
+        self._actions = (search, more, manage, reveal, organize, confirm)
+        # 回车只由输入框处理。对话框的默认按钮也会收到同一次回车。
+        for button in self._actions:
+            button.setAutoDefault(False)
+            button.setDefault(False)
         search.clicked.connect(lambda: self.start_search(0))
         more.clicked.connect(self._next_page)
         reveal.clicked.connect(self._reveal)
@@ -106,6 +116,7 @@ class SearchDialog(QDialog):
         top.addWidget(self.spaces)
         top.addWidget(search)
         top.addWidget(more)
+        top.addWidget(manage)
         actions = QHBoxLayout()
         actions.addWidget(reveal)
         actions.addWidget(organize)
@@ -118,21 +129,60 @@ class SearchDialog(QDialog):
         layout.addWidget(self.status)
         layout.addLayout(actions)
         self.feedback = install(layout, self.status)
-        self._load_spaces()
+        self.spaces.currentIndexChanged.connect(self._scope_changed)
+        self.reload_spaces()
 
-    def _load_spaces(self) -> None:
-        self.spaces.clear()
-        self.spaces.addItem("全部空间", "")
+    def reload_spaces(self) -> None:
+        if self._closing:
+            return
+        if self.worker is not None:
+            self._reload_pending = True
+            return
+        selected = self.spaces.currentData()
         try:
-            specs = self.store.list_spaces()
+            self._specs = self.store.list_spaces()
         except Exception as exc:
             self.status.setText(f"索引暂时打不开：{exc}")
             return
-        for spec in specs:
-            state = "启用" if spec.enabled else "暂停"
-            self.spaces.addItem(f"{spec.name}（{state}）", spec.space_id)
+        self.spaces.blockSignals(True)
+        try:
+            self.spaces.clear()
+            self.spaces.addItem("全部空间", "")
+            for spec in self._specs:
+                state = "启用" if spec.enabled else "暂停"
+                self.spaces.addItem(f"{spec.name}（{state}）", spec.space_id)
+            self.spaces.setCurrentIndex(max(0, self.spaces.findData(selected or "")))
+        finally:
+            self.spaces.blockSignals(False)
+        self._scope_changed()
+
+    def _index_hint(self) -> str:
+        current = self.spaces.currentData()
+        specs = [s for s in self._specs if not current or s.space_id == current]
+        if not specs:
+            return "尚未建立索引。请点「管理文件空间」，登记文件夹后点「建立索引」。"
+        if any(s.last_status in ("partial", "identity_mismatch", "unavailable") for s in specs):
+            return "索引未完整更新。请在「管理文件空间」中查看状态并重新建立或刷新索引。"
+        missing = [s for s in specs if not s.last_indexed_at]
+        if any(not s.enabled or not s.online for s in missing):
+            return "有空间已暂停或离线且尚未建立索引。请先在「管理文件空间」中核对。"
+        if missing:
+            scope = "所选范围" if len(missing) == len(specs) else f"有 {len(missing)} 个空间"
+            return f"{scope}尚未建立索引。请点「管理文件空间」，选择文件夹后点「建立索引」。"
+        return ""
+
+    def _scope_changed(self) -> None:
+        self.hits = []
+        self.results.clear()
+        self._pending_plan = None
+        self.status.setText(self._index_hint() or "输入关键词后搜索。结果按页显示。")
 
     def start_search(self, offset: int) -> None:
+        if self._closing or self.worker is not None:
+            return
+        self._pending_plan = None
+        self.hits = []
+        self.results.clear()
         self.offset = max(0, offset)
         token = self.session.begin()
         self.understood = understand(self.query.text())
@@ -144,9 +194,16 @@ class SearchDialog(QDialog):
         space_id = self.spaces.currentData()
         space_ids = [space_id] if space_id else []
         self.worker = _LookupThread(
-            self.store, self.understood, space_ids, self.offset, token)
-        self.worker.finished_ok.connect(self._deliver)
+            self.store.path, self.understood, space_ids, self.offset, token)
+        self.worker.finished.connect(self._search_finished)
+        self._set_search_busy(True)
         self.worker.start()
+
+    def _set_search_busy(self, busy: bool) -> None:
+        self.query.setReadOnly(busy)
+        self.spaces.setEnabled(not busy)
+        for button in self._actions:
+            button.setEnabled(not busy)
 
     def search_blocking(self) -> None:
         """测试和需要立即看到结果时使用。仍遵守查询代次。"""
@@ -160,22 +217,35 @@ class SearchDialog(QDialog):
             self.store, self.understood, space_ids, limit=PAGE_SIZE, offset=0)
         self.session.deliver(token, page, self._show)
 
-    def _deliver(self, token: int, page) -> None:
+    @Slot()
+    def _search_finished(self) -> None:
+        # 只有 QThread.finished 后才能释放最后一个引用，结果准备好时线程可能还在运行。
+        worker, self.worker = self.worker, None
+        worker.deleteLater()
         if self._closing:
+            if self._pending_close is not None:
+                self.done(self._pending_close)
             return
-        worker = self.worker
-        if worker is not None and worker.error and token == self.session.generation:
+        self._set_search_busy(False)
+        if self._reload_pending:
+            self._reload_pending = False
+            self.reload_spaces()
+            return
+        if worker.error and worker.token == self.session.generation:
             self.status.setText(f"搜索失败：{worker.error}")
             return
-        self.session.deliver(token, page, self._show)
+        self.session.deliver(worker.token, worker.page, self._show)
 
     def _show(self, page) -> None:
         if page is None:
             return
         self.hits = list(page.hits)
         self.results.clear()
+        hint = self._index_hint()
         if not self.hits:
-            self.results.addItem("没有匹配的文件")
+            self.results.addItem(hint or "没有匹配的文件")
+            self.status.setText(hint or page.note or "没有匹配的文件，请换一个关键词。")
+            return
         for hit in self.hits:
             state = {
                 "complete": "已索引",
@@ -189,7 +259,7 @@ class SearchDialog(QDialog):
                 snippet = snippet[:80] + "…"
             self.results.addItem(
                 f"{hit.rel_path}  [{field} {hit.location} {state}]  {snippet}")
-        note = page.note or ""
+        note = " ".join(filter(None, (page.note, hint)))
         self.status.setText(
             f"本页 {len(self.hits)} 条，从第 {self.offset + 1} 条开始。{note}")
 
@@ -365,16 +435,24 @@ class SearchDialog(QDialog):
 
     def shutdown(self) -> None:
         self._closing = True
-        worker = self.worker
-        self.worker = None
-        if worker is not None:
-            if worker.isRunning():
-                worker.wait(5000)
-            worker.deleteLater()
         if self._owns_store:
             self.store.close()
             self._owns_store = False
 
+    def done(self, result: int) -> None:
+        # Esc 和标题栏关闭均需等后台查询退出，不能超时后销毁活动线程。
+        self.shutdown()
+        if self.worker is not None and self.worker.isRunning():
+            self._pending_close = result
+            self.status.setText("正在结束查询，完成后自动关闭。")
+            return
+        self._pending_close = None
+        super().done(result)
+
     def closeEvent(self, event):
+        if self.worker is not None and self.worker.isRunning():
+            event.ignore()
+            self.reject()
+            return
         self.shutdown()
         super().closeEvent(event)

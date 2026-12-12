@@ -22,6 +22,7 @@ import copy
 import csv
 import html
 import json
+import sqlite3
 import os
 import re
 import subprocess
@@ -30,6 +31,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 import traceback
 
 # Windows 免安装包：在导入 Qt 前登记 DLL / 插件目录。
@@ -416,11 +418,12 @@ class ScanWorker(QThread):
     failed = Signal(int, str)               # seq, error
 
     def __init__(self, root_path: str, protect_dirs=None, only_paths=None,
-                 parent=None, seq: int = 0):
+                 parent=None, seq: int = 0, *, include_subdirs: bool = True):
         super().__init__(parent)
         self.root_path = root_path
         self.protect_dirs = protect_dirs or []
         self.only_paths = list(only_paths or [])
+        self.include_subdirs = include_subdirs
         self.seq = seq
         self.cancel_event = threading.Event()
 
@@ -446,7 +449,8 @@ class ScanWorker(QThread):
                 r = scan_directory(self.root_path, protect_dirs=self.protect_dirs,
                                    cancel_event=self.cancel_event,
                                    progress_cb=self._progress,
-                                   stage_cb=self._stage)
+                                   stage_cb=self._stage,
+                                   include_subdirs=self.include_subdirs)
             self.finished_ok.emit(self.seq, r)
         except Exception as e:
             _log_worker_failure("扫描", e)
@@ -973,6 +977,13 @@ class RuleEditDialog(QDialog):
 
 # ======================== 执行确认对话框 ========================
 
+def _organize_destination(plan, root: str) -> str:
+    """首页、预览和确认框显示同一个实际目标目录。"""
+    if getattr(plan, "target_root", ""):
+        return plan_target_base(plan)
+    return os.path.normpath(os.path.join(root, TARGET_ROOT)) if root else TARGET_ROOT
+
+
 class ExecuteConfirmDialog(QDialog):
     """开始整理前的确认对话框。"""
 
@@ -1000,15 +1011,8 @@ class ExecuteConfirmDialog(QDialog):
         selected = [
             item for item in plan.items
             if item.selected and not getattr(item, "skipped", False)]
-        # 第二批：双根批次的目标根不是来源里的 _已整理。
         target_base = plan_target_base(plan)
-        if getattr(plan, "target_root", ""):
-            # 双根：target_rel_path 已去掉 _已整理 前缀，实际目标根就是 target_base。
-            display_target = target_base
-        else:
-            # 单根：target_rel_path 仍带 _已整理 前缀，显示时把这一层补回来。
-            display_target = os.path.normpath(
-                os.path.join(root, TARGET_ROOT)) if root else TARGET_ROOT
+        display_target = _organize_destination(plan, root)
         dest_dirs = []
         seen_dirs = set()
         file_lines = []
@@ -2720,6 +2724,10 @@ class MainWindow(QMainWindow):
         self._plan_valid: bool = False
         self._storage: Storage | None = None
         self._accepted_root = ""
+        self._organize_result_text = ""
+        self._organize_result_target = ""
+        self._home_example_path = ""
+        self._home_recent_path = self._read_home_recent()
         # 第二批：当前计划要整理到的其他文件夹（空=旧单根，整理到来源里的 _已整理）。
         self._target_root = ""
 
@@ -2769,7 +2777,9 @@ class MainWindow(QMainWindow):
 
         # V1.7：日常整理入口与重复文件查看
         self._full_scan_result = None      # 整空间原始扫描（范围筛选前）
-        self._plan_scope = "space"         # space / intake
+        self._plan_scope = "space"         # space / intake / new
+        self._daily_baseline = None
+        self._daily_empty = ""
         self._plan_scope_note = ""
         self.intake = IntakeList()
         self._intake_resolution = None
@@ -2844,6 +2854,9 @@ class MainWindow(QMainWindow):
             self._act_folder_watch.setChecked(False)
         self._act_folder_watch.toggled.connect(self._on_folder_watch_toggled)
         menu = self.menuBar().addMenu("帮助")
+        self._act_windows_downloads = menu.addAction("获取 Windows 完整包")
+        self._act_windows_downloads.setVisible(False)
+        self._act_windows_downloads.triggered.connect(self._open_windows_downloads)
         act_guide = menu.addAction("使用说明")
         act_guide.triggered.connect(self._show_guide)
         act_first_run = menu.addAction("重新查看引导")
@@ -2954,7 +2967,7 @@ class MainWindow(QMainWindow):
         """打开监视。缺少组件时关掉开关，不让界面停在已勾选。"""
         try:
             self._folder_watch.start(root)
-        except Exception:
+        except Exception as exc:
             try:
                 from product_prefs import set_folder_watch_enabled
                 set_folder_watch_enabled(False)
@@ -2966,10 +2979,24 @@ class MainWindow(QMainWindow):
                 action.setChecked(False)
                 action.blockSignals(False)
             self._folder_watch.stop()
-            self.statusBar().showMessage(
-                "这台电脑没有文件夹监视组件，监视保持关闭。不会自动移动。")
+            if isinstance(exc, ImportError) and os.name == "nt":
+                self._act_windows_downloads.setVisible(True)
+                message = ("当前版本没有文件夹监视组件。请从「帮助 → 获取 Windows 完整包」"
+                           "下载文件名带 full 的版本。监视保持关闭。")
+            else:
+                message = "无法开启文件夹监视。请确认文件夹可访问，再重新开启。"
+                if isinstance(exc, ImportError):
+                    message = "当前版本没有文件夹监视组件，监视保持关闭。"
+                append_startup_log(f"无法开启文件夹监视：{exc}")
+            self.statusBar().showMessage(message)
             return False
         return True
+
+    @staticmethod
+    def _open_windows_downloads():
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl("https://github.com/ypjn/guidanghe/releases"))
 
     def _tick_folder_watch(self) -> None:
         watch = getattr(self, "_folder_watch", None)
@@ -3037,13 +3064,23 @@ class MainWindow(QMainWindow):
 
     def _touch_recent_space(self, path: str) -> None:
         """记录最近空间；写失败要提示，不能静默吞掉（S4 / misc F-17）。"""
+        if self._same_folder(path, self._home_example_path):
+            return
         try:
             recent_spaces.touch(path)
+            self._home_recent_path = path
         except recent_spaces.RecentSpacesError as exc:
             append_startup_log(f"最近空间记录写入失败：{exc}")
             self.statusBar().showMessage(
                 "最近整理空间记录没能保存（%APPDATA% 不可写或被占用）；"
                 "本次整理不受影响。")
+
+    @staticmethod
+    def _read_home_recent() -> str:
+        try:
+            return recent_spaces.last_opened_path()
+        except recent_spaces.RecentSpacesError:
+            return ""
 
     def _center_window(self):
         screen = QApplication.primaryScreen()
@@ -3716,6 +3753,15 @@ class MainWindow(QMainWindow):
         scope_layout.addWidget(self.classifying_name)
         scope_layout.addWidget(self.scope_label)
         classifying_lay.addLayout(scope_layout, 1)
+        self.scan_subfolders = QCheckBox("包含子文件夹")
+        self.scan_subfolders.setToolTip("勾选后，子文件夹里的文件也会进入本次预览。")
+        self.scan_subfolders.toggled.connect(self._on_scan_scope_changed)
+        classifying_lay.addWidget(self.scan_subfolders)
+        self.btn_scan_new = QPushButton("只整理新增")
+        self.btn_scan_new.setToolTip(
+            "只预览上次成功整理后，新出现在当前文件夹顶层的文件。原位编辑的旧文件不会纳入。")
+        self.btn_scan_new.clicked.connect(self.on_scan_new)
+        classifying_lay.addWidget(self.btn_scan_new)
         self.btn_preview_details = QToolButton()
         self.btn_preview_details.setObjectName("previewDetailsToggle")
         self.btn_preview_details.setText("分类规则")
@@ -3753,7 +3799,6 @@ class MainWindow(QMainWindow):
         empty_lay = QVBoxLayout(self.home_empty)
         empty_lay.setContentsMargins(4, 28, 4, 8)
         empty_lay.setSpacing(8)
-        # 首页就是一句话 + 一个主操作：先看预览，确认后才移动文件。
         self.home_empty_title = QLabel(PROMISE_SENTENCE)
         self.home_empty_title.setWordWrap(True)
         self.home_empty_title.setStyleSheet(
@@ -3781,8 +3826,29 @@ class MainWindow(QMainWindow):
         home_action_row.setContentsMargins(0, 10, 0, 0)
         home_action_row.setSpacing(10)
         home_action_row.addWidget(self.btn_home_primary)
+        self.btn_home_recent = QPushButton("继续上次整理")
+        self.btn_home_recent.clicked.connect(self._on_home_recent)
+        home_action_row.addWidget(self.btn_home_recent)
+        self.btn_home_example = QPushButton("用示例文件试一下")
+        self.btn_home_example.clicked.connect(self._on_home_example)
+        home_action_row.addWidget(self.btn_home_example)
+        self.btn_home_open_result = QPushButton("打开整理后的文件夹")
+        self.btn_home_open_result.clicked.connect(self._open_home_result)
+        home_action_row.addWidget(self.btn_home_open_result)
+        self.btn_home_undo = QPushButton("撤销最近一次整理")
+        self.btn_home_undo.clicked.connect(self.on_undo)
+        home_action_row.addWidget(self.btn_home_undo)
         home_action_row.addStretch(1)
         empty_lay.addLayout(home_action_row)
+        find_row = QHBoxLayout()
+        self.btn_home_find = QPushButton("查找上次整理的文件")
+        self.btn_home_find.clicked.connect(self._find_last_batch)
+        find_row.addWidget(self.btn_home_find)
+        self.home_find_source = QLabel()
+        self.home_find_source.setTextFormat(Qt.TextFormat.PlainText)
+        self.home_find_source.setStyleSheet(f"color:{MUTE};font-size:12px;")
+        find_row.addWidget(self.home_find_source, 1)
+        empty_lay.addLayout(find_row)
         self.home_empty_hint = QLabel(
             "拖入文件夹也可以。整理前会先把要移动的文件完整列出来，"
             "你确认之后才动。")
@@ -4571,12 +4637,44 @@ class MainWindow(QMainWindow):
     # ============== 新手主线：首页主操作 + 整页选「整理后放哪里」 ==============
 
     def _on_home_primary(self):
-        """首页唯一主操作：先选文件夹；已选好就先扫描看预览。"""
+        """先选文件夹；已选好就扫描并生成预览。"""
         root = self.path_edit.text().strip()
         if root and os.path.isdir(root):
             self.on_scan()
             return
         self.on_browse()
+
+    def _on_home_recent(self):
+        path = self._home_recent_path
+        if path and not self._open_recent_space(path):
+            self.on_recent_spaces()
+
+    def _find_last_batch(self):
+        if self._working or self._plan_working or self._closing or self._close_pending:
+            return
+        root = self.path_edit.text().strip() or self._home_recent_path
+        if not root or not os.path.isdir(root):
+            QMessageBox.information(self, "查找上次整理的文件", "来源文件夹当前打不开，请重新选择来源。")
+            return
+        self._show_batch_locate(None, root=root)
+
+    def _on_home_example(self):
+        try:
+            if not os.path.isdir(self._home_example_path):
+                folder = Path(tempfile.mkdtemp(prefix="归档盒示例-"))
+                (folder / "高等数学-第一章笔记.txt").write_text(
+                    "示例资料：高等数学第一章，函数与极限。\n", encoding="utf-8")
+                (folder / "英语四级-词汇练习.txt").write_text(
+                    "示例资料：大学英语词汇练习。\n", encoding="utf-8")
+                self._home_example_path = str(folder)
+        except OSError as exc:
+            self.statusBar().showMessage(f"没能创建示例文件：{exc}")
+            return
+        self._open_recent_space(self._home_example_path)
+
+    def _open_home_result(self):
+        if self._organize_result_target:
+            self._open_target_folder(self._organize_result_target)
 
     def _place_destination_page(self):
         page = getattr(self, "destination_page", None)
@@ -4794,6 +4892,13 @@ class MainWindow(QMainWindow):
             self._warn_unsafe_root(root)
             return False
         self._accepted_root = os.path.abspath(root)
+        self._daily_baseline = None
+        self._daily_empty = ""
+        self._organize_result_text = ""
+        self._organize_result_target = ""
+        self.scan_subfolders.blockSignals(True)
+        self.scan_subfolders.setChecked(False)
+        self.scan_subfolders.blockSignals(False)
         self._target_root = ""
         self._guide_organize_done = False
         # 换整理空间：跳过记录不得串用到另一个空间
@@ -4805,6 +4910,10 @@ class MainWindow(QMainWindow):
         self._abandon_plan_generation()
         self._dismiss_folder_ai()
         # V1.2: 关闭旧根目录的历史窗口，避免跨目录串用
+        locate = getattr(self, "_batch_locate_dialog", None)
+        if locate is not None:
+            locate.close()
+            self._batch_locate_dialog = None
         if self._history_dialog is not None:
             self._history_dialog.close()
             self._history_dialog = None
@@ -4938,7 +5047,21 @@ class MainWindow(QMainWindow):
             if reply == QMessageBox.Yes:
                 self.on_undo()
 
+    def _read_daily_baseline(self, root):
+        if self._storage is None or not self._same_folder(root, self._storage.display_root):
+            return None
+        try:
+            return self._storage.daily_baseline()
+        except sqlite3.Error:
+            return None
+
+    def on_scan_new(self) -> bool:
+        return self._scan_folder(new_only=True)
+
     def on_scan(self) -> bool:
+        return self._scan_folder(new_only=False)
+
+    def _scan_folder(self, *, new_only: bool) -> bool:
         """扫描整个整理空间（或当前清单）。返回值表示扫描是否真的启动了。
 
         整页「开始扫描 / 重新扫描」要据此决定是停在进度面板，还是显示失败原因，
@@ -4957,13 +5080,26 @@ class MainWindow(QMainWindow):
         if not root or not os.path.isdir(root):
             QMessageBox.warning(self, "归档盒", "请先选择一个有效的文件夹。")
             return False
+        baseline = None
+        if new_only:
+            if self.scan_subfolders.isChecked():
+                self.statusBar().showMessage("只整理新增只看顶层，请先取消「包含子文件夹」。")
+                return False
+            baseline = self._read_daily_baseline(root)
+            if baseline is None:
+                QMessageBox.information(
+                    self, "还不能判断哪些是新增文件",
+                    "请先在这个来源完成一次不包含子文件夹的常规整理。"
+                    "撤销、切换来源或整理中断后，也需要重新建立记录。\n这次没有扫描或移动文件。")
+                return False
+        self._daily_baseline = baseline
         self._pending_drop_select = []
         # 核对未通过留下的跳过记录保留到新预览；拖放留下的仍按原逻辑清除
         if getattr(self, "_carry_skipped_source", "") != "scope":
             self._carry_skipped_rels = []
             self._carry_unchecked_rels = []
         self._quiet_drop_scan = False
-        self._plan_scope = "space"
+        self._plan_scope = "new" if new_only else "space"
         self._plan_scope_note = ""
         self._update_scope_label()
         return self._start_scan(root)
@@ -4993,6 +5129,9 @@ class MainWindow(QMainWindow):
             self._warn_unsafe_root(root)
             self._restore_accepted_root()
             return False
+        self._daily_empty = ""
+        self._organize_result_text = ""
+        self._organize_result_target = ""
         # 已有计划任务在跑时，先让它全部过期，避免旧结果落到新扫描上
         self._abandon_plan_generation()
         if self.current_plan is not None or self._plan_valid:
@@ -5017,9 +5156,11 @@ class MainWindow(QMainWindow):
         self._pending_scope_args = (root, only_paths, list(protect))
 
         try:
+            include_subdirs = (self._plan_scope == "intake"
+                               or self.scan_subfolders.isChecked())
             self._scan_worker = ScanWorker(
                 root, protect_dirs=protect, only_paths=only_paths, parent=self,
-                seq=seq)
+                seq=seq, include_subdirs=include_subdirs)
             self._scan_worker.finished_ok.connect(self._on_scan_done)
             self._scan_worker.failed.connect(self._on_scan_failed)
             self._scan_worker.finished.connect(
@@ -5122,7 +5263,7 @@ class MainWindow(QMainWindow):
 
         # 状态栏汇总（V1.1: 加入项目保护信息）
         msg_parts = [f"扫描完成：{result.summary}"]
-        if self._plan_scope == "intake":
+        if self._plan_scope in {"intake", "new"}:
             msg_parts.append(self._plan_scope_note)
         if result.skipped:
             reasons = {}
@@ -5137,6 +5278,15 @@ class MainWindow(QMainWindow):
         if self._close_pending or self._closing:
             return
 
+        if self._plan_scope == "new" and not effective.files:
+            incomplete = bool(result.errors or result.walk_errors or result.permission_errors)
+            self._daily_empty = ("有文件未能读取，暂时无法确认是否有新增。请检查权限后再试。"
+                                 if incomplete else "顶层没有新增文件。要查看原来留在这里的文件，请点「扫描全部」。")
+            self._forget_scan_snapshot()
+            self._discard_plan(self._daily_empty)
+            self.invalid_label.hide()
+            self._update_scope_label()
+            return
         if self._plan_scope == "intake" and not effective.files:
             self._pending_drop_select = []
             message = self._scope_empty_message()
@@ -5202,13 +5352,21 @@ class MainWindow(QMainWindow):
     # ============== 扫描 / 待整理范围（V1.7） ==============
 
     def _effective_scan_result(self, raw):
-        """按当前范围（整个空间 / 待整理清单）得到计划实际使用的扫描结果。"""
+        """按当前范围得到计划实际使用的扫描结果。"""
         if raw is None:
             return None
+        if self._plan_scope == "new":
+            self._intake_resolution = None
+            baseline = self._daily_baseline
+            effective = copy.copy(raw)
+            effective.files = [f for f in raw.files if baseline and baseline.is_new(f.rel_path)]
+            count = len(effective.files)
+            self._plan_scope_note = (f"只整理新增（顶层 {count} 个，"
+                                     f"已排除 {len(raw.files) - count} 个旧文件）")
+            return effective
         if self._plan_scope != "intake":
             self._intake_resolution = None
-            self._plan_scope_note = (
-                f"整个整理空间（扫描纳入 {len(raw.files)} 个文件）")
+            self._plan_scope_note = f"{self._folder_scope_text(raw)}（扫描纳入 {len(raw.files)} 个文件）"
             return raw
         res = self.intake.resolve(raw.root, raw)
         self._intake_resolution = res
@@ -5250,12 +5408,33 @@ class MainWindow(QMainWindow):
             self.scope_label.hide()
             return
         if self._full_scan_result is None and self.scan_result is None:
-            kind = "待整理清单" if self._plan_scope == "intake" else "整个整理空间"
-            text = f"本次范围：{kind}（尚未扫描）"
+            kind = "待整理清单" if self._plan_scope == "intake" else self._folder_scope_text()
+            text = (f"上次范围：{self._plan_scope_note}" if self._organize_result_text and self._plan_scope_note
+                    else f"本次范围：{kind}（尚未扫描）")
         else:
-            text = "本次范围：" + (self._plan_scope_note or "整个整理空间")
+            text = "本次范围：" + (self._plan_scope_note or self._folder_scope_text(self.scan_result))
         self.scope_label.setText(text)
         self.scope_label.show()
+
+    def _folder_scope_text(self, result=None) -> str:
+        if self._plan_scope == "new":
+            return "只整理新增（仅当前文件夹）"
+        include_subdirs = (getattr(result, "include_subdirs", True) if result is not None
+                           else self.scan_subfolders.isChecked())
+        return "包含子文件夹" if include_subdirs else "仅当前文件夹"
+
+    def _on_scan_scope_changed(self):
+        if self._plan_scope == "intake":
+            return
+        self._daily_baseline = None
+        self._daily_empty = ""
+        self._plan_scope = "space"
+        if self.scan_result is not None or self.current_plan is not None:
+            self._forget_scan_snapshot()
+            self._plan_scope_note = ""
+            self._discard_plan("扫描范围已更改，请重新扫描生成预览。")
+        self._update_scope_label()
+        self._sync_home_focus()
 
     def _invalidate_for_scope_change(self):
         """待整理范围变化：旧计划失效；保留整空间扫描以便重新预览。"""
@@ -5289,6 +5468,8 @@ class MainWindow(QMainWindow):
             dlg.exec()
         finally:
             self._recent_dialog = None
+            self._home_recent_path = self._read_home_recent()
+            self._sync_home_focus()
 
     def _open_recent_space(self, path: str) -> bool:
         if not os.path.isdir(path):
@@ -5644,6 +5825,12 @@ class MainWindow(QMainWindow):
         self._plan_valid = True
         self._plan_scope = "space"
         self._plan_scope_note = note or "AI 方案"
+        if scan_result is not None:
+            self._plan_scope_note += f"（{self._folder_scope_text(scan_result)}）"
+            self.scan_subfolders.blockSignals(True)
+            self.scan_subfolders.setChecked(getattr(scan_result, "include_subdirs", True))
+            self.scan_subfolders.blockSignals(False)
+        self._update_scope_label()
         self._populate_table(plan, reset_filters=True)
         self._invalidate_confirmation()
         self._update_plan_counts()
@@ -5873,6 +6060,7 @@ class MainWindow(QMainWindow):
             self.invalid_label.hide()
         same_scan = (
             self._full_scan_result is not None and
+            self._full_scan_result.include_subdirs and
             normalize_path(self._full_scan_result.root) == normalize_path(root))
         if same_scan:
             resolved = self.intake.resolve(root, self._full_scan_result)
@@ -6731,12 +6919,19 @@ class MainWindow(QMainWindow):
         return holder.get("value")
 
     def on_search(self):
+        import sqlite3
+        from index_store import IndexStoreError
         from search_dialog import SearchDialog
         if self._search_dialog is not None:
             self._search_dialog.raise_()
             self._search_dialog.activateWindow()
             return
-        dlg = SearchDialog(self)
+        try:
+            dlg = SearchDialog(self)
+        except (OSError, sqlite3.Error, IndexStoreError, ValueError) as exc:
+            QMessageBox.warning(self, "搜索", f"无法打开本地索引。请检查索引目录是否可读写后重试。\n{exc}")
+            return
+        dlg.manage_spaces.connect(self._manage_search_spaces)
         dlg.finished.connect(lambda _=0, d=dlg: self._clear_search_dialog_ref(d))
         self._search_dialog = dlg
         dlg.show()
@@ -6745,13 +6940,30 @@ class MainWindow(QMainWindow):
         if self._search_dialog is dlg:
             self._search_dialog = None
 
+    def _manage_search_spaces(self):
+        selected = self._search_dialog.spaces.currentData()
+        self.on_index_spaces()
+        if selected and self._index_dialog is not None:
+            self._index_dialog.select_space(selected)
+
+    def _refresh_search_spaces(self):
+        if self._search_dialog is not None:
+            self._search_dialog.reload_spaces()
+
     def on_index_spaces(self):
+        import sqlite3
+        from index_store import IndexStoreError
         from index_dialog import IndexSpacesDialog
         if self._index_dialog is not None:
             self._index_dialog.raise_()
             self._index_dialog.activateWindow()
             return
-        dlg = IndexSpacesDialog(self)
+        try:
+            dlg = IndexSpacesDialog(self)
+        except (OSError, sqlite3.Error, IndexStoreError, ValueError) as exc:
+            QMessageBox.warning(self, "文件空间", f"无法打开本地索引。请检查索引目录是否可读写后重试。\n{exc}")
+            return
+        dlg.spaces_changed.connect(self._refresh_search_spaces)
         dlg.finished.connect(lambda _=0, d=dlg: self._clear_index_dialog_ref(d))
         self._index_dialog = dlg
         dlg.show()
@@ -8814,17 +9026,12 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "plan_summary_label"):
             return
         root = plan.root or self.path_edit.text().strip()
-        if getattr(plan, "target_root", ""):
-            target_root = plan_target_base(plan)
-        else:
-            target_root = os.path.join(root, TARGET_ROOT) if root else TARGET_ROOT
-        if self._plan_scope == "intake":
-            scope = "范围：待整理清单"
-        else:
-            scope = "范围：整个文件夹"
+        target_root = _organize_destination(plan, root)
+        scope = self._plan_scope_note or (
+            "待整理清单" if self._plan_scope == "intake" else self._folder_scope_text(self.scan_result))
         self.plan_summary_label.setText(
             f"来源：{root or '未选择'}　整理到：{target_root}\n"
-            f"{scope}　目前文件还在原处，确认之前不会移动。")
+            f"范围：{scope}　目前文件还在原处，确认之前不会移动。")
         self.plan_summary_label.setToolTip(
             f"来源文件夹：\n{root}\n\n这次整理的实际目标根目录：\n{target_root}")
         self.plan_summary_label.show()
@@ -9131,7 +9338,7 @@ class MainWindow(QMainWindow):
             return (f"待整理清单范围：{len(self.intake)} 项 → "
                     f"扫描纳入 {len(self.scan_result.files) if self.scan_result else 0} 个文件")
         n = len(self.scan_result.files) if self.scan_result else 0
-        return f"整个整理空间：当前扫描纳入 {n} 个文件"
+        return f"{self._folder_scope_text(self.scan_result)}：当前扫描纳入 {n} 个文件"
 
     def on_relation_graph(self):
         """只读：用当前预览画卷宗关系，不移动文件。"""
@@ -9445,9 +9652,40 @@ class MainWindow(QMainWindow):
         has_folder = bool(path)
         has_plan = self.current_plan is not None and self._plan_valid
         has_rows = has_plan and self.current_plan.total > 0
-        busy = self._working or self._plan_working
+        busy = self._working or self._plan_working or self._close_pending or self._closing
+        home_visible = not has_plan and not busy
+        show_result = home_visible and has_folder and bool(self._organize_result_text)
+        self.btn_home_recent.setVisible(
+            home_visible and not has_folder and bool(self._home_recent_path))
+        self.btn_home_recent.setToolTip(self._home_recent_path)
+        self.btn_home_example.setVisible(home_visible and not has_folder)
+        self.btn_home_open_result.setVisible(show_result and bool(self._organize_result_target))
+        self.btn_home_open_result.setToolTip(self._organize_result_target)
+        self.btn_home_undo.setVisible(home_visible and has_folder and self.btn_undo.isEnabled())
+        find_root = path or self._home_recent_path
+        show_find = home_visible and bool(find_root)
+        if show_find and has_folder:
+            try:
+                show_find = (self._storage is not None
+                             and self._same_folder(path, self._storage.display_root)
+                             and self._storage.latest_locatable_id() is not None)
+            except sqlite3.Error:
+                show_find = False
+        self.btn_home_find.setVisible(show_find)
+        self.home_find_source.setVisible(show_find)
+        if show_find:
+            name = os.path.basename(os.path.normpath(find_root)) or find_root
+            self.home_find_source.setText(("当前来源" if has_folder else "最近打开") + f"「{name[:36]}」")
+            self.home_find_source.setToolTip(find_root)
+            self.btn_home_find.setToolTip(f"在「{find_root}」上次整理的记录里按文件名查找，无需建索引。")
+        self.scan_subfolders.setVisible(self._plan_scope != "intake")
+        self.scan_subfolders.setEnabled(has_folder and not busy)
+        self.btn_scan_new.setVisible(has_folder and self._plan_scope != "intake")
+        self.btn_scan_new.setEnabled(not busy and not self.scan_subfolders.isChecked())
         self.btn_scan.setVisible(has_folder)
-        self.btn_scan.setText("重新扫描" if self._full_scan_result is not None else "扫描")
+        new_only = self._plan_scope == "new"
+        self.btn_scan.setText("扫描全部" if new_only else
+                              "重新扫描" if self._full_scan_result is not None else "扫描")
         self.home_empty.setVisible(not has_rows)
         self.home_empty_title.setVisible(not has_plan and not busy)
         # 新手主线的主操作：没选来源时选文件夹；选好后先看预览。
@@ -9456,7 +9694,7 @@ class MainWindow(QMainWindow):
             raw = path.rstrip("\\/")
             name = os.path.basename(raw) or raw
             if has_folder and not busy:
-                home_action.setText("先看预览")
+                home_action.setText("扫描全部" if new_only else "重新扫描" if show_result else "先看预览")
                 home_action.setToolTip(
                     f"扫描「{name}」，先看文件会放到哪里，确认后才移动。")
                 home_action.setAccessibleName(f"先看「{name}」的整理预览")
@@ -9467,19 +9705,24 @@ class MainWindow(QMainWindow):
                     "也可以直接把文件夹拖进窗口。")
                 home_action.setAccessibleName("选择要整理的文件夹")
             home_action.setEnabled(not busy)
-        for widget in (getattr(self, "home_empty_subtitle", None),
-                       home_action,
-                       getattr(self, "home_empty_hint", None)):
+        self.home_empty_hint.setVisible(home_visible and not show_result)
+        for widget in (getattr(self, "home_empty_subtitle", None), home_action):
             if widget is not None:
-                widget.setVisible(not busy and not has_plan)
-        if not has_plan and not busy:
+                widget.setVisible(home_visible)
+        if home_visible:
             subtitle = getattr(self, "home_empty_subtitle", None)
-            if has_folder:
+            if show_result:
+                self.home_empty_title.setText("本次整理结果")
+                subtitle.setText(self._organize_result_text)
+            elif self._daily_empty:
+                self.home_empty_title.setText("只整理新增")
+                subtitle.setText(self._daily_empty)
+            elif has_folder:
                 raw = path.rstrip("\\/")
                 name = os.path.basename(raw) or raw
                 self.home_empty_title.setText(f"扫描「{name}」")
                 if subtitle is not None:
-                    subtitle.setText(f"{PROMISE_SENTENCE}现在文件都还在原处。")
+                    subtitle.setText("扫描会生成预览，确认后才会移动文件。")
             else:
                 self.home_empty_title.setText(PROMISE_SENTENCE)
                 if subtitle is not None:
@@ -9641,6 +9884,8 @@ class MainWindow(QMainWindow):
         scan = self.scan_result
         if scan is not None and scan.total_files == 0 and scan.protected_count:
             return f"没有可整理的文件：{scan.protected_count} 个文件在保护目录里。"
+        if scan is not None and not getattr(scan, "include_subdirs", True):
+            return "当前文件夹没有可整理的文件。也可以勾选「包含子文件夹」再扫描。"
         return "这个文件夹里没有可整理的文件。换一个文件夹，或把文件拖进来。"
 
     def _refresh_plan_hint(self):
@@ -10215,7 +10460,8 @@ class MainWindow(QMainWindow):
 
     def on_ai_guide(self):
         from ai_guide import AiGuideDialog
-        AiGuideDialog(self).exec()
+        if AiGuideDialog(self, from_menu=True).exec() == QDialog.DialogCode.Accepted:
+            self.on_ai_settings()
 
     def _notify_assistant_stale(self, reason: str) -> None:
         dialog = getattr(self, "_assistant_dialog", None)
@@ -10339,6 +10585,10 @@ class MainWindow(QMainWindow):
             return
         if unsafe_root_reason(plan.root):
             self._warn_unsafe_root(plan.root)
+            return
+        if self._plan_scope == "new" and (
+                self._daily_baseline is None or self._read_daily_baseline(plan.root) != self._daily_baseline):
+            self._on_scope_changed("上次整理记录已变化。请重新核对来源并扫描，没有移动文件。")
             return
 
         # 已跳过的条目即使 selected 因异常路径为真，也不进入最终批次：
@@ -10465,14 +10715,29 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 "正在取消：将在当前文件操作完成后停止……")
 
+    def _remember_daily_files(self, result, root: str) -> str:
+        raw, guard = self._full_scan_result, self._scope_guard
+        if (not result.moved or result.failed or result.paused or result.was_cancelled
+                or self._plan_scope not in {"space", "new"} or self._storage is None
+                or not raw or raw.include_subdirs or raw.errors or raw.walk_errors or raw.permission_errors
+                or not guard or guard.get("origin") != "scan" or guard.get("only_paths")
+                or not self._same_folder(raw.root, root) or not self._same_folder(self._storage.display_root, root)):
+            return ""
+        try:
+            if self._storage.remember_top_level(result.batch_id, raw.files):
+                return ""
+        except (sqlite3.Error, OSError):
+            pass
+        return "本次未能保存新增文件的对照记录，下次请先做常规扫描。"
+
     def _on_execute_done(self, result):
         # 先记下这批的真实目标根，供结果框「打开整理后的文件夹」使用（随后计划会被作废）。
         done_plan = self.current_plan
         plan_root = done_plan.root if done_plan is not None \
             else self._current_root()
-        target_dir = plan_target_base(done_plan) if done_plan is not None else ""
-        if done_plan is None and plan_root:
-            target_dir = os.path.join(plan_root, TARGET_ROOT)
+        target_dir = _organize_destination(done_plan, plan_root) if plan_root else ""
+        daily_note = self._remember_daily_files(result, plan_root)
+        self._daily_baseline = None
         # 文件已移动：范围守卫的快照与扫描结果都已不再代表磁盘现状，必须作废
         self._forget_scan_snapshot()
         if self._closing:
@@ -10482,7 +10747,22 @@ class MainWindow(QMainWindow):
         # 阶段 5：现场记下的改单与执行历史合并成同一条判断。
         if self._storage is not None:
             self._import_learning_feedback(self._storage.display_root)
+        # 保留实际执行结果，但不能复用已经过期的移动计划。
+        total = done_plan.total if done_plan is not None else result.total
+        pending = result.failed + result.paused
+        stayed = max(0, total - result.moved - pending)
+        self._organize_result_text = f"已移动 {result.moved} 个文件，{stayed} 个留在原处。"
+        if pending:
+            self._organize_result_text += f"另有 {pending} 个未完成，请查看整理记录。"
+        if result.was_cancelled:
+            self._organize_result_text += "整理已停止。"
+        if daily_note:
+            self._organize_result_text += daily_note
+        self._organize_result_target = target_dir if result.moved and os.path.isdir(target_dir) else ""
+        self._update_scope_label()
         self._discard_plan("整理已结束，本次预览已失效；如需再次整理请重新扫描生成预览")
+        if result.moved and not pending and not result.was_cancelled:
+            self.invalid_label.hide()
         if getattr(result, "moved", 0):
             self._guide_organize_done = True
         # 刷新按钮状态（撤销现在应该可用）
@@ -10563,7 +10843,7 @@ class MainWindow(QMainWindow):
             open_btn.clicked.connect(
                 lambda _=False, path=target_dir: self._open_target_folder(path))
         undo_btn = box.addButton("按批次撤销", QMessageBox.ButtonRole.ActionRole)
-        undo_btn.clicked.connect(lambda: self._undo_from_success(box))
+        undo_btn.clicked.connect(lambda: self._undo_from_success(box, batch_id, batch_root))
         if batch_id:
             locate_btn = box.addButton(
                 "查看这批文件", QMessageBox.ButtonRole.ActionRole)
@@ -10588,7 +10868,7 @@ class MainWindow(QMainWindow):
     def _drop_execute_result_box(self, *_):
         self._execute_result_box = None
 
-    def _show_batch_locate(self, batch_id: int, root: str = ""):
+    def _show_batch_locate(self, batch_id: int | None, root: str = ""):
         """按真实去向查看某一批文件；数据来自 history.db，重开窗口也一致。
 
         root 由打开入口传入（结果框传当时的整理根），避免用户中途换了
@@ -10619,8 +10899,16 @@ class MainWindow(QMainWindow):
         dialog.show()
         dialog.raise_()
 
-    def _undo_from_success(self, box):
+    def _undo_from_success(self, box, batch_id=0, batch_root=""):
         box.close()
+        if batch_root and not self._same_folder(batch_root, self._current_root()):
+            self.statusBar().showMessage("已切换文件夹。请回到原文件夹核对要撤销的批次。")
+            return
+        if batch_id:
+            batch = self._storage.get_undoable_batch() if self._storage is not None else None
+            if batch is None or batch.batch_id != batch_id:
+                self.statusBar().showMessage("可撤销批次已变化，请先查看整理记录。")
+                return
         self.on_undo()
 
     def _scan_protect_args(self, root: str):
@@ -10656,6 +10944,7 @@ class MainWindow(QMainWindow):
             "root": os.path.abspath(root),
             "only_paths": list(only_paths) if only_paths else None,
             "protect": list(protect or []),
+            "include_subdirs": getattr(result, "include_subdirs", True),
             "snapshot": scope_snapshot(result),
             "errors": set(getattr(result, "errors", None) or []),
             "within": [os.path.realpath(p) for p in within] if within else None,
@@ -10692,7 +10981,7 @@ class MainWindow(QMainWindow):
             current, errors = rescan_snapshot_detail(
                 guard["root"], only_paths=guard["only_paths"],
                 protect_dirs=guard["protect"], cancel_event=cancel_event,
-                progress_cb=progress_cb)
+                progress_cb=progress_cb, include_subdirs=guard.get("include_subdirs", True))
             if cancel_event is not None and cancel_event.is_set():
                 # 扫描被取消时快照不完整，不能据此比较
                 return ("cancelled", "")
@@ -10947,6 +11236,17 @@ class MainWindow(QMainWindow):
     def _on_undo_done(self, result):
         if self._closing:
             return
+        if result.restored:
+            self._daily_empty = ""
+            self._daily_baseline = None
+            if self._plan_scope == "new":
+                self._plan_scope = "space"
+                self._plan_scope_note = ""
+                self._forget_scan_snapshot()
+                self._discard_plan("撤销后文件已变化，请重新扫描。")
+            self._organize_result_text = ""
+            self._organize_result_target = ""
+            self._update_scope_label()
         # 撤销后路径变化：旧重复核对结果失效
         self._invalidate_duplicate_cache(close=True)
         # 阶段 5：撤销不是分类决定；只把「无逐文件原因」记为一条待核对线索。
@@ -11244,6 +11544,9 @@ class MainWindow(QMainWindow):
 
     def _refresh_history_if_open(self):
         """执行/撤销/恢复完成后，刷新打开中的历史页面。"""
+        locate = getattr(self, "_batch_locate_dialog", None)
+        if locate is not None and locate.isVisible():
+            locate.refresh_batch()
         d = self._history_dialog
         if d is None or not d.isVisible():
             return
@@ -11379,6 +11682,7 @@ class MainWindow(QMainWindow):
             getattr(self, "_undo_worker", None),
             getattr(self, "_recover_worker", None),
             getattr(self, "_duplicate_worker", None),
+            getattr(getattr(self, "_search_dialog", None), "worker", None),
         ]
         agent_dialog = getattr(self, "_agent_dialog", None)
         if agent_dialog is not None:

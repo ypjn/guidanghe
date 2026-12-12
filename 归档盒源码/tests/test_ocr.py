@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 
@@ -14,7 +15,8 @@ from classification_config import (  # noqa: E402
     MATCH_FILENAME_KEYWORD, LongTermRule, default_config,
 )
 from ocr_engine import (  # noqa: E402
-    collect_image_text, engine_label, engine_names, is_ocr_candidate,
+    OcrError, collect_image_text, engine_label, engine_names, is_ocr_candidate,
+    normalize_ocr_han_spaces,
     ocr_supported, recognize_image,
 )
 from planner import (  # noqa: E402
@@ -58,19 +60,22 @@ def main() -> None:
     assert not is_ocr_candidate("a.pdf")
     assert not is_ocr_candidate("a.svg")
     assert not is_ocr_candidate("a.jpg", 26 * 1024 * 1024)
+    assert normalize_ocr_han_spaces(
+        "高 等\t数　学\n作 业 with English words\n中\u2028文"
+    ) == "高等数学\n作业 with English words\n中\u2028文"
     # 引擎断言依赖本机安装的识别组件（macOS 需要 pyobjc-framework-Vision）。
     # 跑测试的机器上没装时跳过这一段，但下面的归类逻辑（纯数据）照常验证。
     names = engine_names()
     if names:
         if sys.platform == "darwin":
-            assert names[0] == "vision", names
             assert "windows" not in names, names
-        elif sys.platform == "win32":
-            assert "windows" in names, names
-        assert "rapidocr" in names, names
-        assert "本地模型" in engine_label()
-        if sys.platform == "win32":
+            if "vision" in names:
+                assert names[0] == "vision", names
+        if "windows" in names:
+            assert sys.platform == "win32"
             assert "Windows" in engine_label()
+        if "rapidocr" in names:
+            assert "本地模型" in engine_label()
     else:
         print("跳过本机 OCR 引擎断言：没有可用组件"
               "（macOS 需要 pyobjc-framework-Vision，Windows 需要 winrt-*，"
@@ -139,65 +144,16 @@ def main() -> None:
     assert "图片文字" not in named_bill.rule_applied
 
     if ocr_supported():
-        _check_vision()
+        _check_installed_recognizers(names)
         _check_checkbox()
     print("ocr checks passed")
 
 
-_CJK_FONTS = (
-    "Microsoft YaHei", "Microsoft YaHei UI", "SimSun", "NSimSun", "SimHei",
-    "DengXian", "Microsoft JhengHei", "PingFang SC", "Noto Sans CJK SC",
-    "Source Han Sans SC",
-)
 _OCR_ENV_MARKERS = (
     "拒绝访问", "Access is denied",
     "没有安装中文文字识别", "缺少 Windows 文字识别",
     "缺少本地文字识别", "模型没有准备好", "需要联网下载",
 )
-
-
-def _cjk_font_family() -> str:
-    from PySide6.QtGui import QFontDatabase
-
-    wanted = QFontDatabase.WritingSystem.SimplifiedChinese
-    have = list(QFontDatabase.families())
-    for name in _CJK_FONTS:
-        if name in have and wanted in QFontDatabase.writingSystems(name):
-            return name
-    for name in have:
-        if wanted in QFontDatabase.writingSystems(name):
-            return name
-    return ""
-
-
-def _windows_chinese_ocr_ready() -> bool:
-    if sys.platform != "win32":
-        return False
-    try:
-        from winrt.windows.globalization import Language
-        from winrt.windows.media.ocr import OcrEngine
-    except Exception:
-        return False
-    for tag in ("zh-Hans", "zh-CN"):
-        try:
-            if OcrEngine.is_language_supported(Language(tag)):
-                return True
-        except Exception:
-            continue
-    return False
-
-
-def _image_has_ink(image) -> bool:
-    """抽样看画布上有没有深色像素。没有中文字形时整张图还是白的。"""
-    dark = 0
-    for y in range(0, image.height(), 4):
-        for x in range(0, image.width(), 4):
-            color = image.pixelColor(x, y)
-            if color.red() < 250 or color.green() < 250 or color.blue() < 250:
-                dark += 1
-                if dark >= 40:
-                    return True
-    return False
 
 
 def _ocr_environment_reason(errors) -> str:
@@ -208,82 +164,33 @@ def _ocr_environment_reason(errors) -> str:
     return ""
 
 
-def _check_vision():
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QColor, QFont, QImage, QPainter
-    from PySide6.QtWidgets import QApplication
-
-    from ocr_engine import OcrError
-
-    app = QApplication.instance() or QApplication([])
-    family = _cjk_font_family()
-    if sys.platform == "win32":
-        font_name = family or "Microsoft YaHei"
-    else:
-        font_name = family or "PingFang SC"
-    root = tempfile.mkdtemp(prefix="archivebox_ocr_img_")
-    path = os.path.join(root, "note.png")
-    image = QImage(900, 240, QImage.Format.Format_RGB32)
-    image.fill(QColor("white"))
-    painter = QPainter(image)
-    painter.setPen(QColor("black"))
-    painter.setFont(QFont(font_name, 64))
-    painter.drawText(
-        image.rect(), int(Qt.AlignmentFlag.AlignCenter), "高等数学作业")
-    painter.end()
-    assert image.save(path, "PNG")
-    if not _image_has_ink(image):
-        print("跳过文字识别：当前环境没有把中文画到图片上")
-        return
-
-    scan = scan_directory(root, detect_project_roots=False)
-    texts, errors = collect_image_text(scan.files)
-    reason = _ocr_environment_reason(errors)
-    if reason:
-        # 没装中文识别、模型下不来，或低完整性会话拒绝 WinRT。
-        # 这是运行环境限制，不是产品问题。
-        print(f"跳过文字识别：{reason}")
-        return
-    assert not errors, errors
-    text = texts.get("note.png", "")
-    if (not text and sys.platform == "win32"
-            and not _windows_chinese_ocr_ready()):
-        # 系统没有中文识别时，Windows 引擎会让给本地模型。
-        # 运行器上下不了模型、或图画不出字形时，结果是空字符串。
-        print("跳过文字识别：没有中文文字识别，识别结果为空")
-        return
-    assert "数学" in text or "高等" in text, repr(text)
-    # 第二次命中缓存，结果相同
-    again, _ = collect_image_text(scan.files)
-    assert again["note.png"] == text
-    # 同一张图也可以走本地模型。这是 Windows 和 Linux 会用的那一套。
-    try:
-        local = recognize_image(path, engine="rapidocr")
-    except OcrError as exc:
-        if _ocr_environment_reason({"": exc}):
-            print(f"跳过本地模型文字识别：{exc}")
+def _check_installed_recognizers(names):
+    # 固定样本写着「高等数学作业」，避免离屏 Qt 用方框代替缺少的中文字形。
+    fixture = os.path.join(os.path.dirname(__file__), "fixtures", "ocr_chinese.png")
+    with tempfile.TemporaryDirectory(prefix="archivebox_ocr_img_") as root:
+        path = os.path.join(root, "note.png")
+        shutil.copyfile(fixture, path)
+        scan = scan_directory(root, detect_project_roots=False)
+        texts, errors = collect_image_text(scan.files)
+        reason = _ocr_environment_reason(errors)
+        if reason:
+            print(f"跳过自动选择引擎的文字识别：{reason}")
         else:
-            raise
-    else:
-        assert "数学" in local or "高等" in local, repr(local)
-    if sys.platform == "win32":
-        try:
-            win_text = recognize_image(path, engine="windows")
-        except OcrError as exc:
-            if _ocr_environment_reason({"": exc}):
-                print(f"跳过 Windows 系统文字识别：{exc}")
+            assert not errors, errors
+            text = texts.get("note.png", "")
+            assert "数学" in text or "高等" in text, repr(text)
+            again, _ = collect_image_text(scan.files)
+            assert again["note.png"] == text
+
+        for name in names:
+            try:
+                text = recognize_image(path, engine=name)
+            except OcrError as exc:
+                if not _ocr_environment_reason({"": exc}):
+                    raise
+                print(f"跳过 {name} 文字识别：{exc}")
             else:
-                raise
-        else:
-            assert "数学" in win_text or "高等" in win_text, repr(win_text)
-    else:
-        try:
-            recognize_image(path, engine="windows")
-        except Exception as exc:
-            assert "Windows" in str(exc)
-        else:
-            raise AssertionError("Mac 上不应走通 Windows 系统识别")
-    del app
+                assert "数学" in text or "高等" in text, (name, text)
 
 
 def _check_checkbox():

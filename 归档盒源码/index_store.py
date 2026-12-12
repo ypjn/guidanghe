@@ -16,7 +16,7 @@ from typing import Optional
 
 import scheme_store
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 ENV_INDEX_DB = "ARCHIVEBOX_INDEX_DB"
 
 CONTENT_DDL = """
@@ -59,6 +59,7 @@ class SpaceSpec:
     filesystem: str = ""
     online: bool = True
     last_indexed_at: str = ""
+    last_status: str = ""
 
 
 @dataclass
@@ -163,6 +164,9 @@ class IndexStore:
         self.conn.execute("PRAGMA foreign_keys=ON")
         try:
             self._ensure_schema()
+        except IndexStoreError:
+            self.conn.close()
+            raise
         except sqlite3.DatabaseError as exc:
             self.conn.close()
             self._quarantine(str(exc))
@@ -251,7 +255,7 @@ class IndexStore:
         if version == 1:
             self.conn.executescript(CONTENT_DDL)
             self.conn.execute(
-                "UPDATE meta SET value='2' WHERE key='schema_version'")
+                "UPDATE meta SET value='2' WHERE key='schema_version' AND value='1'")
             self.conn.commit()
             version = 2
         if version == 2 and SCHEMA_VERSION >= 3:
@@ -259,7 +263,10 @@ class IndexStore:
             version = 3
         if version == 3 and SCHEMA_VERSION >= 4:
             self._migrate_v3_to_v4()
-            return
+            version = 4
+        if version == 4 and SCHEMA_VERSION >= 5:
+            self._migrate_v4_to_v5()
+            version = 5
         if version != SCHEMA_VERSION:
             raise IndexStoreError(
                 f"没有从版本 {version} 升级的步骤，已保留原库。")
@@ -300,7 +307,7 @@ class IndexStore:
                     """,
                     (volume_id, filesystem, online, now, row["space_id"]))
             self.conn.execute(
-                "UPDATE meta SET value='3' WHERE key='schema_version'")
+                "UPDATE meta SET value='3' WHERE key='schema_version' AND value='2'")
             self.conn.commit()
         except Exception:
             self.conn.rollback()
@@ -310,11 +317,37 @@ class IndexStore:
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             self.conn.execute(
-                "UPDATE meta SET value='4' WHERE key='schema_version'")
+                "UPDATE meta SET value='4' WHERE key='schema_version' AND value='3'")
             self.conn.commit()
         except Exception:
             self.conn.rollback()
             raise
+
+    def _migrate_v4_to_v5(self) -> None:
+        """修正旧的扫描版 PDF 正文和全文索引，无需重新读取文件。"""
+        from ocr_engine import normalize_ocr_han_spaces
+
+        self.conn.create_function("normalize_ocr_han_spaces", 1, normalize_ocr_han_spaces)
+        try:
+            with self.conn:
+                self.conn.execute("BEGIN IMMEDIATE")
+                version = self.conn.execute(
+                    "SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"]
+                if version == "5":
+                    return
+                for table in ("chunks", "chunks_fts"):
+                    self.conn.execute(
+                        f"""
+                        UPDATE {table} SET body=normalize_ocr_han_spaces(body)
+                        WHERE location LIKE '第%页（扫描）%'
+                          AND body != normalize_ocr_han_spaces(body)
+                        """)
+                self.conn.execute(
+                    "UPDATE meta SET value='5' WHERE key='schema_version'")
+        except sqlite3.DatabaseError as exc:
+            raise IndexStoreError(f"扫描正文索引升级失败，原索引仍在：{exc}") from exc
+        finally:
+            self.conn.create_function("normalize_ocr_han_spaces", 1, None)
 
     def rebuild(self, *, fail: bool = False) -> None:
         """写到旁边的新库，成功后才替换。失败时原来的库还能查询。"""
@@ -768,6 +801,7 @@ def _space_from_row(row: sqlite3.Row) -> SpaceSpec:
         filesystem=row["filesystem"] if "filesystem" in keys else "",
         online=bool(row["online"]) if "online" in keys else True,
         last_indexed_at=row["last_indexed_at"] if "last_indexed_at" in keys else "",
+        last_status=row["last_status"] if "last_status" in keys else "",
     )
 
 

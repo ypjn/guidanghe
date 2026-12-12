@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import sys
 import tempfile
 import unittest
@@ -156,6 +157,9 @@ class MainWindowFirstUseTests(unittest.TestCase):
     def test_home_has_pick_folder_primary_action(self):
         window = self.window
         self.assertTrue(window.btn_home_primary.isVisible())
+        self.assertTrue(window.btn_home_example.isVisible())
+        self.assertFalse(window.btn_home_open_result.isVisible())
+        self.assertFalse(window.btn_home_undo.isVisible())
         self.assertEqual(window.btn_home_primary.text(), "选择文件夹")
         self.assertIn("先看预览，确认后才移动文件",
                       window.home_empty_title.text())
@@ -336,6 +340,32 @@ class MainWindowFirstUseTests(unittest.TestCase):
         self.assertGreater(window.table.rowCount(), 0)
 
 
+    def test_nested_folder_is_opt_in_and_changing_scope_invalidates_preview(self):
+        window = self.window
+        subdir = os.path.join(self.root, "已有课程")
+        os.mkdir(subdir)
+        with open(os.path.join(subdir, "高等数学笔记.txt"), "w", encoding="utf-8") as f:
+            f.write("保留在课程目录")
+        self.assertTrue(window._open_recent_space(self.root))
+        with patch.object(self.main, "ScanNoticeDialog"):
+            for include, count, label in ((False, 1, "仅当前文件夹"), (True, 2, "包含子文件夹")):
+                self.assertEqual(window.scan_subfolders.isChecked(), include)
+                self.assertTrue(window.on_scan())
+                self.assertFalse(window.scan_subfolders.isEnabled())
+                self.assertTrue(_wait_until(
+                    lambda: window._plan_valid and not window._plan_working and not window._working,
+                    self.app, timeout=10.0))
+                self.assertEqual(len(window.scan_result.files), count)
+                self.assertIn(label, window.scope_label.text())
+                self.assertIn(label, window.plan_summary_label.text())
+                self.assertIn(label, window._duplicate_scope_note())
+                self.assertEqual(window._scope_guard["include_subdirs"], include)
+                if not include:
+                    window.scan_subfolders.click()
+                    self.assertIsNone(window.current_plan)
+                    self.assertIsNone(window._scope_guard)
+                    self.assertFalse(window.btn_execute.isEnabled())
+
     def test_zero_movable_files_offers_type_mode_rescue(self):
         """默认分类方式出 0 项可整理时，页面上给一键「换成分类型整理」。"""
         window = self.window
@@ -465,6 +495,136 @@ class PreviewSummaryTests(unittest.TestCase):
         self.assertIn("目前文件还在原处", text)
         self.assertIn("来源：", text)
         self.assertIn(os.path.join(self.root, self.main.TARGET_ROOT), text)
+
+    def test_result_page_keeps_real_counts_until_undo(self):
+        from executor import execute_plan, undo_latest_batch
+        plan = self._load_plan()
+        window = self.window
+        for item in plan.items:
+            item.selected = item.file.rel_path == "高等数学笔记.txt"
+        self.assertEqual((plan.total, plan.selected_count), (2, 1))
+        result = execute_plan(plan, window._storage)
+        self.assertEqual(result.moved, 1)
+        with patch.object(window, "_show_execute_success"):
+            window._on_execute_done(result)
+        self.assertIsNone(window.current_plan)
+        self.assertEqual(window.home_empty_subtitle.text(), "已移动 1 个文件，1 个留在原处。")
+        self.assertFalse(window.invalid_label.isVisible())
+        self.assertTrue(window.btn_home_open_result.isVisible())
+        self.assertTrue(window.btn_home_undo.isVisible())
+        self.assertFalse(window.btn_home_example.isVisible())
+        with patch.object(window, "_open_target_folder") as open_target:
+            window.btn_home_open_result.click()
+            open_target.assert_called_once_with(os.path.join(self.root, self.main.TARGET_ROOT))
+        undo = undo_latest_batch(window._storage)
+        self.assertEqual(undo.restored, 1)
+        with patch.object(self.main.QMessageBox, "information"):
+            window._on_undo_done(undo)
+        self.assertFalse(window.btn_home_open_result.isVisible())
+        self.assertFalse(window.btn_home_undo.isVisible())
+        self.assertNotIn("已移动", window.home_empty_subtitle.text())
+
+    def _scan_and_move_one(self):
+        window = self.window
+        self.assertTrue(window._open_recent_space(self.root))
+        with patch.object(self.main, "ScanNoticeDialog"):
+            self.assertTrue(window.on_scan())
+            self.assertTrue(_wait_until(
+                lambda: window._plan_valid and not window._plan_working and not window._working, self.app))
+        for item in window.current_plan.items:
+            item.selected = item.file.rel_path == "高等数学笔记.txt"
+        with patch.object(self.main.ExecuteConfirmDialog, "exec", return_value=self.main.QDialog.Accepted), \
+                patch.object(window, "_show_execute_success"):
+            window.on_execute()
+            self.assertTrue(_wait_until(lambda: not window._working and not window._plan_working, self.app))
+        self.assertFalse((Path(self.root) / "高等数学笔记.txt").exists())
+        self.assertIsNotNone(window._storage.daily_baseline())
+
+    def test_new_files_reopen_cancel_confirm_undo(self):
+        from executor import undo_latest_batch
+        from utils import sha256_file
+        root = Path(self.root)
+        protected = root / "原有课程" / "英语四级.txt"
+        protected.parent.mkdir()
+        protected.write_text("这份绝对不动", encoding="utf-8")
+        self._scan_and_move_one()
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+        window = self.window = self.main.MainWindow()
+        window.resize(1280, 800)
+        window.show()
+        self.assertTrue(window._open_recent_space(self.root))
+        self.assertTrue(window.btn_scan_new.isVisible())
+        old = root / "随手记.txt"
+        old.write_text("改过的旧文件", encoding="utf-8")
+        with patch.object(self.main, "ScanNoticeDialog"):
+            window.btn_scan_new.click()
+            self.assertTrue(_wait_until(lambda: not window._working, self.app))
+            self.assertIn("没有新增", window.home_empty_subtitle.text())
+            self.assertIsNone(window.current_plan)
+            self.assertFalse(window.btn_execute.isEnabled())
+            incoming = root / "高等数学笔记.txt"
+            incoming.write_text("相同名字，内容不同，第二章积分", encoding="utf-8")
+            paths = [protected, old, incoming]
+            before = [sha256_file(str(p)) for p in paths]
+            window.btn_scan_new.click()
+            self.assertTrue(_wait_until(
+                lambda: window._plan_valid and not window._plan_working and not window._working, self.app))
+        self.assertEqual([f.rel_path for f in window.scan_result.files], [incoming.name])
+        self.assertIn("只整理新增", window.plan_summary_label.text())
+        self.assertFalse(window._scope_guard["include_subdirs"])
+        window.current_plan.items[0].selected = True
+        with patch.object(self.main.ExecuteConfirmDialog, "exec", return_value=self.main.QDialog.Rejected):
+            window.on_execute()
+        self.assertEqual(before, [sha256_file(str(p)) for p in paths])
+        self.assertEqual(window._storage.daily_baseline().batch_id, 1)
+        with patch.object(self.main.ExecuteConfirmDialog, "exec", return_value=self.main.QDialog.Accepted), \
+                patch.object(window, "_show_execute_success"):
+            window.on_execute()
+            self.assertTrue(_wait_until(lambda: not window._working, self.app))
+        self.assertFalse(incoming.exists())
+        baseline = window._storage.daily_baseline()
+        self.assertEqual(baseline.batch_id, 2)
+        self.assertFalse(baseline.is_new(old.name))
+        self.assertTrue(baseline.is_new(incoming.name))
+        self.assertNotEqual(window._storage.get_batch(1).actions[0].target_rel,
+                            window._storage.get_batch(2).actions[0].target_rel)
+        undo = undo_latest_batch(window._storage)
+        with patch.object(self.main.QMessageBox, "information"):
+            window._on_undo_done(undo)
+        self.assertEqual(before, [sha256_file(str(p)) for p in paths])
+        self.assertIsNone(window._storage.daily_baseline())
+
+    def test_new_files_never_falls_back_to_all(self):
+        window = self.window
+        self.assertTrue(window._open_recent_space(self.root))
+        with patch.object(self.main.QMessageBox, "information"), patch.object(window, "_start_scan") as scan:
+            self.assertFalse(window.on_scan_new())
+            scan.assert_not_called()
+        self._scan_and_move_one()
+        window.scan_subfolders.click()
+        self.assertFalse(window.btn_scan_new.isEnabled())
+        self.assertFalse(window.on_scan_new())
+        other = tempfile.mkdtemp(prefix="different-space-")
+        self.assertTrue(window._open_recent_space(other))
+        self.assertIsNone(window._daily_baseline)
+        with patch.object(self.main.QMessageBox, "information"), patch.object(window, "_start_scan") as scan:
+            self.assertFalse(window.on_scan_new())
+            scan.assert_not_called()
+        self.assertTrue(window._open_recent_space(self.root))
+        with window._storage.conn:
+            window._storage.conn.execute("UPDATE daily_baseline SET names_json='broken'")
+        with patch.object(self.main.QMessageBox, "information"):
+            self.assertFalse(window.on_scan_new())
+
+    def test_old_success_cannot_undo_a_different_folder_or_batch(self):
+        from unittest.mock import Mock
+        self._load_plan()
+        with patch.object(self.window, "on_undo") as undo:
+            self.window._undo_from_success(Mock(), 1, os.path.dirname(self.root))
+            self.window._undo_from_success(Mock(), 99, self.root)
+            undo.assert_not_called()
 
     def test_primary_button_counts_the_files_that_will_move(self):
         plan = self._load_plan()

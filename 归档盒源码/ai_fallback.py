@@ -40,8 +40,8 @@ _RESULT_CACHE_LIMIT = 512
 _result_cache: dict[tuple, tuple] = {}
 _result_cache_order: list[tuple] = []
 _result_cache_lock = threading.Lock()
-DEEPSEEK_BASE = "https://api.deepseek.com/v1"
-DEEPSEEK_MODEL = "deepseek-chat"
+DEEPSEEK_BASE = "https://api.deepseek.com"
+DEEPSEEK_MODEL = "deepseek-flash"
 _REQUEST_TIMEOUT = 20
 _IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg",
                ".jpeg": "image/jpeg", ".webp": "image/webp"}
@@ -209,6 +209,18 @@ def normalize_base_url(url: str) -> str:
     return raw.rstrip("/")
 
 
+def _official_deepseek(provider_id: str, base_url: str) -> bool:
+    return provider_id == "deepseek" and normalize_base_url(base_url) in (
+        DEEPSEEK_BASE, DEEPSEEK_BASE + "/v1")
+
+
+def compatible_model(provider_id: str, base_url: str, model: str) -> str:
+    """只更新官方接口旧预设。兼容服务商可以有自己的同名模型。"""
+    if model == "deepseek-chat" and _official_deepseek(provider_id, base_url):
+        return DEEPSEEK_MODEL
+    return model
+
+
 def detect_provider_from_url(url: str) -> ProviderSpec | None:
     host = urllib.parse.urlparse((url or "").strip()).netloc.lower()
     path = urllib.parse.urlparse((url or "").strip()).path.lower()
@@ -238,10 +250,10 @@ def detect_provider_from_key(api_key: str) -> ProviderSpec | None:
 
 def _extract_api_key(text: str) -> str:
     raw = (text or "").strip()
-    if not raw:
+    if not raw or _URL_RE.fullmatch(raw):
         return ""
     if "\n" not in raw and " " not in raw and len(raw) < 256:
-        if raw.lower().startswith("sk-") or len(raw) >= 16:
+        if raw.lower().startswith("sk-") or re.fullmatch(r"[A-Za-z0-9._-]{16,}", raw):
             return raw
     match = _BEARER_RE.search(raw)
     if match:
@@ -307,7 +319,7 @@ def detect_from_paste(text: str) -> DetectedAiConfig:
         provider_id=spec.id,
         provider_name=spec.name if spec.id != "custom" else "自定义 OpenAI 兼容",
         base_url=resolved_url or DEEPSEEK_BASE,
-        model=resolved_model or DEEPSEEK_MODEL,
+        model=compatible_model(spec.id, resolved_url, resolved_model or DEEPSEEK_MODEL),
         api_key=api_key,
         confidence=confidence,
         notes=notes,
@@ -371,7 +383,7 @@ def load_settings() -> AiSettings:
     enabled = bool(data.get("enabled")) and bool(base_url) and (bool(key) or local)
     return AiSettings(
         base_url=base_url or DEEPSEEK_BASE,
-        model=model or DEEPSEEK_MODEL,
+        model=compatible_model(provider_id, base_url, model or DEEPSEEK_MODEL),
         api_key=key,
         enabled=enabled,
         provider_id=provider_id or "deepseek",
@@ -724,11 +736,17 @@ def chat_completion(settings: AiSettings, messages, *,
     if settings is None or not settings.ready():
         raise AiStop("还没有配置可用的 AI 接口密钥。")
     url = settings.base_url.strip().rstrip("/") + "/chat/completions"
-    body = json.dumps({
-        "model": settings.model.strip(),
+    provider_id = getattr(settings, "provider_id", "")
+    model = compatible_model(provider_id, settings.base_url, settings.model.strip())
+    params = {
+        "model": model,
         "temperature": float(temperature),
         "messages": messages,
-    }, ensure_ascii=False).encode("utf-8")
+    }
+    if model == DEEPSEEK_MODEL and _official_deepseek(provider_id, settings.base_url):
+        # 沿用原有分类请求的非思考模式，不给其他兼容接口发送专有参数。
+        params["thinking"] = {"type": "disabled"}
+    body = json.dumps(params, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(url, data=body, method="POST")
     request.add_header("Content-Type", "application/json")
     if settings.api_key.strip() and not is_local_ollama(settings):
@@ -758,7 +776,7 @@ def default_transport(settings: AiSettings, messages) -> str:
 
 
 def _ask(settings, item, pairs, transport) -> str:
-    # deepseek-chat 只收文字。识别失败时带上失败说明，不附图片。
+    # 这里仅发送文字。识别失败时带上失败说明，不附图片。
     return transport(settings, _messages(item, pairs, with_image=False))
 
 

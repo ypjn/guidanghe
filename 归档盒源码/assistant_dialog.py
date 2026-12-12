@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from ai_fallback import AiStop, chat_completion, is_local_ollama
 from assistant_core import (
     AssistantReply, TurnGate, classify_intent, connection_label, handle_turn,
-    payload_from_snapshot, same_scope,
+    model_draft, payload_from_snapshot, same_scope,
 )
 from assistant_tasks import (
     BUILTIN_TEMPLATES, WorkbenchStore, blank_task, blank_template, repeat_candidates,
@@ -100,6 +100,7 @@ class AssistantDialog(QDialog):
         self._current_id = ""
         self._refs: list[dict] = []
         self._snapshot = None
+        self._model_snap = None
         self._draft_snap = None
         self._draft_rows: list[dict] = []
         self._draft_version = 0
@@ -128,20 +129,28 @@ class AssistantDialog(QDialog):
         root.setContentsMargins(12, 10, 12, 10)
         root.setSpacing(8)
         head = QHBoxLayout()
+        self._header = head
         title = QLabel("归档盒  /  AI 文件工作台")
         title.setStyleSheet(f"font-weight:700; font-size:16px; color:{PREVIEW_INK};")
         self.space_label = QLabel("当前空间：未选择")
         self.space_label.setMaximumWidth(220)
         self.connection_label = QLabel("连接：未连接")
         self.connection_label.setMaximumWidth(160)
+        self.connection_label.setToolTip("这里显示已配置的服务商，实际连接状态以请求结果为准。")
+        self.btn_demo = self._button("AI 演示（离线）", self._show_offline_demo)
         self.btn_connection = self._button("连接方式…", self._open_settings)
         self.btn_tasks = self._button("任务", self._toggle_tasks)
-        head.addWidget(title)
-        head.addStretch(1)
-        head.addWidget(self.space_label)
-        head.addWidget(self.connection_label)
-        head.addWidget(self.btn_connection)
-        head.addWidget(self.btn_tasks)
+        context = QHBoxLayout()
+        context.addWidget(title)
+        context.addStretch(1)
+        context.addWidget(self.space_label)
+        connection = QHBoxLayout()
+        connection.addWidget(self.connection_label)
+        connection.addWidget(self.btn_demo)
+        connection.addWidget(self.btn_connection)
+        connection.addWidget(self.btn_tasks)
+        head.addLayout(context, 1)
+        head.addLayout(connection)
         root.addLayout(head)
 
         self.pipeline = QLabel("○ " + "   ○ ".join(_PIPELINE))
@@ -204,14 +213,16 @@ class AssistantDialog(QDialog):
         main_lay.addWidget(self.transcript, 1)
         self.hit_row = QHBoxLayout()
         main_lay.addLayout(self.hit_row)
-        self.draft_table = QTableWidget(0, 6)
-        self.draft_table.setHorizontalHeaderLabels(["文件", "原去向", "方向", "类别", "依据", "采用"])
+        self.draft_table = QTableWidget(0, 7)
+        self.draft_table.setHorizontalHeaderLabels(["文件", "原去向", "方向", "类别", "依据", "采用", "学期"])
+        self.draft_table.horizontalHeader().moveSection(6, 3)
         self.draft_table.setAccessibleName("整理草案")
         self.draft_table.verticalHeader().setVisible(False)
         self.draft_table.setMinimumHeight(120)
         self.draft_table.hide()
         main_lay.addWidget(self.draft_table)
         self.scope_label = QLabel("")
+        self.scope_label.setTextFormat(Qt.TextFormat.PlainText)
         self.scope_label.setWordWrap(True)
         main_lay.addWidget(self.scope_label)
         chip_host = QWidget()
@@ -297,6 +308,8 @@ class AssistantDialog(QDialog):
 
     def _apply_width(self) -> None:
         narrow = self.width() < 760
+        self._header.setDirection(
+            QHBoxLayout.Direction.TopToBottom if narrow else QHBoxLayout.Direction.LeftToRight)
         self.btn_tasks.setVisible(narrow)
         self.task_panel.setVisible(not narrow or self._list_open)
         self._layout_actions(2 if narrow else 4)
@@ -349,6 +362,8 @@ class AssistantDialog(QDialog):
         self.card.setText(head + ("\n" + detail if detail else ""))
 
     def new_task(self) -> None:
+        if self._waiting:
+            self.cancel_cloud()
         self._current_id = ""
         self.transcript.clear()
         self._clear_draft()
@@ -383,6 +398,9 @@ class AssistantDialog(QDialog):
             text = text[1:].strip()
         if not text:
             return
+        if self._waiting:
+            self.status.setText("正在等模型回复。如需另提问题，请先点「取消这次提问」。")
+            return
         self.input.clear()
         self._last_question = text
         self._ensure_task(text)
@@ -391,6 +409,7 @@ class AssistantDialog(QDialog):
         intent = classify_intent(text)
         if intent in {"classify", "draft"}:
             self._draft_version += 1
+            self._clear_draft()
         files = self._scope_files()
         excerpts = []
         if intent in {"ask", "classify", "draft"} and hasattr(self.host, "assistant_excerpts"):
@@ -478,6 +497,7 @@ class AssistantDialog(QDialog):
         token = self.gate.begin(
             binding["space_id"], binding["config_version"], binding["plan_seq"],
             binding["plan_revision"], binding["connection_id"])
+        self._model_snap = snap if "response_format" in payload else None
         self._waiting = True
         self.btn_cancel.setEnabled(True)
         self.status.setText("正在等待模型。本地任务状态仍然可以查看。")
@@ -499,6 +519,7 @@ class AssistantDialog(QDialog):
         if worker is not None:
             worker.request_cancel()
         self.gate.expire()
+        self._model_snap = None
         self._waiting = False
         self.btn_cancel.setEnabled(False)
         self.status.setText("已取消这次提问。迟到的回复会被忽略。")
@@ -507,6 +528,7 @@ class AssistantDialog(QDialog):
 
     def invalidate_pending(self, reason: str) -> None:
         self.gate.expire()
+        self._model_snap = None
         self._snapshot = None
         self._draft_snap = None
         self.btn_confirm.setEnabled(False)
@@ -520,6 +542,9 @@ class AssistantDialog(QDialog):
             self._set_state("expired")
 
     def _on_cloud(self, token: int, text: str) -> None:
+        if token != self.gate.token:
+            return
+        snap, self._model_snap = self._model_snap, None
         self.btn_cancel.setEnabled(False)
         binding = self._binding_now()
         if not self._waiting or not self.gate.accept(
@@ -532,13 +557,53 @@ class AssistantDialog(QDialog):
                 self._set_state("expired")
             return
         self._waiting = False
+        if snap is not None:
+            self._review_model_reply(snap, text)
+            return
         self.status.setText("已完成。模型回复不会直接移动文件。")
         self._append("AI 建议", text)
         self._mark("检索与证据", "succeeded", "模型回复已显示，采纳前还要再核对", 0)
         self._set_state("succeeded")
         self._summary("模型已回复。结果只在本次任务里查看，不会自动采纳。")
 
+    def _review_model_reply(self, snap, text: str) -> None:
+        if snap != self._capture(snap.question) or self._count_draft_edits():
+            self.status.setText("范围或草案已变化，保留你的修改。模型回复没有写入预览。")
+            self._set_state("expired")
+            return
+        try:
+            rows = model_draft(text, snap)
+        except ValueError:
+            note = "模型未返回可核对的分类建议。已保留原草案，你可以手动修改。"
+            self.status.setText(note)
+            self._append("助手", note)
+            self._set_state("failed")
+            self._mark("检索与证据", "failed", "无法核对模型建议，预览没有改动", 0)
+            return
+        if not rows:
+            self.status.setText("模型没有提出新建议。原草案和预览均未改动。")
+            self._set_state("succeeded")
+            return
+        self._draft_rows = rows
+        self._draft_snap = snap
+        self._fill_draft(rows, source="模型建议")
+        self.btn_adopt.setEnabled(True)
+        self.btn_withdraw.setEnabled(True)
+        count = len(rows)
+        note = (f"模型对 {len(snap.files)} 个文件给出 {count} 条建议。"
+                "请核对后勾选「采用」，再点「采纳到本次预览」。文件还没移动。")
+        self.scope_label.setText(note)
+        self.scope_label.setToolTip("")
+        self.status.setText("模型建议默认不勾选。课程需要填写学期，待定项保留原方案。")
+        self._append("模型建议", note)
+        self._mark("整理草案", "succeeded", "模型建议待核对，预览没有改动", 0)
+        self._set_state("succeeded")
+        self._summary(f"收到 {count} 条模型建议，尚未采纳。")
+
     def _on_cloud_failed(self, token: int, message: str) -> None:
+        if token != self.gate.token:
+            return
+        self._model_snap = None
         self.btn_cancel.setEnabled(False)
         binding = self._binding_now()
         if not self._waiting or not self.gate.accept(
@@ -590,18 +655,25 @@ class AssistantDialog(QDialog):
         self._snapshot = self._capture(question)
         self._show_snapshot(self._snapshot, changed=False)
         self.btn_confirm.setEnabled(True)
-        self.status.setText("还没有发送。核对范围后点「确认发送」。回车只是提交问题。")
+        if self._draft_snap is not None and self._draft_snap == self._snapshot:
+            self.status.setText("当前是本地草案，可直接核对。需要模型建议时再点「确认发送」。")
+        else:
+            self.status.setText("还没有发送。核对范围后点「确认发送」。回车只是提交问题。")
         self._set_state("waiting_confirm")
 
     def _show_snapshot(self, snap, changed: bool) -> None:
+        self.scope_label.setToolTip("")
         if not snap.files:
             body = "这次没有引用文件。确认后只发送这句话。"
         else:
-            lines = ["确认后只发送这些相对路径、文件名、大小和当前目标："]
-            for item in snap.files[:8]:
-                lines.append(f"· {item.name} → {item.target or '原位'}")
-            if len(snap.files) > 8:
-                lines.append(f"… 另有 {len(snap.files) - 8} 个")
+            lines = [f"确认后发送问题和 {len(snap.files)} 个文件的相对路径、文件名、大小与当前目标，不发正文。"]
+            detail = [f"· {item.rel_path}（{item.size} 字节）→ {item.target or '原位'}" for item in snap.files]
+            lines.extend(detail[:3])
+            if len(detail) > 3:
+                lines.append("完整清单见上方对话。")
+                self._append("待确认的文件", "\n".join(detail))
+            if snap.diagnostic:
+                lines.append("已勾选同时发送脱敏诊断。")
             body = "\n".join(lines)
         if changed:
             body = "范围已经和上次列出的不一样。\n" + body
@@ -791,8 +863,7 @@ class AssistantDialog(QDialog):
             return
         suggestions = self._read_draft()
         if not suggestions:
-            self.status.setText("留在原位的文件没有写入预览。")
-            self._mark("绿色预览", "succeeded", "这些项保持原位", 0)
+            self.status.setText("请勾选要采用的建议并选择方向。待定项不会写入预览。")
             return
         binding = {
             "space_id": snap.space_id,
@@ -817,7 +888,14 @@ class AssistantDialog(QDialog):
             note = self.host.assistant_adopt(suggestions, binding)
         self._append("助手", note)
         self.status.setText(note)
+        if self._binding_now()["plan_revision"] == snap.plan_revision:
+            self._mark("绿色预览", "failed", "请核对方向、学期和类别后重试", 0)
+            return
         self.btn_adopt.setEnabled(False)
+        self.btn_confirm.setEnabled(False)
+        self.btn_withdraw.setEnabled(False)
+        self._snapshot = None
+        self.scope_label.setText(note)
         self._draft_version += 1
         self._draft_snap = None
         self._mark("绿色预览", "succeeded", "采纳结果以预览里的实际去向为准", 0)
@@ -828,6 +906,9 @@ class AssistantDialog(QDialog):
         for index, row in enumerate(self._draft_rows):
             direction = self.draft_table.cellWidget(index, 2)
             category = self.draft_table.cellWidget(index, 3)
+            semester = self.draft_table.cellWidget(index, 6)
+            if isinstance(semester, QLineEdit) and semester.text().strip() != str(row.get("semester") or ""):
+                edits += 1
             adopt = self.draft_table.cellWidget(index, 5)
             original_direction = row.get("direction") if row.get("direction") in {"课程", "竞赛", "项目", "校园事务", "待定"} else "待定"
             if isinstance(direction, QComboBox) and direction.currentText() != original_direction:
@@ -846,6 +927,12 @@ class AssistantDialog(QDialog):
         self._persist()
 
     def _withdraw(self) -> None:
+        if self._waiting:
+            self.cancel_cloud()
+        self._snapshot = None
+        self.btn_confirm.setEnabled(False)
+        self._draft_version += 1
+        self.scope_label.clear()
         if self._draft_rows:
             self._remember_edits(1)
         self._clear_draft()
@@ -859,6 +946,7 @@ class AssistantDialog(QDialog):
             adopt = self.draft_table.cellWidget(row_index, 5)
             direction = self.draft_table.cellWidget(row_index, 2)
             category = self.draft_table.cellWidget(row_index, 3)
+            semester = self.draft_table.cellWidget(row_index, 6)
             use = bool(adopt.isChecked()) if isinstance(adopt, QCheckBox) else False
             direction_text = direction.currentText() if isinstance(direction, QComboBox) else row.get("direction")
             category_text = category.text().strip() if isinstance(category, QLineEdit) else row.get("category")
@@ -867,23 +955,27 @@ class AssistantDialog(QDialog):
             chosen.append({
                 "file_id": row.get("file_id"),
                 "direction": direction_text,
-                "semester": row.get("semester") or "",
+                "semester": semester.text().strip() if isinstance(semester, QLineEdit) else "",
                 "category": category_text,
                 "inner_path": row.get("inner_path") or "",
                 "reason": row.get("basis") or "",
             })
         return chosen
 
-    def _fill_draft(self, rows: list[dict]) -> None:
+    def _fill_draft(self, rows: list[dict], source: str = "本地草案") -> None:
         from assistant_core import ALLOWED_DIRECTIONS
+        self.draft_table.setAccessibleName(source)
+        self.draft_table.horizontalHeaderItem(0).setText(f"{source} · 文件")
         self.draft_table.show()
         self.draft_table.setRowCount(len(rows))
         for index, row in enumerate(rows):
-            name = QTableWidgetItem(str(row.get("name") or ""))
+            name = QTableWidgetItem(str(row.get("source") or row.get("name") or ""))
+            name.setToolTip(name.text())
             name.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
             original = QTableWidgetItem(str(row.get("original") or ""))
             original.setFlags(Qt.ItemFlag.ItemIsEnabled)
             basis = QTableWidgetItem(str(row.get("basis") or ""))
+            basis.setToolTip(basis.text())
             basis.setFlags(Qt.ItemFlag.ItemIsEnabled)
             self.draft_table.setItem(index, 0, name)
             self.draft_table.setItem(index, 1, original)
@@ -896,12 +988,18 @@ class AssistantDialog(QDialog):
             category = QLineEdit(str(row.get("category") or ""))
             category.setAccessibleName(f"{row.get('name') or '文件'} 的建议类别")
             self.draft_table.setCellWidget(index, 3, category)
+            semester = QLineEdit(str(row.get("semester") or ""))
+            semester.setPlaceholderText("课程必填")
+            semester.setAccessibleName(f"{row.get('name') or '文件'} 的学期")
+            self.draft_table.setCellWidget(index, 6, semester)
             self.draft_table.setItem(index, 4, basis)
             use = QCheckBox()
             use.setChecked(bool(row.get("adopt")))
             use.setAccessibleName(f"采用 {row.get('name') or ''}")
             self.draft_table.setCellWidget(index, 5, use)
         self.draft_table.resizeColumnsToContents()
+        for col, width in ((0, 155), (1, 140), (3, 105), (4, 155), (6, 96)):
+            self.draft_table.setColumnWidth(col, width)
 
     def _clear_draft(self) -> None:
         self._draft_rows = []
@@ -1029,6 +1127,10 @@ class AssistantDialog(QDialog):
         model.selectionChanged.connect(self._on_selection_changed)
         self._selection_watched = True
 
+    def _show_offline_demo(self) -> None:
+        from ai_guide import show_offline_demo
+        show_offline_demo(self)
+
     def _open_settings(self) -> None:
         if hasattr(self.host, "on_ai_settings"):
             self.host.on_ai_settings()
@@ -1112,6 +1214,10 @@ class AssistantDialog(QDialog):
         task_id = current.data(Qt.ItemDataRole.UserRole)
         if task_id == self._current_id and self.transcript.toPlainText():
             return
+        if self._waiting:
+            self.cancel_cloud()
+        self._clear_draft()
+        self.scope_label.clear()
         self._current_id = task_id or ""
         task = self._current()
         saved = self._memory.get(self._current_id)

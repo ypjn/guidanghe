@@ -12,12 +12,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Iterable, List, Optional
 
 from scanner import FileEntry
@@ -176,10 +178,24 @@ class BatchRecord:
                    if a.classification_source == "长期规则")
 
 
+def _daily_key(rel_path: str) -> str:
+    # 只比较来源内的相对名称。无需持久化未移动文件的明文名称或正文。
+    return hashlib.sha256(os.fsencode(os.path.normcase(rel_path))).hexdigest()
+
+
+@dataclass(frozen=True)
+class DailyBaseline:
+    batch_id: int
+    names: frozenset[str]
+
+    def is_new(self, rel_path: str) -> bool:
+        return not os.path.dirname(rel_path) and _daily_key(rel_path) not in self.names
+
+
 class Storage:
     """SQLite 持久化管理器。"""
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, *, read_only: bool = False):
         # S2-19：Windows 路径大小写不敏感。历史库根目录统一 normcase，
         # 否则 C:\Foo 与 c:\foo 会被当成两个空间、各存一套批次记录。
         raw_root = os.path.abspath(root)
@@ -191,6 +207,11 @@ class Storage:
         # V1.7：历史库损坏时隔离旧文件并重建，提示用户
         self.recovery_note = ""
         self.conn = None
+        if read_only:
+            # 查去向只读已有记录，尤其不能因最近目录离线而新建目录或重建旧库。
+            self.conn = sqlite3.connect(Path(self.db_path).as_uri() + "?mode=ro",
+                                        uri=True, timeout=0.5)
+            return
         self._ensure_db_dir()
         self._open_with_recovery()
 
@@ -299,6 +320,12 @@ class Storage:
                 rel_path TEXT NOT NULL,
                 FOREIGN KEY(batch_id) REFERENCES batches(id)
             );
+
+            CREATE TABLE IF NOT EXISTS daily_baseline (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                batch_id INTEGER NOT NULL,
+                names_json TEXT NOT NULL
+            );
         """)
         # V1.3 迁移：旧库没有 config_json 列时按需添加（只加列，不改旧字段含义）
         cols = {row[1] for row in self.conn.execute("PRAGMA table_info(batches)")}
@@ -370,6 +397,51 @@ class Storage:
         br.actions = self.get_actions(batch_id)
         br.created_dirs = self.get_created_dirs(batch_id)
         return br
+
+    def remember_top_level(self, batch_id: int, files: Iterable[FileEntry]) -> bool:
+        """只记录成功批次扫描过、但没有被这批移走的顶层文件。"""
+        row = self.conn.execute(
+            "SELECT id FROM batches WHERE id=(SELECT MAX(id) FROM batches) "
+            "AND id=? AND root=? AND status=?", (batch_id, self.root, BATCH_DONE)
+        ).fetchone()
+        if not row:
+            return False
+        moved = {os.path.normcase(r[0]) for r in self.conn.execute(
+            "SELECT source_rel FROM actions WHERE batch_id=? AND status=?", (batch_id, STATUS_MOVED))}
+        if not moved:
+            return False
+        names = sorted({_daily_key(f.rel_path) for f in files
+                        if not os.path.dirname(f.rel_path) and os.path.normcase(f.rel_path) not in moved})
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO daily_baseline(singleton, batch_id, names_json) VALUES(1, ?, ?)",
+                (batch_id, json.dumps(names)))
+        return True
+
+    def daily_baseline(self) -> Optional[DailyBaseline]:
+        """撤销、换根或较新的不完整批次使旧记录失效，绝不当成空清单。"""
+        row = self.conn.execute(
+            "SELECT d.batch_id, d.names_json FROM daily_baseline d JOIN batches b ON b.id=d.batch_id "
+            "WHERE d.singleton=1 AND b.id=(SELECT MAX(id) FROM batches) "
+            "AND b.root=? AND b.status=?", (self.root, BATCH_DONE)).fetchone()
+        if not row:
+            return None
+        try:
+            names = json.loads(row[1])
+        except (TypeError, ValueError, RecursionError):
+            return None
+        if not isinstance(names, list) or any(
+                not isinstance(v, str) or len(v) != 64 or v.strip("0123456789abcdef") for v in names):
+            return None
+        return DailyBaseline(row[0], frozenset(names))
+
+    def latest_locatable_id(self) -> Optional[int]:
+        """最后一次确实移动过文件的批次。撤销后也能查询原位置。"""
+        row = self.conn.execute(
+            "SELECT id FROM batches b WHERE EXISTS (SELECT 1 FROM actions a "
+            "WHERE a.batch_id=b.id AND a.status IN (?, ?)) ORDER BY id DESC LIMIT 1",
+            (STATUS_MOVED, STATUS_UNDONE)).fetchone()
+        return row[0] if row else None
 
     def get_latest_batch(self) -> Optional[BatchRecord]:
         # 历史库就在当前整理空间内，所有批次都属于这个空间；

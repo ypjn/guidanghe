@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 import threading
 import time
@@ -30,6 +31,15 @@ _WINDOWS_MODULES = (
     "winrt.windows.storage",
     "winrt.windows.globalization",
 )
+
+_HAN = "[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]"
+_HAN_SPACING = re.compile(rf"(?<={_HAN})[ \t\u00a0\u3000]+(?={_HAN})")
+
+
+def normalize_ocr_han_spaces(text: str) -> str:
+    """去掉 OCR 插在汉字之间的横向空白，保留换行和非汉字之间的空格。"""
+    return _HAN_SPACING.sub("", text)
+
 
 # S4 / misc F-30：识别缓存必须有上限，避免整个会话累积所有图片文字。
 CACHE_LIMIT = 512
@@ -253,7 +263,8 @@ def _recognize_windows(path: str) -> str:
             close = getattr(stream, "close", None)
             if close is not None:
                 close()
-        return (result.text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        text = (result.text or "").replace("\r\n", "\n").replace("\r", "\n")
+        return normalize_ocr_han_spaces(text).strip()
 
     try:
         return asyncio.run(_read())

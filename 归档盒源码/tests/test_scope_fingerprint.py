@@ -176,6 +176,21 @@ class ExecuteScopeGuardTest(unittest.TestCase):
         self._guard_from_scan()
         self.assertEqual(self._check(), ("ok", ""))
 
+    def test_top_level_check_uses_the_original_scope(self):
+        _write(os.path.join(self.root, "已有课程", "不动.txt"), "x")
+        result = scanner.scan_directory(self.root, include_subdirs=False)
+        self.assertEqual([f.rel_path for f in result.files], ["a.txt"])
+        self.main.MainWindow._set_scope_guard(self.win, self.root, None, [], result)
+        _write(os.path.join(self.root, "已有课程", "新增.txt"), "y")
+        with mock.patch.object(self.main, "rescan_snapshot_detail",
+                               wraps=scanner.rescan_snapshot_detail) as check:
+            self.assertEqual(self._check(), ("ok", ""))
+            self.assertFalse(check.call_args.kwargs["include_subdirs"])
+        self.assertEqual(len(scanner.rescan_snapshot(self.root, include_subdirs=False)), 1)
+        self.assertEqual(len(scanner.rescan_snapshot(self.root, include_subdirs=True)), 3)
+        _write(os.path.join(self.root, "新增.txt"), "z")
+        self.assertEqual(self._check()[0], "refuse")
+
     def test_added_file_refuses_and_names_it(self):
         self._guard_from_scan()
         _write(os.path.join(self.root, "2026秋 高等数学 作业 4.txt"), "new")

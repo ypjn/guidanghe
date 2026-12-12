@@ -53,12 +53,15 @@ def rec(tid, title, ok, evidence=""):
         print("        " + line)
 
 
-def pump(app, seconds=0.05):
-    end = time.time() + seconds
-    while time.time() < end:
+def pump(app, seconds=0.05, until=None):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
         app.processEvents()
+        if until is not None and until():
+            return True
         time.sleep(0.005)
     app.processEvents()
+    return until is not None and until()
 
 
 def fresh(name):
@@ -305,6 +308,7 @@ def main():
         rec("E09", "窗口构造", False, f"异常：{e}")
 
     # E10 加入后高亮刚拖入的行
+    w = None
     try:
         def selected_paths(dialog):
             return {item.data(Qt.UserRole)
@@ -325,7 +329,13 @@ def main():
         dlg._add([z])
         covered = selected_paths(dlg) == {normalize_path(os.path.dirname(z))}
         dlg.close()
-        pump(app)
+        # 加入清单会启动扫描和计划线程。预览就绪前，主窗口拒绝再次打开清单。
+        preview_ready = pump(
+            app, seconds=10,
+            until=lambda: w._plan_valid and not w._working and not w._plan_working,
+        )
+        if not preview_ready:
+            raise AssertionError(f"等待预览完成超时：{w.statusBar().currentMessage()}")
         closed = w._intake_dialog is None
         w._focus_new_intake_items([x])
         remembered = w._pending_intake_selection == [x]
@@ -336,10 +346,12 @@ def main():
         rec("E10", "拖入或加入后高亮清单中对应的行", ok,
             f"两个文件={both} 已覆盖目录={covered} 关闭={closed} "
             f"记下={remembered} 再打开选中={later} 已消费={cleared}")
-        w.close()
-        pump(app)
     except Exception as e:
         rec("E10", "拖入后高亮", False, f"异常：{e}")
+    finally:
+        if w is not None:
+            w.close()
+            pump(app)
 
     # E11 未选空间时选择文件：确认后登记，拒绝后保持为空，同目录只问一次
     try:

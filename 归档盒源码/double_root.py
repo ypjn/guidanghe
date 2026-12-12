@@ -120,8 +120,8 @@ def validate_destination(
 
     if not same_volume(source, target, stat_fn=stat_fn):
         return (
-            "这个目标文件夹在另一块磁盘/卷上。第二批第一切片先支持同一磁盘，"
-            "跨卷移动会在后面的验收项里开放。"
+            "目标和来源不在同一个盘。文件都还在原处。\n\n"
+            "请在来源所在的盘上另选一个文件夹，或者返回选择「分类整理到当前文件夹」。"
         )
 
     if not os.access(target, os.W_OK):

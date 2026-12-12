@@ -163,6 +163,15 @@ def list_spaces() -> List[SpaceRecord]:
     return records
 
 
+def last_opened_path() -> str:
+    """返回最近使用的路径。启动时不尝试访问未挂载的磁盘或网络位置。"""
+    items = _read()["items"]
+    records = (row for row in items if isinstance(row, dict)
+               and isinstance(row.get("path"), str) and row["path"].strip())
+    latest = max(records, key=lambda row: str(row.get("last_opened") or ""), default=None)
+    return latest["path"] if latest is not None else ""
+
+
 def _neg_time(value: str):
     # 时间字符串为 ISO，可字典序比较；用负序实现“最近在前”。
     # S4 / misc F-37：空时间不应排到最前。

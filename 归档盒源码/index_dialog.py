@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget,
     QMessageBox, QPushButton, QVBoxLayout,
@@ -19,6 +20,8 @@ from volume_identity import probe_volume
 
 
 class IndexSpacesDialog(QDialog):
+    spaces_changed = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("文件空间")
@@ -27,7 +30,7 @@ class IndexSpacesDialog(QDialog):
         self._specs = []
 
         tip = QLabel(
-            "登记外置或本机文件夹后，刷新只更新本地索引。"
+            "先登记文件夹，再选中它并点「建立索引」。索引仅保存在本机。"
             "移除登记不会删除来源文件。卷身份不一致时请「重新关联」或改回正确路径。"
         )
         tip.setWordWrap(True)
@@ -40,18 +43,18 @@ class IndexSpacesDialog(QDialog):
         self.list.currentRowChanged.connect(self._show_detail)
 
         add = QPushButton("登记文件夹")
-        refresh = QPushButton("刷新索引")
+        self.refresh_button = QPushButton("建立索引")
         pause = QPushButton("暂停或启用")
         reassoc = QPushButton("重新关联卷")
         remove = QPushButton("移除登记")
         add.clicked.connect(self._add)
-        refresh.clicked.connect(self._refresh)
+        self.refresh_button.clicked.connect(self._refresh)
         pause.clicked.connect(self._toggle)
         reassoc.clicked.connect(self._reassociate)
         remove.clicked.connect(self._remove)
 
         buttons = QHBoxLayout()
-        for widget in (add, refresh, pause, reassoc, remove):
+        for widget in (add, self.refresh_button, pause, reassoc, remove):
             buttons.addWidget(widget)
 
         layout = QVBoxLayout(self)
@@ -63,22 +66,36 @@ class IndexSpacesDialog(QDialog):
         self._refreshing = False
         self._reload()
 
-    def _reload(self) -> None:
+    def _reload(self, selected_id: str = "") -> None:
+        previous = self._current()
+        if previous and not selected_id:
+            selected_id = previous.space_id
         self.list.clear()
         self._specs = self.store.list_spaces()
         for spec in self._specs:
             state = "启用" if spec.enabled else "暂停"
             link = "在线" if spec.online else "离线"
-            indexed = spec.last_indexed_at or "未索引"
+            indexed = f"索引于 {spec.last_indexed_at}" if spec.last_indexed_at else "未建立索引"
+            if spec.last_status == "partial":
+                indexed += "（上次刷新未完成）"
             fs = spec.filesystem or "?"
             self.list.addItem(
                 f"{spec.name}  [{state}/{link}/{fs}]  {spec.root}  "
-                f"索引于 {indexed}"
+                f"{indexed}"
             )
         if self._specs:
-            self.list.setCurrentRow(0)
+            if not self.select_space(selected_id):
+                self.list.setCurrentRow(0)
         else:
-            self.detail.setText("还没有登记空间。")
+            self._show_detail()
+        self.spaces_changed.emit()
+
+    def select_space(self, space_id: str) -> bool:
+        for row, spec in enumerate(self._specs):
+            if spec.space_id == space_id:
+                self.list.setCurrentRow(row)
+                return True
+        return False
 
     def _current(self):
         row = self.list.currentRow()
@@ -88,6 +105,8 @@ class IndexSpacesDialog(QDialog):
 
     def _show_detail(self, _row: int = -1) -> None:
         spec = self._current()
+        self.refresh_button.setEnabled(spec is not None)
+        self.refresh_button.setText("刷新索引" if spec and spec.last_indexed_at else "建立索引")
         if spec is None:
             self.detail.setText("还没有登记空间。")
             return
@@ -126,13 +145,13 @@ class IndexSpacesDialog(QDialog):
         if not path:
             return
         try:
-            register_space(path, store=self.store)
+            spec = register_space(path, store=self.store)
         except Exception as exc:
             self.feedback.reflect(f"登记失败：{exc}")
             QMessageBox.warning(self, "文件空间", str(exc))
             return
-        self._reload()
-        self.feedback.reflect(f"已登记：{path}")
+        self._reload(spec.space_id)
+        self.feedback.reflect(f"已登记 {path}。请点「{self.refresh_button.text()}」。")
 
     def _refresh(self) -> None:
         if self._refreshing:
@@ -142,7 +161,7 @@ class IndexSpacesDialog(QDialog):
             self.feedback.reflect("请先选择一个文件空间。")
             return
         self._refreshing = True
-        self.feedback.reflect("正在刷新索引……")
+        self.feedback.reflect(f"正在{self.refresh_button.text()}……")
         QApplication.processEvents()
         report = None
         error = ""
@@ -171,13 +190,17 @@ class IndexSpacesDialog(QDialog):
                 self, title,
                 "\n".join(report.errors)
                 + "\n离线时仍可搜索上次索引；打开/定位已禁用。")
+        elif not report.completed:
+            detail = "空间已暂停，请先启用。" if report.coverage == "paused" else "索引没有完整建立，部分文件可能搜不到。"
+            self.feedback.reflect(detail)
+            QMessageBox.warning(self, title, "\n".join([detail, *report.errors[:3]]))
         else:
             self.feedback.reflect(
                 f"已刷新索引：新增 {report.added}，更新 {report.updated}，"
                 f"删除 {report.deleted}，复用 {report.reused}，重读 {report.reread}。")
             QMessageBox.information(
                 self, title,
-                f"覆盖范围：{report.coverage}\n"
+                "索引已更新。\n"
                 f"新增 {report.added}，更新 {report.updated}，"
                 f"删除 {report.deleted}，复用 {report.reused}，"
                 f"重读 {report.reread}")

@@ -162,8 +162,8 @@ def step_for(host: QWidget, phase: str | None = None) -> GuideStep:
     return GuideStep(
         "choose",
         "先选一个文件夹",
-        "选择一个低风险的样本目录。可以直接在路径框里输入，或点「选择文件夹」。"
-        "先不要选磁盘、主目录或系统目录。",
+        "第一次可以点「用示例文件试一下」，不用配置 AI。"
+        "要整理自己的文件，请点「选择文件夹」或输入路径。避免选择整个磁盘、主目录或系统目录。",
         lambda: _widget(host, "path_edit") or _widget(host, "btn_browse"),
     )
 
