@@ -1,9 +1,7 @@
 """
 归档盒 — 产品级偏好（应用数据目录 JSON）
 
-与分类配置、AI Key 分开。当前持久化「文件夹监视」开关：
-默认关闭。打开后只在本程序运行、且已选择空间时监听该空间。
-新文件不会自动移动。
+外观、引导进度和功能开关与分类配置、AI Key 分开保存。
 """
 
 from __future__ import annotations
@@ -17,6 +15,7 @@ from scheme_store import app_data_dir
 
 PREFS_FILENAME = "product_prefs.json"
 PREFS_VERSION = 1
+APPEARANCE_MODES = ("system", "light", "dark")
 
 
 @dataclass
@@ -36,6 +35,8 @@ class ProductPrefs:
     library_trial_enabled: bool = False
     # 联网 AI 首卡看过并离开后为 True。和整理引导的进度分开记。
     network_ai_card_dismissed: bool = False
+    # 只记录用户的选择，跟随系统时不写入当前显示的明暗色。
+    appearance: str = "system"
 
 
 def prefs_path() -> str:
@@ -46,19 +47,32 @@ def default_prefs() -> ProductPrefs:
     return ProductPrefs()
 
 
-def load_prefs() -> ProductPrefs:
-    path = prefs_path()
-    if not os.path.isfile(path):
-        return default_prefs()
+def _read_data(path: str) -> dict[str, Any]:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, json.JSONDecodeError, TypeError):
-        return default_prefs()
+    except FileNotFoundError:
+        return {}
+    except (ValueError, TypeError) as exc:
+        raise OSError("偏好文件无法解析，已保留原文件。") from exc
     if not isinstance(data, dict):
+        raise OSError("偏好格式不正确，已保留原文件。")
+    return data
+
+
+def load_prefs() -> ProductPrefs:
+    try:
+        data = _read_data(prefs_path())
+    except OSError:
         return default_prefs()
+    try:
+        version = int(data.get("version") or PREFS_VERSION)
+    except (TypeError, ValueError, OverflowError):
+        version = PREFS_VERSION
+    mode = data.get("appearance")
     return ProductPrefs(
-        version=int(data.get("version") or PREFS_VERSION),
+        version=version,
+        appearance=mode if mode in APPEARANCE_MODES else "system",
         folder_watch_enabled=bool(data.get("folder_watch_enabled", False)),
         folder_watch_note=str(
             data.get("folder_watch_note")
@@ -71,15 +85,28 @@ def load_prefs() -> ProductPrefs:
 
 
 def save_prefs(prefs: ProductPrefs) -> None:
+    if prefs.appearance not in APPEARANCE_MODES:
+        raise ValueError("不支持的外观模式")
     path = prefs_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    payload: dict[str, Any] = asdict(prefs)
-    payload["version"] = PREFS_VERSION
+    # 其他版本可能写过额外字段。读取失败时不以默认值覆盖原文件。
+    payload = _read_data(path)
+    payload.update(asdict(prefs))
+    payload["version"] = max(prefs.version, PREFS_VERSION)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
         fh.write("\n")
     os.replace(tmp, path)
+
+
+def set_appearance(value: str) -> ProductPrefs:
+    if value not in APPEARANCE_MODES:
+        raise ValueError("不支持的外观模式")
+    prefs = load_prefs()
+    prefs.appearance = value
+    save_prefs(prefs)
+    return prefs
 
 
 def set_folder_watch_enabled(enabled: bool) -> ProductPrefs:

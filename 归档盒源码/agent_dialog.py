@@ -100,7 +100,7 @@ class AgentDialog(QDialog):
             "用一句话说明要找什么、怎么归。AI 管家只生成方案；"
             "点主界面「开始整理」并确认后才会移动文件。")
         intro.setWordWrap(True)
-        intro.setStyleSheet("color:#475569;")
+        intro.setStyleSheet("color:palette(placeholder-text);")
         outer.addWidget(intro)
 
         row = QHBoxLayout()
@@ -117,7 +117,7 @@ class AgentDialog(QDialog):
 
         self.hint = QLabel("")
         self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color:#64748B;font-size:12px;")
+        self.hint.setStyleSheet("color:palette(placeholder-text);font-size:12px;")
         outer.addWidget(self.hint)
 
         self.question_box = QGroupBox("需要确认一句")
@@ -168,7 +168,7 @@ class AgentDialog(QDialog):
 
         self.summary_label = QLabel("")
         self.summary_label.setWordWrap(True)
-        self.summary_label.setStyleSheet("color:#0F172A;font-weight:600;")
+        self.summary_label.setStyleSheet("color:palette(window-text);font-weight:600;")
         outer.addWidget(self.summary_label)
 
         bottom = QHBoxLayout()

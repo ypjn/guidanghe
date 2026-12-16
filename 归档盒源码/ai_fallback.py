@@ -23,8 +23,9 @@ from classification_config import compile_config, default_config
 from planner import (
     ACTION_KEEP, ACTION_PACKAGE, DEFAULT_UNCLASSIFIED,
     MODE_BY_COURSE_THEN_TYPE, MODE_BY_DIRECTION_SEMESTER,
-    MODE_BY_TYPE, OrganizePlan, _assign_unique_names, _build_target_dir,
+    MODE_BY_TYPE, OrganizePlan, _build_target_dir,
     _build_target_dir_v2, assign_unique_targets, plan_action_kind,
+    retarget_plan,
 )
 from scheme_store import app_data_dir
 
@@ -59,6 +60,23 @@ _RETIRED_PRESETS = {
     ("siliconflow", "deepseek-ai/DeepSeek-V3"),
 }
 _REQUEST_TIMEOUT = 20
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """带凭据的请求不自动跟随 30x，避免跳到未经核对的地址。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, "redirect blocked", headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
+def _open_request(request, timeout):
+    """统一的请求出口。测试替换这里；生产环境始终禁用自动跳转。"""
+    return _NO_REDIRECT_OPENER.open(request, timeout=timeout)
+
 _IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg",
                ".jpeg": "image/jpeg", ".webp": "image/webp"}
 _MAX_IMAGE_BYTES = 1_500_000
@@ -172,12 +190,25 @@ class AiSettings:
     enabled: bool = False
     provider_id: str = "deepseek"
     setup_dismissed: bool = False
+    # 最近一次已验证的「厂商 + 规范化接口」绑定。旧配置没有这两个字段。
+    binding_id: str = ""
+    binding_ok: bool = True
+
+    def __post_init__(self) -> None:
+        # 直接构造的内存配置（测试、应用内快照）也带上当前端点绑定。
+        # 从磁盘加载的异常配置会显式传入 binding_ok=False，不会被这里补回。
+        if self.binding_ok and not self.binding_id:
+            self.binding_id = endpoint_binding(self.provider_id, self.base_url)
 
     def ready(self) -> bool:
+        if not self.binding_ok or not request_binding_ok(self):
+            return False
         if not (self.base_url.strip() and self.model.strip()):
             return False
-        if is_local_ollama(self):
-            return True
+        if not endpoint_identity(self.base_url):
+            return False
+        if self.provider_id == "ollama":
+            return is_local_ollama(self)
         return bool(self.api_key.strip())
 
     def provider(self) -> ProviderSpec:
@@ -185,17 +216,26 @@ class AiSettings:
 
     def provider_label(self) -> str:
         if self.provider_id == "custom" and self.base_url.strip():
-            host = urllib.parse.urlparse(self.base_url.strip()).netloc or "自定义"
+            try:
+                host = urllib.parse.urlparse(self.base_url.strip()).netloc or "自定义"
+            except ValueError:
+                host = "自定义"
             return f"自定义（{host}）"
         return self.provider().name
 
     def status_text(self) -> str:
+        if not self.binding_ok:
+            return "AI 配置需要重新核对"
         if is_local_ollama(self):
             if self.enabled:
                 return f"本地模型已开启 · {self.model}"
             return f"本地模型已就绪 · {self.model}"
         if not self.api_key.strip():
             return "AI 未配置"
+        if not self.base_url.strip():
+            return "AI 配置缺少接口地址"
+        if not self.ready():
+            return "AI 配置不可用，请重新测试"
         label = self.provider_label()
         if self.enabled:
             return f"AI 已开启 · {label}"
@@ -221,21 +261,143 @@ def get_provider(provider_id: str) -> ProviderSpec:
     return _PROVIDER_BY_ID.get(provider_id) or _PROVIDER_BY_ID["custom"]
 
 
+def _canonical_provider_id(provider_id: str) -> str:
+    """已知厂商原样保留；未知或空值按自定义/空处理。"""
+    cleaned = str(provider_id or "").strip()
+    if cleaned in _PROVIDER_BY_ID:
+        return cleaned
+    return "custom" if cleaned else ""
+
+
+@dataclass(frozen=True)
+class ParsedEndpoint:
+    """一次解析的结果：绑定核对和实际请求地址都从这里生成。"""
+
+    scheme: str
+    host: str
+    port: int
+    path: str
+
+    @property
+    def host_part(self) -> str:
+        return f"[{self.host}]" if ":" in self.host else self.host
+
+    @property
+    def identity(self) -> str:
+        return f"{self.scheme}://{self.host_part}:{self.port}{self.path}"
+
+    @property
+    def request_base(self) -> str:
+        """供拼接请求路径的地址；默认端口省略，非默认端口保留。"""
+        default_port = 443 if self.scheme == "https" else 80
+        port_part = "" if self.port == default_port else f":{self.port}"
+        path_part = "" if self.path == "/" else self.path
+        return f"{self.scheme}://{self.host_part}{port_part}{path_part}"
+
+
+def parse_endpoint(url: str) -> ParsedEndpoint | None:
+    """把接口地址解析成唯一可核对的结构。
+
+    只合并语义明确的写法：主机大小写、默认端口、路径末尾斜杠。
+    路径大小写、不同端口、不同协议和不同服务路径都保留区别。
+    地址不完整、带账号密码、查询串或片段或端口非法时返回 None。
+    """
+    raw = normalize_base_url(url)
+    if not raw or any(ch.isspace() or ch == "\\" for ch in raw):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    if parsed.query or parsed.fragment:
+        return None
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return None
+    path = parsed.path or "/"
+    if not path.startswith("/"):
+        return None
+    if path != "/":
+        path = path.rstrip("/") or "/"
+    effective_port = (443 if scheme == "https" else 80) if port is None else int(port)
+    if not 1 <= effective_port <= 65535:
+        return None
+    return ParsedEndpoint(scheme=scheme, host=host, port=effective_port, path=path)
+
+
+def endpoint_identity(url: str) -> str:
+    """规范化接口字符串。绑定和请求都基于 parse_endpoint() 的同一结果。"""
+    endpoint = parse_endpoint(url)
+    return endpoint.identity if endpoint is not None else ""
+
+
+def _binding_for_endpoint(provider_id: str, endpoint: ParsedEndpoint | None) -> str:
+    canonical = _canonical_provider_id(provider_id)
+    if endpoint is None or not canonical:
+        return ""
+    return f"{canonical}|{endpoint.identity}"
+
+
+def endpoint_binding(provider_id: str, base_url: str) -> str:
+    """凭据绑定：厂商 + 规范化接口。地址无效时没有绑定。"""
+    return _binding_for_endpoint(provider_id, parse_endpoint(base_url))
+
+
+def request_binding_ok(settings) -> bool:
+    """发请求前复核：当前厂商和地址必须仍等于已验证的绑定。"""
+    if not getattr(settings, "binding_ok", False):
+        return False
+    stored = str(getattr(settings, "binding_id", "") or "").strip()
+    expected = _binding_for_endpoint(
+        getattr(settings, "provider_id", ""),
+        parse_endpoint(getattr(settings, "base_url", "")),
+    )
+    return bool(expected) and stored == expected
+
+
+def is_official_base(provider_id: str, base_url: str) -> bool:
+    """这家厂商的官方地址。DeepSeek 带 /v1 和不带 /v1 都算官方。"""
+    spec = get_provider(provider_id)
+    official = endpoint_identity(spec.base_url)
+    current = endpoint_identity(base_url)
+    if not official or not current:
+        return False
+    if current == official:
+        return True
+    if provider_id != "deepseek":
+        return False
+    official_parts = urllib.parse.urlsplit(official)
+    official_path = official_parts.path
+    root_path = "/"
+    if official_path.endswith("/v1"):
+        root_path = official_path[:-3] or "/"
+    root = f"{official_parts.scheme}://{official_parts.netloc}{root_path}"
+    return current in {root, official}
+
+
 def upgrade_retired_preset(provider_id: str, base_url: str, model: str) -> str:
     """官方地址上的旧预设换成现行模型。自定义地址或自定义模型名不动。"""
     model = (model or "").strip()
     if (provider_id, model) not in _RETIRED_PRESETS:
         return model
-    spec = get_provider(provider_id)
-    official = normalize_base_url(spec.base_url)
-    current = normalize_base_url(base_url)
-    if current and official and current != official:
+    if normalize_base_url(base_url) and not is_official_base(provider_id, base_url):
         return model
-    return spec.model
+    return get_provider(provider_id).model
 
 
 def loopback_host(url: str) -> bool:
-    host = (urllib.parse.urlparse((url or "").strip()).hostname or "").lower()
+    try:
+        text = url if isinstance(url, str) else ""
+        host = (urllib.parse.urlparse(text.strip()).hostname or "").lower()
+    except ValueError:
+        # 例如没闭合的 IPv6 字面量。配置损坏时按“不是本机”处理，不能阻断启动。
+        return False
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
@@ -248,7 +410,7 @@ def is_local_ollama(settings) -> bool:
 
 
 def normalize_base_url(url: str) -> str:
-    raw = (url or "").strip().rstrip("/")
+    raw = (url if isinstance(url, str) else "").strip().rstrip("/")
     if not raw:
         return ""
     lowered = raw.lower()
@@ -261,16 +423,31 @@ def normalize_base_url(url: str) -> str:
 
 
 def detect_provider_from_url(url: str) -> ProviderSpec | None:
-    host = urllib.parse.urlparse((url or "").strip()).netloc.lower()
-    path = urllib.parse.urlparse((url or "").strip()).path.lower()
-    blob = f"{host}{path}"
-    if not blob:
+    """只按明确的域名边界识别厂商，避免代理地址里带厂商字样就被误认。"""
+    endpoint = endpoint_identity(url)
+    if not endpoint:
         return None
     for spec in PROVIDERS:
         if spec.id == "custom":
             continue
+        if endpoint == endpoint_identity(spec.base_url):
+            return spec
+    parsed = urllib.parse.urlsplit(endpoint)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return None
+    for spec in PROVIDERS:
+        if spec.id in {"custom", "ollama"}:
+            continue
+        official_host = urllib.parse.urlsplit(
+            endpoint_identity(spec.base_url)).hostname or ""
+        if host == official_host.lower():
+            return spec
         for needle in spec.host_needles:
-            if needle.lower() in blob:
+            needle_host = needle.split(":", 1)[0].lower()
+            if "." not in needle_host:
+                continue
+            if host == needle_host or host.endswith("." + needle_host):
                 return spec
     return None
 
@@ -367,11 +544,26 @@ def detect_from_paste(text: str) -> DetectedAiConfig:
 
 def apply_provider_defaults(settings: AiSettings,
                             provider_id: str) -> AiSettings:
+    """切到预设厂商的默认地址和模型。
+
+    这不是一次连接测试：预设地址若与已核对绑定不一致，停用而不是
+    补一个新绑定。本机回环地址是显式的免凭据配置，才可直接绑定，
+    且绝不把原云端密钥带过去。
+    """
     spec = get_provider(provider_id)
     settings.provider_id = spec.id
     if spec.id != "custom":
         settings.base_url = spec.base_url
         settings.model = spec.model
+    if spec.id == "ollama":
+        settings.api_key = ""
+        settings.binding_id = endpoint_binding(
+            settings.provider_id, settings.base_url)
+        settings.binding_ok = bool(settings.binding_id)
+        return settings
+    expected = endpoint_binding(settings.provider_id, settings.base_url)
+    if not expected or (settings.binding_id or "") != expected:
+        settings.binding_ok = False
     return settings
 
 
@@ -379,55 +571,147 @@ def _settings_path() -> str:
     return os.path.join(app_data_dir(), _SETTINGS_NAME)
 
 
+def _config_string(data: dict, name: str) -> tuple[str, bool]:
+    """配置字符串字段：缺失/空按空处理；类型不是字符串算损坏。"""
+    if name not in data:
+        return "", True
+    value = data.get(name)
+    if not isinstance(value, str):
+        return "", False
+    return value.strip(), True
+
+
+def _config_bool(data: dict, name: str) -> tuple[bool, bool]:
+    if name not in data:
+        return False, True
+    value = data.get(name)
+    if not isinstance(value, bool):
+        return False, False
+    return value, True
+
+
 def load_settings() -> AiSettings:
+    """读配置。地址为空或绑定核对不上时保留原值，但不再当作可用连接。
+
+    只有明确支持的旧格式（无版本号或版本 1、字段类型正常）才允许在
+    加载时补绑定。版本非法、字段类型异常、编码损坏一律停用待修复，
+    且不抛异常——主窗口初始化也走这里。
+    """
     path = _settings_path()
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return AiSettings()
+    except (OSError, UnicodeDecodeError, ValueError):
+        # 文件读不了、非 UTF-8 或不是合法 JSON：停用待修复，不能当成已绑定。
+        return AiSettings(binding_ok=False)
     if not isinstance(data, dict):
-        return AiSettings()
-    key = str(data.get("api_key") or "").strip()
-    base_url = normalize_base_url(str(data.get("base_url") or ""))
-    model = str(data.get("model") or "").strip()
-    provider_id = str(data.get("provider_id") or "").strip()
+        return AiSettings(binding_ok=False)
+
+    key, key_ok = _config_string(data, "api_key")
+    base_url_raw, base_ok = _config_string(data, "base_url")
+    base_url = normalize_base_url(base_url_raw) if base_ok else ""
+    model, model_ok = _config_string(data, "model")
+    provider_raw, provider_ok = _config_string(data, "provider_id")
+    stored_binding, binding_field_ok = _config_string(data, "binding_id")
+    stored_ok_flag, stored_ok_flag_ok = _config_bool(data, "binding_ok")
+    enabled_raw, enabled_ok = _config_bool(data, "enabled")
+    setup_dismissed, setup_ok = _config_bool(data, "setup_dismissed")
+    malformed = not all((
+        key_ok, base_ok, model_ok, provider_ok, binding_field_ok,
+        stored_ok_flag_ok, enabled_ok, setup_ok,
+    ))
+
+    # 版本：缺失视为旧格式 1；只认整数 1 或 2，其余停用不猜。
+    if "config_version" not in data:
+        config_version = 1
+        version_ok = True
+    else:
+        raw_version = data.get("config_version")
+        if (isinstance(raw_version, bool)
+                or not isinstance(raw_version, int)
+                or raw_version not in (1, 2)):
+            config_version = 2
+            version_ok = False
+        else:
+            config_version = raw_version
+            version_ok = True
+    strict_binding = version_ok and config_version >= 2
+    legacy_format = version_ok and config_version < 2
+    malformed = malformed or not version_ok
+
+    provider_id = _canonical_provider_id(provider_raw)
     if not provider_id:
         detected = detect_provider_from_url(base_url) if base_url else None
-        if detected is None and key:
-            detected = detect_provider_from_key(key)
-        if detected is None and (key or base_url):
-            provider_id = "deepseek" if not base_url else "custom"
-            if not base_url:
-                base_url = DEEPSEEK_BASE
-            if not model:
-                model = DEEPSEEK_MODEL
-        elif detected is not None:
+        if detected is not None:
             provider_id = detected.id
-            if not base_url:
-                base_url = detected.base_url
-            if not model:
-                model = detected.model
+        elif key:
+            # 只有密钥、看不出是哪一家时，不猜官方地址。
+            provider_id = "custom"
         else:
             provider_id = "deepseek"
-            base_url = base_url or DEEPSEEK_BASE
-            model = model or DEEPSEEK_MODEL
-    else:
-        spec = get_provider(provider_id)
+
+    spec = get_provider(provider_id)
+    if legacy_format and provider_id == "ollama":
+        # 只有旧格式允许补本机默认；v2 明确为空的地址保持为空并停用。
         if not base_url:
-            base_url = spec.base_url or DEEPSEEK_BASE
+            base_url = spec.base_url
         if not model:
-            model = spec.model or DEEPSEEK_MODEL
-    model = upgrade_retired_preset(provider_id, base_url, model)
+            model = spec.model
+    elif legacy_format and not stored_binding:
+        # 旧格式没有绑定字段：官方预设可以补默认模型，自定义接口不猜。
+        if provider_id != "custom" and not model:
+            model = spec.model
+    if not malformed and provider_id != "custom":
+        model = upgrade_retired_preset(provider_id, base_url, model)
+
+    endpoint = parse_endpoint(base_url)
+    computed_binding = _binding_for_endpoint(provider_id, endpoint)
+    if strict_binding:
+        # v2 只认磁盘上明确写下的绑定；缺失时不能临时补一个“看起来正确”的。
+        binding_id = stored_binding
+    else:
+        # 旧格式没有绑定字段时，在内存里补当前端点；保存时再落盘。
+        binding_id = stored_binding or computed_binding
+    if malformed:
+        binding_ok = False
+    elif "binding_ok" in data and stored_ok_flag is False:
+        # 保存时明确停用的状态，重开也不能因为字符串碰巧对上而复活。
+        binding_ok = False
+    elif strict_binding:
+        # v2 缺绑定、绑定为空或不一致，都不能自动放行。
+        binding_ok = bool(
+            stored_binding and endpoint is not None
+            and stored_binding == computed_binding)
+    elif stored_binding:
+        binding_ok = bool(
+            endpoint is not None and stored_binding == computed_binding)
+    elif legacy_format:
+        # 明确的旧配置在加载时补上当前端点绑定；无法核对的仍停用。
+        binding_ok = bool(computed_binding)
+    else:
+        binding_ok = False
+    if endpoint is None:
+        binding_ok = False
     local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
-    enabled = bool(data.get("enabled")) and bool(base_url) and (bool(key) or local)
+    usable = local if provider_id == "ollama" else bool(key)
+    enabled = (
+        enabled_raw
+        and endpoint is not None
+        and bool(model)
+        and usable
+        and binding_ok
+    )
     return AiSettings(
-        base_url=base_url or DEEPSEEK_BASE,
-        model=model or DEEPSEEK_MODEL,
+        base_url=base_url,
+        model=model,
         api_key=key,
         enabled=enabled,
-        provider_id=provider_id or "deepseek",
-        setup_dismissed=bool(data.get("setup_dismissed")),
+        provider_id=provider_id,
+        setup_dismissed=setup_dismissed,
+        binding_id=binding_id,
+        binding_ok=binding_ok,
     )
 
 
@@ -453,16 +737,53 @@ def _restrict_windows_acl(path: str) -> None:
 
 
 def save_settings(settings: AiSettings) -> None:
+    """普通保存：只持久化已经核对过的绑定，绝不凭当前字段新生成绑定。
+
+    内存里的 binding_id 必须与将要写入的厂商和规范化地址完全一致，
+    且状态为可用，才把 binding_ok=True 写盘。失配、缺失或已停用的状态
+    原样保留待修复（binding_ok=False），重开仍停用。只有通过连接测试
+    并确认后由设置窗口显式写入的新绑定，才会在此处被持久化。
+    地址和模型都按原样写入，不再自动补默认。
+    """
     directory = app_data_dir()
     os.makedirs(directory, exist_ok=True)
     path = _settings_path()
+    provider_id = _canonical_provider_id(settings.provider_id) or "deepseek"
+    base_url = normalize_base_url(
+        settings.base_url if isinstance(settings.base_url, str) else "")
+    model = (settings.model.strip()
+             if isinstance(settings.model, str) else "")
+    api_key_text = (settings.api_key
+                    if isinstance(settings.api_key, str) else "")
+    endpoint = parse_endpoint(base_url)
+    computed_binding = _binding_for_endpoint(provider_id, endpoint)
+    stored_binding = str(settings.binding_id or "").strip()
+    binding_ok = bool(
+        settings.binding_ok
+        and stored_binding
+        and endpoint is not None
+        and stored_binding == computed_binding
+    )
+    binding_id = stored_binding
+    local = provider_id == "ollama" and loopback_host(base_url) and bool(model)
+    usable = local if provider_id == "ollama" else bool(api_key_text.strip())
+    enabled = (
+        bool(settings.enabled)
+        and endpoint is not None
+        and bool(model)
+        and usable
+        and binding_ok
+    )
     payload = json.dumps({
-        "provider_id": settings.provider_id or "deepseek",
-        "base_url": normalize_base_url(settings.base_url) or DEEPSEEK_BASE,
-        "model": (settings.model or "").strip() or DEEPSEEK_MODEL,
-        "api_key": settings.api_key,
-        "enabled": bool(settings.enabled),
+        "config_version": 2,
+        "provider_id": provider_id,
+        "base_url": base_url,
+        "model": model,
+        "api_key": api_key_text,
+        "enabled": enabled,
         "setup_dismissed": bool(settings.setup_dismissed),
+        "binding_id": binding_id,
+        "binding_ok": binding_ok,
     }, ensure_ascii=False, indent=2)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
@@ -475,6 +796,12 @@ def save_settings(settings: AiSettings) -> None:
     _restrict_windows_acl(tmp)
     os.replace(tmp, path)
     _restrict_windows_acl(path)
+    settings.provider_id = provider_id
+    settings.base_url = base_url
+    settings.model = model
+    settings.enabled = enabled
+    settings.binding_id = binding_id
+    settings.binding_ok = binding_ok
 
 
 def needs_ai(item, mode: str) -> bool:
@@ -687,10 +1014,21 @@ def _apply_choice(item, mode: str, direction: str, category: str,
 
 
 def _rebuild_names(plan: OrganizePlan) -> None:
+    """按当前分类重算文件名，再用用户选定的目标根查同名。
+
+    AI 只提供方向和类别。整理到当前文件夹时，去向仍在来源里的
+    「_已整理」下；整理到其他文件夹时去掉这一层，到目标文件夹里
+    查同名并分配唯一名。已经勾选的建议保持勾选，冲突按改名处理，不覆盖。
+    """
     for item in plan.items:
+        if plan_action_kind(item) == ACTION_KEEP:
+            continue
         item.target_filename = item.file.filename
         item.conflict_with_existing = False
         item.target_rel_path = os.path.join(item.target_dir_rel, item.file.filename)
+    if getattr(plan, "target_root", ""):
+        retarget_plan(plan, plan.target_root, default_keep_conflicts=False)
+        return
     assign_unique_targets(plan.items, plan.root)
 
 
@@ -848,6 +1186,12 @@ def _error_body(exc: urllib.error.HTTPError) -> str:
 def _http_failure(settings: AiSettings, exc: urllib.error.HTTPError) -> AiStop:
     body = _error_body(exc).lower()
     code = int(getattr(exc, "code", 0) or 0)
+    if 300 <= code < 400:
+        return AiStop(
+            "接口要求跳转到另一个地址，已停止发送。"
+            "请直接填写最终接口地址，重新测试后再用。",
+            kind="redirect",
+        )
     local = is_local_ollama(settings)
     if local and (
         code == 404
@@ -917,10 +1261,29 @@ def _request_body(settings: AiSettings, messages, temperature: float) -> dict:
 def chat_completion(settings: AiSettings, messages, *,
                     temperature: float = 0,
                     timeout: float | None = None) -> str:
-    """调用用户配置的 OpenAI 兼容 chat/completions。"""
-    if settings is None or not settings.ready():
+    """调用用户配置的 OpenAI 兼容 chat/completions。
+
+    绑定核对和请求地址共用同一次 parse_endpoint()：先解析出端点，
+    用它生成期望绑定并与已保存绑定比对，再用同一解析结果拼请求 URL。
+    原始字段不再直接拼接，含用户信息/查询串/片段的地址在此停发。
+    """
+    if settings is None:
         raise AiStop("还没有配置可用的 AI 接口密钥。")
-    url = settings.base_url.strip().rstrip("/") + "/chat/completions"
+    endpoint = parse_endpoint(settings.base_url)
+    expected_binding = _binding_for_endpoint(settings.provider_id, endpoint)
+    stored_binding = str(getattr(settings, "binding_id", "") or "").strip()
+    if (not getattr(settings, "binding_ok", False)
+            or endpoint is None
+            or not expected_binding
+            or stored_binding != expected_binding):
+        raise AiStop(
+            "AI 接口绑定需要重新核对，已停止发送。"
+            "请重新填写地址和密钥，测试通过后再保存。",
+            kind="binding",
+        )
+    if not settings.ready():
+        raise AiStop("还没有配置可用的 AI 接口密钥。")
+    url = endpoint.request_base + "/chat/completions"
     payload = _request_body(settings, messages, temperature)
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(url, data=encoded, method="POST")
@@ -929,7 +1292,7 @@ def chat_completion(settings: AiSettings, messages, *,
         request.add_header("Authorization", "Bearer " + settings.api_key.strip())
     wait = _REQUEST_TIMEOUT if timeout is None else float(timeout)
     try:
-        with urllib.request.urlopen(request, timeout=wait) as response:
+        with _open_request(request, timeout=wait) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise _http_failure(settings, exc) from exc
@@ -979,13 +1342,13 @@ def probe_settings(settings: AiSettings, *, timeout: float = 20) -> str:
 
 def list_ollama_models(base_url: str, *, timeout: float = 3) -> list[str]:
     """读取本机已安装模型。服务没启动时抛出 AiStop。"""
-    parsed = urllib.parse.urlparse((base_url or "").strip())
-    if not parsed.scheme or not parsed.netloc:
+    endpoint = parse_endpoint(base_url)
+    if endpoint is None:
         raise AiStop("本机的 Ollama 地址不完整。", kind="ollama_down")
-    url = f"{parsed.scheme}://{parsed.netloc}/api/tags"
+    url = f"{endpoint.scheme}://{endpoint.host_part}:{endpoint.port}/api/tags"
     request = urllib.request.Request(url, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open_request(request, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise AiStop(

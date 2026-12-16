@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import sys
@@ -70,22 +71,102 @@ class DoubleRootExecuteTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(
                 os.path.join(self.target, action.target_rel)))
 
-    def test_undo_puts_files_back_and_cleans_target_dirs(self):
+    def test_undo_puts_files_back_and_keeps_empty_target_dirs(self):
         plan = self._double_plan()
         selected = [i for i in plan.items if i.selected]
+        paths = [(os.path.join(self.source, item.file.rel_path),
+                  os.path.join(self.target, item.target_rel_path))
+                 for item in selected]
+        def digest(path):
+            with open(path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+
+        before = [digest(src) for src, _ in paths]
         result = execute_plan(plan, self.storage)
-        self.assertEqual(result.moved, len(selected))
+        self.assertEqual(result.moved, len(selected), result.errors)
+        folders = {}
+        for (src, dest), sha in zip(paths, before):
+            self.assertFalse(os.path.lexists(src))
+            self.assertEqual(digest(dest), sha)
+            parent = os.path.dirname(dest)
+            while parent != self.target:
+                folders[parent] = os.lstat(parent)
+                parent = os.path.dirname(parent)
+
         undo = undo_latest_batch(self.storage)
         self.assertEqual(undo.errors_list, [])
         self.assertEqual(undo.restored, len(selected))
+        self.assertTrue(undo.is_complete)
+        self.assertEqual(self.storage.get_batch(result.batch_id).status, "undone")
+        for (src, dest), sha in zip(paths, before):
+            self.assertEqual(digest(src), sha)
+            self.assertFalse(os.path.lexists(dest))
+        self.assertTrue(folders)
+        observed = set()
+        for root, children, files in os.walk(self.target):
+            self.assertEqual(files, [], root)
+            for name in children:
+                path = os.path.join(root, name)
+                self.assertFalse(os.path.islink(path), path)
+                self.assertTrue(os.path.samestat(os.lstat(path), folders[path]), path)
+                observed.add(path)
+        self.assertEqual(observed, folders.keys())
+        self.assertIn("所以先保留", "\n".join(undo.notes))
+
+    def test_undo_keeps_preexisting_empty_parent_in_target(self):
+        """目标里原来就有的空父目录，撤销后必须还在。
+
+        这次新建的空目录先保留，里面不能再有文件。只看「文件回到了原处」不够：
+        整理必须真实发生过，撤销后再按哈希核对。
+        """
+        plan = self._double_plan()
+        selected = [item for item in plan.items if item.selected]
+        self.assertGreaterEqual(len(selected), 1)
+        before = {}
+        tops = set()
         for item in selected:
-            self.assertTrue(os.path.isfile(
-                os.path.join(self.source, item.file.rel_path)))
-        # 目标根保留，但这次新建的空目录被清掉。
-        self.assertTrue(os.path.isdir(self.target))
-        leftovers = [name for name in os.listdir(self.target)
-                     if not name.startswith(".")]
-        self.assertEqual(leftovers, [])
+            parts = item.target_rel_path.split(os.sep)
+            self.assertGreaterEqual(
+                len(parts), 3, item.target_rel_path)
+            top = parts[0]
+            os.makedirs(os.path.join(self.target, top), exist_ok=True)
+            tops.add(top)
+            src = os.path.join(self.source, item.file.rel_path)
+            with open(src, "rb") as handle:
+                before[item.file.rel_path] = hashlib.sha256(handle.read()).hexdigest()
+
+        result = execute_plan(plan, self.storage)
+        self.assertEqual(result.moved, len(selected), result.errors)
+        for item in selected:
+            src = os.path.join(self.source, item.file.rel_path)
+            dst = os.path.join(self.target, item.target_rel_path)
+            self.assertFalse(os.path.exists(src))
+            with open(dst, "rb") as handle:
+                self.assertEqual(
+                    hashlib.sha256(handle.read()).hexdigest(),
+                    before[item.file.rel_path])
+
+        undo = undo_latest_batch(self.storage)
+        self.assertEqual(undo.restored, len(selected), undo.errors_list)
+        self.assertEqual(undo.errors, 0, undo.errors_list)
+        for item in selected:
+            src = os.path.join(self.source, item.file.rel_path)
+            dst = os.path.join(self.target, item.target_rel_path)
+            self.assertFalse(os.path.exists(dst))
+            with open(src, "rb") as handle:
+                self.assertEqual(
+                    hashlib.sha256(handle.read()).hexdigest(),
+                    before[item.file.rel_path])
+        for top in tops:
+            kept = os.path.join(self.target, top)
+            self.assertTrue(
+                os.path.isdir(kept),
+                f"撤销被记成恢复 {undo.restored} 项，"
+                f"但目标里原来就有的空文件夹不见了：{top}")
+            for dirpath, dirnames, filenames in os.walk(kept):
+                self.assertEqual(filenames, [], dirpath)
+                for name in dirnames:
+                    self.assertFalse(os.path.islink(os.path.join(dirpath, name)))
 
     def test_target_file_appearing_after_plan_is_not_overwritten(self):
         plan = self._double_plan()

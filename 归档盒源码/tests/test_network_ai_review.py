@@ -25,9 +25,10 @@ APP = QApplication.instance() or QApplication([])
 
 import onboarding_guide  # noqa: E402
 import product_prefs  # noqa: E402
+import ai_fallback  # noqa: E402
 from ai_fallback import (  # noqa: E402
     DEEPSEEK_BASE, DEEPSEEK_MODEL, AiSettings, AiStop, _http_failure,
-    _request_body, get_provider, load_settings,
+    _request_body, get_provider, is_official_base, load_settings,
     ollama_agent_prompt, probe_settings, save_settings, upgrade_retired_preset,
 )
 from ai_settings_dialog import AiSettingsDialog  # noqa: E402
@@ -125,14 +126,15 @@ class ProbeIsolationTests(_TempAppDir):
         self.addCleanup(server.shutdown)
         base = f"http://127.0.0.1:{server.server_address[1]}/v1"
         seen = []
-        original = urllib.request.urlopen
+        original = ai_fallback._open_request
 
         def capture(request, timeout=20):
             seen.append(request.get_header("Authorization") or "")
             return original(request, timeout=timeout)
 
-        urllib.request.urlopen = capture
-        self.addCleanup(lambda: setattr(urllib.request, "urlopen", original))
+        ai_fallback._open_request = capture
+        self.addCleanup(
+            lambda: setattr(ai_fallback, "_open_request", original))
         deepseek = AiSettings(
             provider_id="deepseek", base_url=base,
             model="deepseek-flash", api_key="sk-deepseek-example")
@@ -739,6 +741,742 @@ class PromptPairSelectionTests(unittest.TestCase):
         self.assertEqual(len(selected), _MAX_PROMPT_PAIRS)
         self.assertGreater(max(indexes), 200)
         self.assertNotEqual(indexes, list(range(_MAX_PROMPT_PAIRS)))
+
+
+class _CapturedResponse:
+    def __init__(self, payload: bytes):
+        self._payload = payload
+
+    def read(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+def _capture_requests(test, records, started=None, release=None):
+    original = ai_fallback._open_request
+
+    def capture(request, timeout=20):
+        body = request.data or b""
+        records.append({
+            "url": request.full_url,
+            "auth": request.get_header("Authorization") or "",
+            "body": json.loads(body.decode("utf-8")) if body else {},
+        })
+        if started is not None:
+            started.set()
+        if release is not None and not release.wait(5):
+            raise TimeoutError("测试没有放行这次回包")
+        payload = json.dumps(
+            {"choices": [{"message": {"content": "好"}}]},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return _CapturedResponse(payload)
+
+    ai_fallback._open_request = capture
+    test.addCleanup(lambda: setattr(ai_fallback, "_open_request", original))
+
+
+def _wait_probe(dialog):
+    probe = dialog._probe
+    if probe is not None:
+        probe.wait(5000)
+    for _ in range(10):
+        APP.processEvents()
+
+
+class EndpointBundleTests(_TempAppDir):
+    def test_custom_key_returns_with_its_own_address_and_model(self):
+        dialog = _dialog()
+        self.addCleanup(dialog.reject)
+        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("custom"))
+        dialog.base_url_edit.setText("http://127.0.0.1:9/v1")
+        dialog.model_edit.setText("proxy-model")
+        dialog.key_edit.setText("sk-custom-example")
+        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("moonshot"))
+        dialog.key_edit.setText("sk-kimi-example")
+        kimi = dialog._draft()
+        self.assertEqual(kimi.provider_id, "moonshot")
+        self.assertEqual(kimi.base_url, "https://api.moonshot.cn/v1")
+        self.assertEqual(kimi.model, "kimi-k3.1-pro")
+        self.assertEqual(kimi.api_key, "sk-kimi-example")
+        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("custom"))
+        custom = dialog._draft()
+        self.assertEqual(custom.provider_id, "custom")
+        self.assertEqual(custom.base_url, "http://127.0.0.1:9/v1")
+        self.assertEqual(custom.model, "proxy-model")
+        self.assertEqual(custom.api_key, "sk-custom-example")
+        self.assertNotIn("moonshot", custom.base_url)
+        records = []
+        _capture_requests(self, records)
+        dialog._on_test()
+        _wait_probe(dialog)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["url"], "http://127.0.0.1:9/v1/chat/completions")
+        self.assertEqual(records[0]["auth"], "Bearer sk-custom-example")
+        self.assertEqual(records[0]["body"]["model"], "proxy-model")
+        self.assertNotIn("api.moonshot.cn", records[0]["url"])
+
+    def test_old_proxy_stays_visible_until_the_user_migrates(self):
+        path = os.path.join(self._tmp.name, "ai.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({
+                "provider_id": "deepseek",
+                "base_url": "https://proxy.example/v1",
+                "model": "deepseek-chat",
+                "api_key": "sk-proxy-example",
+                "enabled": True,
+            }, handle)
+        loaded = load_settings()
+        self.assertEqual(loaded.provider_id, "deepseek")
+        self.assertEqual(loaded.base_url, "https://proxy.example/v1")
+        self.assertEqual(loaded.model, "deepseek-chat")
+        dialog = _dialog(loaded)
+        self.addCleanup(dialog.reject)
+        dialog.show()
+        APP.processEvents()
+        self.assertFalse(dialog.base_url_edit.isHidden())
+        self.assertIn("proxy.example", dialog.base_url_edit.text())
+        self.assertTrue(dialog.migrate_btn.isVisible())
+        draft = dialog._draft()
+        self.assertEqual(draft.base_url, "https://proxy.example/v1")
+        self.assertEqual(draft.model, "deepseek-chat")
+        self.assertEqual(draft.api_key, "sk-proxy-example")
+        self.assertNotIn("api.deepseek.com", draft.base_url)
+        records = []
+        _capture_requests(self, records)
+        dialog._on_test()
+        _wait_probe(dialog)
+        self.assertEqual(records[0]["url"], "https://proxy.example/v1/chat/completions")
+        self.assertEqual(records[0]["auth"], "Bearer sk-proxy-example")
+        self.assertEqual(records[0]["body"]["model"], "deepseek-chat")
+        self.assertNotIn("api.deepseek.com", records[0]["url"])
+
+        original = QMessageBox.question
+        QMessageBox.question = lambda *args, **kwargs: QMessageBox.StandardButton.No
+        try:
+            dialog._confirm_migrate_custom()
+        finally:
+            QMessageBox.question = original
+        self.assertEqual(dialog._selected_id(), "deepseek")
+        self.assertEqual(dialog._draft().base_url, "https://proxy.example/v1")
+        self.assertEqual(dialog._draft().api_key, "sk-proxy-example")
+
+        QMessageBox.question = lambda *args, **kwargs: QMessageBox.StandardButton.Yes
+        try:
+            dialog._confirm_migrate_custom()
+        finally:
+            QMessageBox.question = original
+        self.assertEqual(dialog._selected_id(), "custom")
+        migrated = dialog._draft()
+        self.assertEqual(migrated.base_url, "https://proxy.example/v1")
+        self.assertEqual(migrated.model, "deepseek-chat")
+        self.assertEqual(migrated.api_key, "sk-proxy-example")
+        dialog._on_test()
+        _wait_probe(dialog)
+        self.assertEqual(records[-1]["url"], "https://proxy.example/v1/chat/completions")
+        self.assertEqual(records[-1]["auth"], "Bearer sk-proxy-example")
+        self.assertNotIn("api.deepseek.com", records[-1]["url"])
+
+    def test_both_official_deepseek_addresses_upgrade_chat_to_flash(self):
+        self.assertTrue(is_official_base("deepseek", DEEPSEEK_BASE))
+        self.assertTrue(is_official_base("deepseek", "https://api.deepseek.com"))
+        self.assertFalse(is_official_base("deepseek", "https://proxy.example/v1"))
+        records = []
+        _capture_requests(self, records)
+        for base in (DEEPSEEK_BASE, "https://api.deepseek.com"):
+            path = os.path.join(self._tmp.name, "ai.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({
+                    "provider_id": "deepseek",
+                    "base_url": base,
+                    "model": "deepseek-chat",
+                    "api_key": "sk-official-example",
+                    "enabled": False,
+                }, handle)
+            loaded = load_settings()
+            self.assertEqual(loaded.model, "deepseek-flash", base)
+            self.assertEqual(upgrade_retired_preset("deepseek", base, "deepseek-chat"),
+                             "deepseek-flash")
+            dialog = _dialog(loaded)
+            self.addCleanup(dialog.reject)
+            dialog.show()
+            APP.processEvents()
+            self.assertTrue(dialog.base_url_edit.isHidden(), base)
+            self.assertFalse(dialog.migrate_btn.isVisible())
+            draft = dialog._draft()
+            self.assertEqual(draft.base_url, base.rstrip("/"))
+            self.assertEqual(draft.model, "deepseek-flash")
+            self.assertEqual(draft.api_key, "sk-official-example")
+            dialog._on_test()
+            _wait_probe(dialog)
+            seen = records[-1]
+            self.assertEqual(seen["url"], base.rstrip("/") + "/chat/completions")
+            self.assertEqual(seen["auth"], "Bearer sk-official-example")
+            self.assertEqual(seen["body"]["model"], "deepseek-flash")
+            self.assertNotIn("proxy.example", seen["url"])
+
+    def test_late_reply_cannot_apply_after_vendor_or_key_changes(self):
+        dialog = _dialog()
+        self.addCleanup(dialog.reject)
+        dialog.show()
+        APP.processEvents()
+        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("custom"))
+        dialog.base_url_edit.setText("http://127.0.0.1:9/v1")
+        dialog.model_edit.setText("proxy-model")
+        dialog.key_edit.setText("sk-custom-old")
+        started = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        records = []
+        _capture_requests(self, records, started=started, release=release)
+        dialog._on_test()
+        self.assertTrue(started.wait(3))
+        dialog.key_edit.setText("sk-custom-new")
+        release.set()
+        _wait_probe(dialog)
+        self.assertIsNone(dialog._accepted)
+        self.assertTrue(dialog._btn_save.isHidden())
+        self.assertNotIn("密钥可用", dialog.status.text())
+        self.assertEqual(records[0]["auth"], "Bearer sk-custom-old")
+        self.assertEqual(records[0]["url"], "http://127.0.0.1:9/v1/chat/completions")
+        self.assertEqual(records[0]["body"]["model"], "proxy-model")
+
+        started.clear()
+        release.clear()
+        dialog.key_edit.setText("sk-custom-example")
+        dialog._on_test()
+        self.assertTrue(started.wait(3))
+        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("moonshot"))
+        dialog.key_edit.setText("sk-kimi-example")
+        release.set()
+        _wait_probe(dialog)
+        self.assertIsNone(dialog._accepted)
+        self.assertTrue(dialog._btn_save.isHidden())
+        self.assertEqual(dialog._draft().provider_id, "moonshot")
+        self.assertEqual(dialog._draft().base_url, "https://api.moonshot.cn/v1")
+        self.assertEqual(dialog._draft().api_key, "sk-kimi-example")
+        self.assertEqual(records[1]["auth"], "Bearer sk-custom-example")
+        self.assertEqual(records[1]["url"], "http://127.0.0.1:9/v1/chat/completions")
+        self.assertNotIn("api.moonshot.cn", records[1]["url"])
+        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("custom"))
+        restored = dialog._draft()
+        self.assertEqual(restored.base_url, "http://127.0.0.1:9/v1")
+        self.assertEqual(restored.model, "proxy-model")
+        self.assertEqual(restored.api_key, "sk-custom-example")
+
+
+class TutorialLayoutTests(_TempAppDir):
+    def test_deepseek_steps_are_vertical_and_name_the_buttons(self):
+        dialog = _dialog()
+        self.addCleanup(dialog.reject)
+        dialog.show()
+        APP.processEvents()
+        self.assertEqual(dialog.link_btn.text(), "去 DeepSeek 官网创建密钥")
+        self.assertEqual(dialog.copy_link_btn.text(), "复制官网地址")
+        labels = [button.text() for button in dialog.findChildren(type(dialog.link_btn))]
+        self.assertIn("先去整理", labels)
+        dialog.tutorial_btn.setChecked(True)
+        for _ in range(4):
+            APP.processEvents()
+        steps = dialog.tutorial_steps.labels
+        self.assertEqual(len(steps), 4)
+        self.assertIn("登录开放平台", steps[0].text())
+        self.assertIn("API Keys", steps[1].text())
+        self.assertIn("Create new API key", steps[1].text())
+        self.assertIn("复制密钥", steps[2].text())
+        self.assertIn("回归档盒", steps[3].text())
+        for label in steps:
+            self.assertTrue(label.wordWrap())
+            self.assertNotEqual(label.maximumWidth(), 168)
+        self.assertGreaterEqual(dialog.width(), 700)
+        self._assert_steps_readable(dialog, steps)
+        self._assert_controls_visible(dialog)
+        dialog.resize(560, dialog.height())
+        for _ in range(4):
+            APP.processEvents()
+        self.assertLessEqual(dialog.width(), 560)
+        self._assert_steps_readable(dialog, steps)
+        self._assert_controls_visible(dialog)
+
+    def _assert_controls_visible(self, dialog):
+        cancel = next(
+            button for button in dialog.findChildren(type(dialog.link_btn))
+            if button.text() == "先去整理")
+        for widget in (
+            dialog.key_edit, dialog.btn_test, dialog.link_btn,
+            dialog.copy_link_btn, cancel,
+        ):
+            self.assertTrue(
+                self._fully_inside(dialog, widget),
+                getattr(widget, "text", lambda: widget)(),
+            )
+
+    def _assert_steps_readable(self, dialog, steps):
+        boxes = []
+        for label in steps:
+            wrapped = label.heightForWidth(max(1, label.width()))
+            self.assertGreaterEqual(label.height() + 1, wrapped, label.text())
+            top = label.mapTo(dialog, label.rect().topLeft()).y()
+            boxes.append((top, top + label.height()))
+            self.assertGreater(label.height(), 20, label.text())
+        self.assertLess(boxes[0][0], boxes[-1][0])
+        for earlier, later in zip(boxes, boxes[1:]):
+            self.assertLessEqual(earlier[1], later[0] + 1)
+
+    def _fully_inside(self, dialog, widget) -> bool:
+        if not widget.isVisible():
+            return False
+        top = widget.mapTo(dialog, widget.rect().topLeft())
+        return top.y() >= 0 and top.y() + widget.height() <= dialog.height() + 2
+
+
+class OllamaRequestMatchTests(_TempAppDir):
+    def test_selected_model_matches_the_copied_prompt_and_the_probe(self):
+        from PySide6.QtGui import QGuiApplication
+
+        dialog = _dialog(AiSettings(
+            provider_id="ollama", model="llama3.2",
+            base_url="http://127.0.0.1:11434/v1"))
+        self.addCleanup(dialog.reject)
+        dialog.show()
+        APP.processEvents()
+        dialog.model_pick.setCurrentText("qwen2.5:3b")
+        dialog._copy_agent_prompt()
+        copied = QGuiApplication.clipboard().text()
+        self.assertIn("qwen2.5:3b", copied)
+        self.assertIn("qwen2.5:3b", dialog.status.text())
+        self.assertEqual(dialog._ollama_model(), "qwen2.5:3b")
+        self.assertIn(dialog._ollama_model(), copied)
+        records = []
+        _capture_requests(self, records)
+        dialog._on_test()
+        _wait_probe(dialog)
+        self.assertEqual(records[0]["body"]["model"], "qwen2.5:3b")
+        self.assertIn("127.0.0.1:11434/v1/chat/completions", records[0]["url"])
+        self.assertEqual(records[0]["auth"], "")
+        self.assertIn(records[0]["body"]["model"], copied)
+
+
+def _sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        digest.update(handle.read())
+    return digest.hexdigest()
+
+
+class AiTargetRuleTests(unittest.TestCase):
+    def test_classification_follows_the_folder_the_user_already_chose(self):
+        import main
+        from ai_fallback import allowed_pairs, apply_ai_fallback
+        from planner import (
+            MODE_BY_DIRECTION_SEMESTER, _build_target_dir_v2,
+            _strip_target_root_prefix, plan_target_base, retarget_plan,
+        )
+        from PySide6.QtWidgets import QTextEdit
+
+        direction, category = next(
+            pair for pair in allowed_pairs() if pair[0] == "竞赛")
+        window = main.MainWindow()
+        self.addCleanup(window.close)
+
+        def run(other_folder: bool):
+            root = tempfile.mkdtemp(prefix="ab_ai_target_")
+            self.addCleanup(shutil.rmtree, root, True)
+            source = os.path.join(root, "来源")
+            os.makedirs(source)
+            name = "synth-q7.txt"
+            payload = "zzzz qqqq 合成样本。\n"
+            src_path = os.path.join(source, name)
+            with open(src_path, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            source_sha = _sha256(src_path)
+            scanned = scan_directory(source)
+            plan = generate_plan(scanned, MODE_BY_DIRECTION_SEMESTER, [])
+            item = next(entry for entry in plan.items if entry.file.filename == name)
+            self.assertEqual(item.direction, "待定", item.rule_applied)
+            expected_dir = _build_target_dir_v2(
+                direction, item.semester or "", category, item.file_type)
+            existing_sha = ""
+            existing = ""
+            if other_folder:
+                target = os.path.join(root, "目标库")
+                os.makedirs(target)
+                retarget_plan(plan, target)
+                rel_dir = _strip_target_root_prefix(expected_dir).replace("/", os.sep)
+                existing = os.path.join(target, rel_dir, name)
+                os.makedirs(os.path.dirname(existing), exist_ok=True)
+                with open(existing, "w", encoding="utf-8") as handle:
+                    handle.write("目标库里原来的同名文件\n")
+                existing_sha = _sha256(existing)
+
+            def transport(_settings, _messages):
+                return json.dumps({
+                    "file": name,
+                    "direction": direction,
+                    "category": category,
+                    "action": "move",
+                    "evidence": "正文能对上这个分类",
+                }, ensure_ascii=False)
+
+            apply_ai_fallback(
+                plan,
+                AiSettings(
+                    provider_id="deepseek", base_url=DEEPSEEK_BASE,
+                    model="deepseek-flash", api_key="sk-example", enabled=True),
+                transport=transport,
+                require_evidence=True,
+            )
+            item = next(entry for entry in plan.items if entry.file.filename == name)
+            self.assertEqual(item.direction, direction)
+            self.assertEqual(item.category, category)
+            self.assertTrue(item.selected)
+            self.assertEqual(_sha256(src_path), source_sha)
+            if other_folder:
+                self.assertNotIn("_已整理", item.target_rel_path.replace("\\", "/"))
+                self.assertTrue(item.conflict_with_existing)
+                self.assertIn("(1)", item.target_filename)
+                self.assertEqual(_sha256(existing), existing_sha)
+            else:
+                self.assertTrue(
+                    item.target_rel_path.replace("\\", "/").startswith("_已整理/"))
+                self.assertFalse(os.path.isfile(
+                    os.path.join(source, item.target_rel_path)))
+
+            window.current_plan = plan
+            window._plan_valid = True
+            window._populate_table(plan)
+            row = next(index for index, entry in enumerate(plan.items)
+                       if entry.file.filename == name)
+            window._ensure_plan_row(row)
+            preview_name = window.table.item(row, 2).text()
+            self.assertIn(item.target_filename, preview_name)
+            expected_abs = os.path.normpath(os.path.join(
+                plan_target_base(plan), item.target_rel_path))
+            self.assertEqual(
+                os.path.normcase(window._abs_target_path(item)),
+                os.path.normcase(expected_abs))
+            if other_folder:
+                self.assertEqual(window._plan_row_status(item), "将改名")
+                self.assertEqual(
+                    os.path.normcase(window._conflict_existing_path(item)),
+                    os.path.normcase(existing))
+                self.assertNotIn("_已整理", expected_abs)
+            else:
+                self.assertEqual(window._plan_row_status(item), "将移动")
+                self.assertIn("_已整理", expected_abs)
+
+            box = main.ExecuteConfirmDialog(plan.root, plan)
+            self.addCleanup(box.close)
+            file_text = "\n".join(
+                edit.toPlainText() for edit in box.findChildren(QTextEdit))
+            self.assertIn(expected_abs, file_text)
+            self.assertEqual(_sha256(src_path), source_sha)
+            if other_folder:
+                self.assertEqual(_sha256(existing), existing_sha)
+                self.assertNotIn(os.path.join(target, "_已整理"), file_text)
+
+            storage = Storage(source)
+            self.addCleanup(storage.close)
+            result = execute_plan(plan, storage)
+            self.assertEqual(result.errors, [])
+            self.assertFalse(os.path.isfile(src_path))
+            self.assertTrue(os.path.isfile(expected_abs))
+            self.assertEqual(_sha256(expected_abs), source_sha)
+            if other_folder:
+                self.assertEqual(_sha256(existing), existing_sha)
+                self.assertFalse(os.path.isdir(os.path.join(target, "_已整理")))
+            undo = undo_latest_batch(storage)
+            self.assertEqual(undo.errors_list, [])
+            self.assertGreaterEqual(undo.restored, 1)
+            self.assertTrue(os.path.isfile(src_path))
+            self.assertEqual(_sha256(src_path), source_sha)
+            self.assertFalse(os.path.isfile(expected_abs))
+            if other_folder:
+                self.assertEqual(_sha256(existing), existing_sha)
+
+        run(False)
+        run(True)
+
+
+class ConsentRequestMatchTests(_TempAppDir):
+    def _ready(self):
+        return AiSettings(
+            provider_id="deepseek", base_url=DEEPSEEK_BASE,
+            model="deepseek-flash", api_key="sk-example", enabled=False)
+
+    def test_pending_and_checkbox_send_only_the_confirmed_fields(self):
+        import ai_fallback
+        import main
+        from planner import MODE_BY_DIRECTION_SEMESTER
+
+        calls = []
+        original = ai_fallback.chat_completion
+
+        def fake(_settings, messages, **_kwargs):
+            calls.append(messages)
+            direction, category = ai_fallback.allowed_pairs()[0]
+            return json.dumps({
+                "file": "笔记.txt",
+                "direction": direction,
+                "category": category,
+                "action": "move",
+                "evidence": "正文写明这是课堂笔记",
+            }, ensure_ascii=False)
+
+        ai_fallback.chat_completion = fake
+        self.addCleanup(lambda: setattr(ai_fallback, "chat_completion", original))
+
+        window = main.MainWindow()
+        self.addCleanup(window.close)
+        plan = _pending_plan(self._tmp.name)
+        window.current_plan = plan
+        window._plan_valid = True
+        window._ai_settings = self._ready()
+        window._ask_ai_consent = lambda: False
+        window.on_classify_pending_with_ai()
+        self.assertEqual(calls, [])
+        self.assertEqual(plan.items[0].direction, "待定")
+
+        window._ask_ai_consent = lambda: True
+        window.on_classify_pending_with_ai()
+        self.assertEqual(len(calls), 1)
+        user = calls[0][-1]["content"]
+        consent = window._ai_consent_text("classify")
+        for field in ("文件名", "相对路径", "文件类型", "正文", "不会上传整个文件"):
+            self.assertIn(field, consent)
+        self.assertIn("笔记.txt", user)
+        self.assertIn("文档", user)
+        self.assertIn("合成正文", user)
+        self.assertNotIn(plan.items[0].file.abs_path, user)
+        self.assertNotIn("sk-example", user)
+
+        window2 = main.MainWindow()
+        self.addCleanup(window2.close)
+        window2._ai_settings = self._ready()
+        before = len(calls)
+        window2._ask_ai_consent = lambda: False
+        window2.ai_check.setChecked(True)
+        APP.processEvents()
+        self.assertFalse(window2.ai_check.isChecked())
+        self.assertFalse(window2._ai_settings.enabled)
+        self.assertIsNone(window2._file_ai_for_plan(MODE_BY_DIRECTION_SEMESTER))
+        self.assertEqual(len(calls), before)
+
+        window2._ask_ai_consent = lambda: True
+        window2.ai_check.setChecked(True)
+        APP.processEvents()
+        self.assertTrue(window2._ai_settings.enabled)
+        settings = window2._file_ai_for_plan(MODE_BY_DIRECTION_SEMESTER)
+        self.assertIsNotNone(settings)
+        # 待定处已经问过同一份文件，结果会进缓存。开关这条用另一份，
+        # 同意之后必须真的再发一次，不能把缓存复用当成已经发送。
+        checkbox_plan = _pending_plan(os.path.join(self._tmp.name, "开关"))
+        checkbox_plan.items[0].content_text = "合成正文：开关路径单独发送。"
+        ai_fallback.apply_ai_fallback(
+            checkbox_plan, settings, require_evidence=True)
+        self.assertEqual(len(calls), before + 1)
+        sent = calls[-1][-1]["content"]
+        checkbox_consent = window2._ai_consent_text("classify")
+        self.assertIn("文件名", checkbox_consent)
+        self.assertIn("笔记.txt", sent)
+        self.assertIn("开关路径单独发送", sent)
+        self.assertNotIn("sk-example", sent)
+        self.assertNotIn(checkbox_plan.items[0].file.abs_path, sent)
+
+    def test_folder_ai_and_root_steward_wait_for_the_same_confirmation(self):
+        import ai_consult
+        import main
+        from ai_consult_dialog import AiConsultDialog
+
+        root = tempfile.mkdtemp(prefix="ab_consult_")
+        self.addCleanup(shutil.rmtree, root, True)
+        secret = "CONSULT-BODY-ZZQ-991 这段正文不应该被发送。"
+        with open(os.path.join(root, "课堂笔记.txt"), "w", encoding="utf-8") as handle:
+            handle.write(secret)
+        calls = []
+        original = ai_consult.chat_completion
+
+        def fake(_settings, messages, **_kwargs):
+            calls.append(messages)
+            return "可以先按现有课程目录整理。"
+
+        ai_consult.chat_completion = fake
+        self.addCleanup(lambda: setattr(ai_consult, "chat_completion", original))
+
+        def wait_scan(dialog):
+            worker = getattr(dialog, "_scan_worker", None)
+            if worker is not None:
+                worker.wait(8000)
+            for _ in range(20):
+                APP.processEvents()
+
+        def wait_chat(dialog):
+            for _ in range(40):
+                APP.processEvents()
+                worker = getattr(dialog, "_chat_worker", None)
+                if worker is not None and worker.wait(100):
+                    APP.processEvents()
+                    if calls:
+                        return
+            APP.processEvents()
+
+        for role in ("folder", "root"):
+            window = main.MainWindow()
+            self.addCleanup(window.close)
+            window._ai_settings = self._ready()
+            window._ask_ai_consent = lambda: False
+            dialog = AiConsultDialog(window, root, role=role)
+            self.addCleanup(dialog.close)
+            before = len(calls)
+            dialog.start_scan_and_analyze()
+            wait_scan(dialog)
+            self.assertEqual(len(calls), before, role)
+            consent = window._ai_consent_text("consult")
+            for field in ("绝对路径", "文件名", "不会上传文件正文"):
+                self.assertIn(field, consent)
+
+            window._ai_consent_scenes.clear()
+            window._ask_ai_consent = lambda: True
+            dialog.start_scan_and_analyze()
+            wait_chat(dialog)
+            self.assertEqual(len(calls), before + 1, role)
+            user = calls[-1][-1]["content"]
+            self.assertIn(os.path.abspath(root), user)
+            self.assertIn("课堂笔记.txt", user)
+            self.assertNotIn(secret, user)
+            self.assertNotIn("sk-example", user)
+            self.assertIn("consult", window._ai_consent_scenes)
+
+
+class FirstCardRestartTests(_TempAppDir):
+    def test_cancel_save_and_organize_restart_in_separate_processes(self):
+        import subprocess
+        script = r"""
+import os, sys
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+sys.path.insert(0, os.environ["SRC"])
+from PySide6.QtWidgets import QApplication, QWidget
+app = QApplication([])
+import onboarding_guide
+import product_prefs
+from ai_fallback import AiSettings, load_settings
+from ai_settings_dialog import AiSettingsDialog
+
+mode = sys.argv[1]
+
+def host():
+    widget = QWidget()
+    widget.resize(900, 640)
+    widget._guide_auto = False
+    widget.show()
+    app.processEvents()
+    return widget
+
+if mode == "cancel":
+    widget = host()
+    def cancel():
+        dialog = AiSettingsDialog(AiSettings())
+        dialog.reject()
+        return False
+    widget.on_ai_settings = cancel
+    card = onboarding_guide.NetworkAiCard(widget)
+    card._configure()
+    assert card.finished is False
+    assert product_prefs.load_prefs().network_ai_card_dismissed is False
+elif mode == "reopen-cancel":
+    widget = host()
+    onboarding_guide.schedule_first_run_guide(widget, delay_ms=0)
+    for _ in range(10):
+        app.processEvents()
+    card = getattr(widget, "_network_ai_card", None)
+    assert card is not None and card.finished is False
+    assert product_prefs.load_prefs().network_ai_card_dismissed is False
+elif mode == "save":
+    widget = host()
+    def accept():
+        dialog = AiSettingsDialog(AiSettings())
+        dialog.key_edit.setText("sk-restart-example")
+        dialog._accepted = dialog._stamp()
+        dialog._on_save()
+        assert dialog.result() == 1
+        loaded = load_settings()
+        assert loaded.enabled is False
+        assert loaded.api_key == "sk-restart-example"
+        dialog.close()
+        return True
+    widget.on_ai_settings = accept
+    card = onboarding_guide.NetworkAiCard(widget)
+    card._configure()
+    assert product_prefs.load_prefs().network_ai_card_dismissed is True
+elif mode == "reopen-save":
+    import main
+    window = main.MainWindow()
+    assert window.ai_check.isChecked() is False
+    assert window._ai_settings.enabled is False
+    assert window._ai_settings.api_key == "sk-restart-example"
+    onboarding_guide.schedule_first_run_guide(window, delay_ms=0)
+    for _ in range(10):
+        app.processEvents()
+    card = getattr(window, "_network_ai_card", None)
+    assert card is None or card.finished
+    window.close()
+elif mode == "organize":
+    widget = host()
+    card = onboarding_guide.NetworkAiCard(widget)
+    card._organize()
+    assert card.finished is True
+    prefs = product_prefs.load_prefs()
+    assert prefs.network_ai_card_dismissed is True
+    assert prefs.guide_seen == ""
+elif mode == "reopen-organize":
+    widget = host()
+    onboarding_guide.schedule_first_run_guide(widget, delay_ms=0)
+    for _ in range(10):
+        app.processEvents()
+    assert getattr(widget, "_network_ai_card", None) is None
+    guide = widget._first_run_guide
+    assert guide._step.phase == "choose"
+    loaded = load_settings()
+    assert loaded.enabled is False
+    assert loaded.api_key == ""
+else:
+    raise SystemExit("unknown mode " + mode)
+print("OK", mode)
+"""
+        base = tempfile.mkdtemp(prefix="ab_card_restart_")
+        self.addCleanup(shutil.rmtree, base, True)
+
+        def run(folder, mode):
+            env = os.environ.copy()
+            env["ARCHIVEBOX_APP_DIR"] = folder
+            env["SRC"] = SRC
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            proc = subprocess.run(
+                [sys.executable, "-c", script, mode],
+                env=env, capture_output=True, text=True, timeout=90,
+            )
+            self.assertEqual(
+                proc.returncode, 0,
+                f"{mode}\n{proc.stdout}\n{proc.stderr}",
+            )
+            self.assertIn(f"OK {mode}", proc.stdout)
+
+        cancel_dir = os.path.join(base, "cancel")
+        save_dir = os.path.join(base, "save")
+        organize_dir = os.path.join(base, "organize")
+        for folder in (cancel_dir, save_dir, organize_dir):
+            os.makedirs(folder)
+        run(cancel_dir, "cancel")
+        run(cancel_dir, "reopen-cancel")
+        run(save_dir, "save")
+        run(save_dir, "reopen-save")
+        run(organize_dir, "organize")
+        run(organize_dir, "reopen-organize")
 
 
 if __name__ == "__main__":

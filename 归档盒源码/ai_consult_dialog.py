@@ -29,7 +29,7 @@ from ai_fallback import AiSettings, AiStop, load_settings
 from operation_feedback import install
 from ai_consult_store import ConsultSession
 from consult_chat_format import render_transcript
-from ui_theme import INK, LINE, MUTE, STAMP, WHITE
+from ui_theme import theme_controller
 
 
 class ScanWorker(QThread):
@@ -188,6 +188,7 @@ class AiConsultDialog(QDialog):
         else:
             self.resize(1080, 760)
             self._build_ui()
+        theme_controller().changed.connect(self._refresh_chat_theme)
         if self.embedded:
             pass
         elif self.role == "folder":
@@ -222,7 +223,7 @@ class AiConsultDialog(QDialog):
             goal_hint = "可选。例如：整个根目录按学期收，项目目录先别动"
         self.intro = QLabel(intro_text)
         self.intro.setWordWrap(True)
-        self.intro.setStyleSheet("color:#475569;")
+        self.intro.setStyleSheet("color:palette(placeholder-text);")
         outer.addWidget(self.intro)
 
         goal_row = QHBoxLayout()
@@ -241,12 +242,12 @@ class AiConsultDialog(QDialog):
         left = QVBoxLayout()
         left_widget = self._wrap_vbox(left)
         left_title = QLabel("本地结构摘要")
-        left_title.setStyleSheet(f"font-weight:600;color:{INK};font-size:14px;")
+        left_title.setStyleSheet("font-weight:600;color:palette(window-text);font-size:14px;")
         left.addWidget(left_title)
         self.snapshot_summary = QLabel("扫描后按目录和文件名分开列出。")
         self.snapshot_summary.setWordWrap(True)
         self.snapshot_summary.setStyleSheet(
-            f"color:{MUTE};font-size:13px;padding-bottom:4px;")
+            "color:palette(placeholder-text);font-size:13px;padding-bottom:4px;")
         left.addWidget(self.snapshot_summary)
         self.snapshot_tree = QTreeWidget()
         self.snapshot_tree.setColumnCount(2)
@@ -263,12 +264,13 @@ class AiConsultDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         self.snapshot_tree.setColumnWidth(1, 168)
         self.snapshot_tree.setStyleSheet(
-            f"QTreeWidget {{ background: #FFFFFF; color: {INK};"
-            f" border: 1px solid {LINE}; border-radius: 6px; font-size: 14px; }}"
+            "QTreeWidget { background:palette(base); color:palette(text);"
+            " alternate-background-color:palette(alternate-base);"
+            " border:1px solid palette(mid); border-radius:6px; font-size:14px; }"
             "QTreeWidget::item { padding: 5px 4px; }"
-            "QTreeWidget::item:selected { background: #E8F0F6; color: #161B22; }"
-            f"QHeaderView::section {{ background: {WHITE}; color: {MUTE};"
-            f" padding: 6px 8px; border: 0px; border-bottom: 1px solid {LINE};"
+            "QTreeWidget::item:selected { background:palette(highlight); color:palette(highlighted-text); }"
+            "QHeaderView::section { background:palette(alternate-base); color:palette(placeholder-text);"
+            " padding:6px 8px; border:0px; border-bottom:1px solid palette(mid);"
             " font-size: 12px; font-weight: 600; }"
         )
         left.addWidget(self.snapshot_tree, stretch=1)
@@ -280,19 +282,19 @@ class AiConsultDialog(QDialog):
         right = QVBoxLayout()
         right_widget = self._wrap_vbox(right)
         right_title = QLabel("与 AI 的调整对话")
-        right_title.setStyleSheet(f"font-weight:600;color:{INK};")
+        right_title.setStyleSheet("font-weight:600;color:palette(window-text);")
         right.addWidget(right_title)
         right_hint = QLabel("你的话在右侧。顾问按块回复，需要你拍板的问题会单独标出。")
         right_hint.setWordWrap(True)
-        right_hint.setStyleSheet(f"color:{MUTE};font-size:12px;")
+        right_hint.setStyleSheet("color:palette(placeholder-text);font-size:12px;")
         right.addWidget(right_hint)
         self.chat_view = QTextBrowser()
         self.chat_view.setOpenExternalLinks(False)
         self.chat_view.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.chat_view.setStyleSheet(
-            f"QTextBrowser {{ background:#FFFFFF; color:{INK}; "
-            f"border:1px solid {LINE}; border-radius:10px; padding:12px 14px; "
+            "QTextBrowser { background:palette(base); color:palette(text); "
+            "border:1px solid palette(mid); border-radius:10px; padding:12px 14px; "
             "font-size:14px; }"
         )
         self.chat_view.document().setDocumentMargin(8)
@@ -302,7 +304,7 @@ class AiConsultDialog(QDialog):
         composer.setObjectName("consultComposer")
         composer.setStyleSheet(
             "QFrame#consultComposer {"
-            f"background:#FFFFFF; border:1px solid {LINE}; border-radius:18px;"
+            "background:palette(base); border:1px solid palette(mid); border-radius:18px;"
             "}"
         )
         input_row = QHBoxLayout(composer)
@@ -313,7 +315,7 @@ class AiConsultDialog(QDialog):
             "继续调整，例如：实验报告和代码放一起；先不要动大二下")
         self.input_edit.setStyleSheet(
             "QLineEdit { border:none; background:transparent;"
-            f"padding:6px 4px; font-size:14px; color:{INK}; }}"
+            "padding:6px 4px; font-size:14px; color:palette(text); }"
         )
         self.input_edit.returnPressed.connect(self.send_message)
         input_row.addWidget(self.input_edit, stretch=1)
@@ -322,11 +324,12 @@ class AiConsultDialog(QDialog):
         self.btn_send.setToolTip("发送这轮调整")
         self.btn_send.setStyleSheet(
             "QPushButton {"
-            f"background:{STAMP}; color:{WHITE}; border:none; border-radius:15px;"
+            "background:palette(link); color:palette(bright-text); border:1px solid palette(link); border-radius:15px;"
             "padding:6px 16px; min-height:32px; font-weight:650;"
             "}"
-            "QPushButton:hover { background:#1B466C; }"
-            "QPushButton:disabled { background:#D6DEE6; color:#6B7280; }"
+            "QPushButton:enabled:hover, QPushButton:enabled:focus { border-color:palette(bright-text); }"
+            "QPushButton:disabled { background:palette(alternate-base); color:palette(placeholder-text);"
+            " border-color:palette(mid); }"
         )
         self.btn_send.clicked.connect(self.send_message)
         input_row.addWidget(self.btn_send)
@@ -337,7 +340,7 @@ class AiConsultDialog(QDialog):
 
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color:#64748B;font-size:12px;")
+        self.status.setStyleSheet("color:palette(placeholder-text);font-size:12px;")
         outer.addWidget(self.status)
 
         bottom = QHBoxLayout()
@@ -460,7 +463,7 @@ class AiConsultDialog(QDialog):
         outer.setContentsMargins(14, 12, 14, 12)
         outer.setSpacing(8)
         self.setObjectName("folderAiSidebar")
-        self.setStyleSheet(f"QDialog#folderAiSidebar {{ background:{WHITE}; }}")
+        self.setStyleSheet("QDialog#folderAiSidebar { background:palette(base); }")
 
         header = QHBoxLayout()
         header.setSpacing(8)
@@ -468,16 +471,16 @@ class AiConsultDialog(QDialog):
         mark.setFixedSize(28, 28)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         mark.setStyleSheet(
-            f"background:{STAMP}; color:{WHITE}; border-radius:14px;"
+            "background:palette(link); color:palette(bright-text); border-radius:14px;"
             "font-size:11px; font-weight:700;"
         )
         header.addWidget(mark)
         titles = QVBoxLayout()
         titles.setSpacing(0)
         title = QLabel("AI 管家")
-        title.setStyleSheet(f"color:{INK}; font-size:15px; font-weight:700;")
+        title.setStyleSheet("color:palette(window-text); font-size:15px; font-weight:700;")
         subtitle = QLabel(self.folder_name)
-        subtitle.setStyleSheet(f"color:{MUTE}; font-size:12px;")
+        subtitle.setStyleSheet("color:palette(placeholder-text); font-size:12px;")
         titles.addWidget(title)
         titles.addWidget(subtitle)
         header.addLayout(titles, stretch=1)
@@ -490,10 +493,11 @@ class AiConsultDialog(QDialog):
         self.btn_close.setToolTip("收起右侧对话，分类预览留在左边")
         self.btn_close.clicked.connect(self.sidebar_close_requested.emit)
         flat = (
-            "QPushButton { background:transparent; color:#4A5560; border:none;"
+            "QPushButton { background:transparent; color:palette(button-text); border:none;"
             "padding:4px 8px; min-height:28px; font-weight:500; }"
-            "QPushButton:hover { background:#EEF1F4; border-radius:8px; }"
-            "QPushButton:disabled { color:#94A3B8; }"
+            "QPushButton:hover, QPushButton:focus { background:palette(highlight);"
+            "color:palette(highlighted-text); border-radius:8px; }"
+            "QPushButton:disabled { color:palette(placeholder-text); }"
         )
         self.btn_restart.setStyleSheet(flat)
         self.btn_close.setStyleSheet(flat)
@@ -506,7 +510,7 @@ class AiConsultDialog(QDialog):
         self.chat_view.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.chat_view.setStyleSheet(
-            f"QTextBrowser {{ background:{WHITE}; color:{INK};"
+            "QTextBrowser { background:palette(base); color:palette(text);"
             "border:none; padding:4px 0; font-size:14px; }"
         )
         self.chat_view.document().setDocumentMargin(4)
@@ -514,7 +518,7 @@ class AiConsultDialog(QDialog):
 
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        self.status.setStyleSheet(f"color:{MUTE}; font-size:12px;")
+        self.status.setStyleSheet("color:palette(placeholder-text); font-size:12px;")
         outer.addWidget(self.status)
         outer.addWidget(self.btn_configure_ai, alignment=Qt.AlignmentFlag.AlignRight)
 
@@ -522,7 +526,7 @@ class AiConsultDialog(QDialog):
         composer.setObjectName("folderAiComposer")
         composer.setStyleSheet(
             "QFrame#folderAiComposer {"
-            f"background:{WHITE}; border:1px solid {LINE}; border-radius:22px;"
+            "background:palette(base); border:1px solid palette(mid); border-radius:22px;"
             "}"
         )
         input_row = QHBoxLayout(composer)
@@ -532,7 +536,7 @@ class AiConsultDialog(QDialog):
         self.input_edit.setPlaceholderText("说说这个文件夹要怎么分…")
         self.input_edit.setStyleSheet(
             "QLineEdit { border:none; background:transparent;"
-            f"padding:6px 2px; font-size:14px; color:{INK}; }}"
+            "padding:6px 2px; font-size:14px; color:palette(text); }"
         )
         self.input_edit.returnPressed.connect(self.send_message)
         input_row.addWidget(self.input_edit, stretch=1)
@@ -542,12 +546,13 @@ class AiConsultDialog(QDialog):
         self.btn_send.setToolTip("发送")
         self.btn_send.setStyleSheet(
             "QPushButton {"
-            f"background:{STAMP}; color:{WHITE}; border:none; border-radius:18px;"
+            "background:palette(link); color:palette(bright-text); border:1px solid palette(link); border-radius:18px;"
             "padding:0; min-width:36px; max-width:36px; min-height:36px; max-height:36px;"
             "font-size:16px; font-weight:700;"
             "}"
-            "QPushButton:hover { background:#1B466C; }"
-            "QPushButton:disabled { background:#D6DEE6; color:#6B7280; }"
+            "QPushButton:enabled:hover, QPushButton:enabled:focus { border-color:palette(bright-text); }"
+            "QPushButton:disabled { background:palette(alternate-base); color:palette(placeholder-text);"
+            " border-color:palette(mid); }"
         )
         self.btn_send.clicked.connect(self._on_send_clicked)
         input_row.addWidget(self.btn_send)
@@ -868,6 +873,20 @@ class AiConsultDialog(QDialog):
         self.chat_view.moveCursor(QTextCursor.MoveOperation.End)
         bar = self.chat_view.verticalScrollBar()
         bar.setValue(bar.maximum())
+
+    def _refresh_chat_theme(self):
+        # QTextBrowser 的 HTML 颜色不会跟随调色板。仅从原消息刷新，保留阅读位置和选区。
+        view = self.chat_view
+        cursor = view.textCursor()
+        anchor, position = cursor.anchor(), cursor.position()
+        bar = view.verticalScrollBar()
+        scroll, at_end = bar.value(), bar.value() == bar.maximum()
+        self._render_chat()
+        cursor = view.textCursor()
+        cursor.setPosition(anchor)
+        cursor.setPosition(position, QTextCursor.MoveMode.KeepAnchor)
+        view.setTextCursor(cursor)
+        bar.setValue(bar.maximum() if at_end else scroll)
 
     def _open_quick_agent(self):
         if hasattr(self.main_window, "on_agent_quick"):

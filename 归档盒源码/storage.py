@@ -7,7 +7,10 @@
 表结构：
 - batches: 批次级元数据
 - actions:  逐项动作（执行意图先持久化，再移动，再更新结果）
-- created_dirs: 本批次创建的目录（撤销时用于清理空目录）
+- created_dirs: 只有本次独占创建成功的目录。旧版本整表读取这张表做清理，
+  所以用户原来就有的目录不能写在这里。
+- dir_notes: 原来就有的目录，只给当前版本说明「已保留」。旧版本不读这张表。
+  旧的 created_dirs 行没有身份时，不能凭路径猜测归属。
 """
 
 from __future__ import annotations
@@ -26,6 +29,16 @@ from utils import win_long_path, strip_long_prefix
 
 
 DB_FILENAME = "history.db"
+
+
+def _optional_int(value):
+    """SQLite 里的身份字段。空串、NULL 或无法解析时视为「没有身份」。"""
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 # action.status 常量
 STATUS_PLANNED = "planned"          # 已写入意图，尚未执行
@@ -48,6 +61,7 @@ BATCH_RECOVERED_PARTIAL = "recovered_partial"  # 中断恢复后仍有不确定�
 BATCH_UNDONE = "undone"
 BATCH_PARTIAL_UNDONE = "partial_undone"
 BATCH_PARTIAL_FAILED_UNDONE = "partial_failed_undone"
+BATCH_UNDO_NEEDS_CHECK = "undo_needs_check"
 # V1.7：冲突批次经用户确认「已人工处理」后的终态——不再每次打开都询问
 BATCH_CONFLICT_ACK = "conflict_acknowledged"
 
@@ -55,6 +69,7 @@ BATCH_CONFLICT_ACK = "conflict_acknowledged"
 BATCH_PENDING_STATUSES = (
     BATCH_PLANNING, BATCH_EXECUTING, BATCH_PARTIAL, BATCH_CANCELLED,
     BATCH_RECOVERED_PARTIAL, BATCH_PARTIAL_UNDONE, BATCH_PARTIAL_FAILED_UNDONE,
+    BATCH_UNDO_NEEDS_CHECK,
 )
 
 
@@ -174,6 +189,26 @@ class BatchRecord:
         """本批次中命中长期修正规则的条目数（旧批次为 0）。"""
         return sum(1 for a in self.actions
                    if a.classification_source == "长期规则")
+
+
+@dataclass
+class CreatedDirRecord:
+    """一条目录归属记录。
+
+    purpose=organize 才是本次独占创建、允许在撤销时考虑清理的目录。
+    preexisting 是整理时已经存在的目录，只为了向用户说明「原来就有，已保留」。
+    dev/ino 为空（旧库，或身份读失败）时，不能凭路径删除。
+    """
+    rel_path: str
+    dev: Optional[int] = None
+    ino: Optional[int] = None
+    birth_ns: Optional[int] = None
+    volume_id: str = ""
+    purpose: str = ""
+
+    @property
+    def has_identity(self) -> bool:
+        return self.dev is not None and self.ino not in (None, 0)
 
 
 class Storage:
@@ -297,6 +332,11 @@ class Storage:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 batch_id INTEGER NOT NULL,
                 rel_path TEXT NOT NULL,
+                dev INTEGER,
+                ino TEXT,
+                birth_ns TEXT,
+                volume_id TEXT DEFAULT '',
+                purpose TEXT DEFAULT '',
                 FOREIGN KEY(batch_id) REFERENCES batches(id)
             );
         """)
@@ -321,6 +361,70 @@ class Storage:
             if col not in act_cols:
                 self.conn.execute(
                     f"ALTER TABLE actions ADD COLUMN {col} TEXT DEFAULT ''")
+        # 目录身份：旧库只有 batch_id + rel_path。只加列，不改旧行的路径，
+        # 也不根据路径回填归属。缺身份的旧行在撤销时保留目录。
+        dir_cols = {row[1] for row in self.conn.execute(
+            "PRAGMA table_info(created_dirs)")}
+        for col, decl in (
+            ("dev", "INTEGER"),
+            ("ino", "TEXT"),
+            ("birth_ns", "TEXT"),
+            ("volume_id", "TEXT DEFAULT ''"),
+            ("purpose", "TEXT DEFAULT ''"),
+        ):
+            if col not in dir_cols:
+                self.conn.execute(
+                    f"ALTER TABLE created_dirs ADD COLUMN {col} {decl}")
+        # 用户原来就有的目录单独存放。旧版只 SELECT created_dirs，
+        # 不会把这些说明当成自己创建的目录拿去清理。
+        # 不设外键。很老的历史库里批次表主键不叫 id，外键会让打开时被当成损坏。
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS dir_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id INTEGER NOT NULL,
+                rel_path TEXT NOT NULL,
+                dev INTEGER,
+                ino TEXT,
+                birth_ns TEXT,
+                volume_id TEXT DEFAULT '',
+                purpose TEXT DEFAULT 'preexisting'
+            )
+        """)
+        note_cols = {row[1] for row in self.conn.execute(
+            "PRAGMA table_info(dir_notes)")}
+        for col, decl in (
+            ("dev", "INTEGER"),
+            ("ino", "TEXT"),
+            ("birth_ns", "TEXT"),
+            ("volume_id", "TEXT DEFAULT ''"),
+            ("purpose", "TEXT DEFAULT 'preexisting'"),
+        ):
+            if col not in note_cols:
+                self.conn.execute(
+                    f"ALTER TABLE dir_notes ADD COLUMN {col} {decl}")
+        # 批次表没有 id 时，created_dirs 的外键对不上，不能在打开时改这张表，
+        # 否则整库会被当成损坏。这种旧库本来也没有「原来就有」的新记录。
+        if "id" in cols:
+            self.conn.execute("SAVEPOINT dir_note_move")
+            try:
+                self.conn.execute("""
+                    INSERT INTO dir_notes(batch_id, rel_path, dev, ino, birth_ns,
+                                          volume_id, purpose)
+                    SELECT c.batch_id, c.rel_path, c.dev, c.ino, c.birth_ns,
+                           c.volume_id, 'preexisting'
+                    FROM created_dirs c
+                    WHERE c.purpose = 'preexisting'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dir_notes n
+                          WHERE n.batch_id = c.batch_id AND n.rel_path = c.rel_path
+                            AND n.purpose = 'preexisting')
+                """)
+                self.conn.execute(
+                    "DELETE FROM created_dirs WHERE purpose = 'preexisting'")
+                self.conn.execute("RELEASE dir_note_move")
+            except sqlite3.DatabaseError:
+                self.conn.execute("ROLLBACK TO dir_note_move")
+                self.conn.execute("RELEASE dir_note_move")
         self.conn.commit()
 
     # ============== 批次操作 ==============
@@ -350,7 +454,8 @@ class Storage:
         self.conn.commit()
         return batch_id
 
-    def update_batch_status(self, batch_id: int, status: str, finished_at: bool = False):
+    def update_batch_status(self, batch_id: int, status: str, finished_at: bool = False,
+                            commit: bool = True):
         sql = "UPDATE batches SET status = ?"
         params = [status]
         if finished_at:
@@ -359,7 +464,35 @@ class Storage:
         sql += " WHERE id = ?"
         params.append(batch_id)
         self.conn.execute(sql, params)
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
+
+    def begin_undo(self, batch_id: int, previous_status: str) -> bool:
+        """移动之前先写入待核对状态，防止中断后直接再次移动。"""
+        with self.conn:
+            cur = self.conn.execute(
+                "UPDATE batches SET status = ? WHERE id = ? AND status = ?",
+                (BATCH_UNDO_NEEDS_CHECK, batch_id, previous_status),
+            )
+            return cur.rowcount == 1
+
+    def commit_batch_outcome(self, batch_id: int, status: str, summary: str,
+                             finished_at: bool = False) -> None:
+        """批次状态和摘要同一次提交。任一步失败则整段回滚，不留下半截「已撤销」。"""
+        try:
+            self.update_batch_status(
+                batch_id, status, finished_at=finished_at, commit=False)
+            self.conn.execute(
+                "UPDATE batches SET summary = ? WHERE id = ?",
+                (summary, batch_id),
+            )
+            self.conn.commit()
+        except Exception:
+            try:
+                self.conn.rollback()
+            except Exception:
+                pass
+            raise
 
     def get_batch(self, batch_id: int) -> Optional[BatchRecord]:
         cur = self.conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,))
@@ -563,11 +696,21 @@ class Storage:
         单条更新仍走 update_action（便于统一拦截/测试写库失败），只是不提交；
         最后一次性 commit。
         """
-        for action_index, status, error in updates:
-            self.update_action(batch_id, action_index, status,
-                               error=error or "", commit=False)
-        if commit:
-            self.conn.commit()
+        try:
+            for action_index, status, error in updates:
+                self.update_action(batch_id, action_index, status,
+                                   error=error or "", commit=False)
+            if commit:
+                self.conn.commit()
+        except Exception:
+            # 中途失败时不能把已经改过的前几条留在连接上，
+            # 否则后面提交批次状态会把它们一起写进去。
+            if commit:
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass
+            raise
 
     def get_actions(self, batch_id: int) -> List[ActionRecord]:
         cur = self.conn.execute(
@@ -640,19 +783,89 @@ class Storage:
 
     # ============== 创建的目录 ==============
 
-    def record_created_dir(self, batch_id: int, rel_path: str):
+    def _dir_identity_values(self, batch_id: int, rel_path: str,
+                             dev, ino, birth_ns, volume_id: str, purpose: str):
+        return (batch_id, rel_path,
+                None if dev is None else int(dev),
+                None if ino is None else str(int(ino)),
+                None if birth_ns is None else str(int(birth_ns)),
+                volume_id or "",
+                purpose or "")
+
+    def record_created_dir(self, batch_id: int, rel_path: str,
+                           dev: Optional[int] = None, ino: Optional[int] = None,
+                           birth_ns: Optional[int] = None, volume_id: str = "",
+                           purpose: str = "organize"):
+        """登记目录归属。不带 dev/ino 的调用不能在撤销时被当成可清理目录。
+
+        原来就有的目录写入 dir_notes。created_dirs 只留本次独占创建的目录，
+        旧版本整表读取时不会把用户目录当成可清理目录。
+        """
+        values = self._dir_identity_values(
+            batch_id, rel_path, dev, ino, birth_ns, volume_id, purpose)
+        if (purpose or "") == "preexisting":
+            self.conn.execute(
+                "INSERT INTO dir_notes(batch_id, rel_path, dev, ino, birth_ns, "
+                "volume_id, purpose) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                values,
+            )
+        else:
+            self.conn.execute(
+                "INSERT INTO created_dirs(batch_id, rel_path, dev, ino, birth_ns, "
+                "volume_id, purpose) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                values,
+            )
+        self.conn.commit()
+
+    def delete_created_dir(self, batch_id: int, rel_path: str) -> None:
+        """删掉一条归属记录（创建已回滚时用）。不删除磁盘上的目录。"""
         self.conn.execute(
-            "INSERT INTO created_dirs(batch_id, rel_path) VALUES(?, ?)",
+            "DELETE FROM created_dirs WHERE batch_id = ? AND rel_path = ?",
+            (batch_id, rel_path),
+        )
+        self.conn.execute(
+            "DELETE FROM dir_notes WHERE batch_id = ? AND rel_path = ?",
             (batch_id, rel_path),
         )
         self.conn.commit()
 
     def get_created_dirs(self, batch_id: int) -> List[str]:
+        """本次整理创建的目录，以及还没有用途字段的旧记录。
+
+        原来就有的目录在 dir_notes，不在这份名单里。
+        """
         cur = self.conn.execute(
-            "SELECT rel_path FROM created_dirs WHERE batch_id = ? ORDER BY id ASC",
+            "SELECT rel_path FROM created_dirs WHERE batch_id = ? "
+            "AND (purpose IS NULL OR purpose = '' OR purpose = 'organize') "
+            "ORDER BY id ASC",
             (batch_id,),
         )
         return [row[0] for row in cur.fetchall()]
+
+    def _records_from_dir_table(self, table: str, batch_id: int) -> List[CreatedDirRecord]:
+        if table not in ("created_dirs", "dir_notes"):
+            raise ValueError(table)
+        cur = self.conn.execute(
+            "SELECT rel_path, dev, ino, birth_ns, volume_id, purpose "
+            f"FROM {table} WHERE batch_id = ? ORDER BY id ASC",
+            (batch_id,),
+        )
+        records = []
+        for rel, dev, ino, birth, volume, purpose in cur.fetchall():
+            records.append(CreatedDirRecord(
+                rel_path=rel,
+                dev=_optional_int(dev),
+                ino=_optional_int(ino),
+                birth_ns=_optional_int(birth),
+                volume_id=volume or "",
+                purpose=purpose or "",
+            ))
+        return records
+
+    def get_created_dir_records(self, batch_id: int) -> List[CreatedDirRecord]:
+        """整理创建的目录，加上原来就有、只用于说明的目录。"""
+        return (self._records_from_dir_table("created_dirs", batch_id)
+                + self._records_from_dir_table("dir_notes", batch_id))
 
     # ============== 通用 ==============
 

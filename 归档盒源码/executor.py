@@ -23,6 +23,7 @@ import errno
 import hashlib
 import os
 import shutil
+import sqlite3
 import stat
 import sys
 import threading
@@ -31,22 +32,25 @@ from typing import Callable, List, Optional
 
 from planner import (ACTION_KEEP, ACTION_PACKAGE, OrganizePlan, PlanItem,
                       plan_action_kind, plan_target_base)
-from double_root import validate_destination
+from double_root import _is_link_like, validate_destination
+from volume_identity import probe_volume
 from scanner import _is_junction
 from storage import (
-    Storage, BatchRecord, ActionRecord,
+    Storage, BatchRecord, ActionRecord, CreatedDirRecord,
     STATUS_PLANNED, STATUS_MOVED, STATUS_FAILED, STATUS_SKIPPED,
     STATUS_CANCELLED, STATUS_UNDONE, STATUS_CONFLICT, STATUS_PAUSED,
     BATCH_PLANNING, BATCH_EXECUTING, BATCH_DONE, BATCH_PARTIAL,
     BATCH_CANCELLED, BATCH_CANCELLED_CLEAN, BATCH_RECOVERED_PARTIAL,
     BATCH_UNDONE, BATCH_PARTIAL_UNDONE, BATCH_PARTIAL_FAILED_UNDONE,
-    BATCH_PENDING_STATUSES,
+    BATCH_PENDING_STATUSES, BATCH_UNDO_NEEDS_CHECK,
 )
 from safe_root import affected_reason, unsafe_root_reason
 from utils import sha256_file, win_long_path, strip_long_prefix
 
 # 执行/撤销期间把状态写库的缓冲大小：同一批次批量写入，避免每项两次 commit。
 _DB_FLUSH_EVERY = 20
+# 同一进程里卷 UUID 不会变。按设备号缓存，避免每个目录都再调一次 diskutil。
+_VOLUME_ID_BY_DEV: dict[int, str] = {}
 
 
 # ======================== 结果数据类 ========================
@@ -91,6 +95,7 @@ class UndoResult:
     # 用户中途停止：已恢复的留下，未处理的仍是 moved，批次不能标成 undone
     was_cancelled: bool = False
     remaining: int = 0
+    needs_reconciliation: bool = False
 
     @property
     def is_complete(self) -> bool:
@@ -103,6 +108,8 @@ class UndoResult:
     def summary(self) -> str:
         if self.refused:
             return "撤销未执行（已拒绝）"
+        if self.needs_reconciliation:
+            return f"撤销记录待核对：已放回 {self.restored} 项"
         if self.was_cancelled:
             total = self.restored + self.remaining
             return (f"已停止：恢复 {self.restored}/{total}，"
@@ -122,6 +129,7 @@ class RecoverResult:
     batch_id: int = 0
     batch_status_after: str = ""
     report: List[str] = field(default_factory=list)
+    undo_check_message: str = ""
 
     def summary(self) -> str:
         labels = {
@@ -133,6 +141,7 @@ class RecoverResult:
             BATCH_UNDONE: "已撤销",
             BATCH_PARTIAL_UNDONE: "部分撤销",
             BATCH_PARTIAL_FAILED_UNDONE: "部分撤销（有失败）",
+            BATCH_UNDO_NEEDS_CHECK: "撤销记录待核对",
         }
         parts = [f"核对批次 #{self.batch_id}"]
         if self.recovered_moved: parts.append(f"补记已移动 {self.recovered_moved}")
@@ -309,19 +318,17 @@ def execute_plan(
             progress_cb(idx + 1, len(selected_items), item.file.rel_path)
 
         if package:
-            if not os.path.isdir(win_long_path(target_dir)):
-                try:
-                    for rel_dir in _makedirs_tracked(target_root, target_dir):
-                        if rel_dir not in created_dirs:
-                            storage.record_created_dir(result.batch_id, rel_dir)
-                            created_dirs.add(rel_dir)
-                except OSError as e:
-                    _record(idx, STATUS_FAILED, error=f"创建目录失败：{e}")
-                    result.failed += 1
-                    result.errors.append(
-                        f"失败（创建目标目录）：{item.file.rel_path} → "
-                        f"{item.target_rel_path}：{e}")
-                    continue
+            err, db_failed = _ensure_organize_dirs(
+                storage, result.batch_id, target_root, target_dir, created_dirs)
+            if db_failed:
+                db_write_failed = True
+            if err:
+                _record(idx, STATUS_FAILED, error=err)
+                result.failed += 1
+                result.errors.append(
+                    f"失败（创建目标目录）：{item.file.rel_path} → "
+                    f"{item.target_rel_path}：{err}")
+                continue
             if double_root:
                 moved_ok, move_err, is_conflict = _move_package_between_roots(
                     src_path, target_path, root, target_root)
@@ -379,20 +386,19 @@ def execute_plan(
                 f"{item.target_rel_path}")
             continue
 
-        # ---- 创建目标目录（记录每一级新建目录，撤销时才能清干净）----
-        if not os.path.isdir(win_long_path(target_dir)):
-            try:
-                for rel_dir in _makedirs_tracked(target_root, target_dir):
-                    if rel_dir not in created_dirs:
-                        storage.record_created_dir(result.batch_id, rel_dir)
-                        created_dirs.add(rel_dir)
-            except OSError as e:
-                _record(idx, STATUS_FAILED, error=f"创建目录失败：{e}")
-                result.failed += 1
-                result.errors.append(
-                    f"失败（创建目标目录）：{item.file.rel_path} → "
-                    f"{item.target_rel_path}：{e}")
-                continue
+        # 只把本次独占创建成功的目录登记为可清理目录。原来就有的、
+        # 以及其他程序抢先创建的，只记成 preexisting，撤销时不删。
+        err, db_failed = _ensure_organize_dirs(
+            storage, result.batch_id, target_root, target_dir, created_dirs)
+        if db_failed:
+            db_write_failed = True
+        if err:
+            _record(idx, STATUS_FAILED, error=err)
+            result.failed += 1
+            result.errors.append(
+                f"失败（创建目标目录）：{item.file.rel_path} → "
+                f"{item.target_rel_path}：{err}")
+            continue
 
         # ---- 移动（不覆盖：复制到临时名 → 独占创建目标 → 原子替换 → 删源）----
         # 同卷优先一次「目标存在就失败」的重命名（renamex_np RENAME_EXCL）；
@@ -479,6 +485,13 @@ def undo_latest_batch(
     double_root = (os.path.normcase(target_base)
                    != os.path.normcase(root))
 
+    if undo_needs_check(batch):
+        result.refused = True
+        result.needs_reconciliation = True
+        result.errors_list.append(
+            "这批撤销记录尚待核对。请在操作历史选中本批，点击「核对恢复」。")
+        return result
+
     # ---- 拒绝条件 1：批次本身状态未确定（还在 planning/executing）----
     if batch.status in (BATCH_PLANNING, BATCH_EXECUTING):
         result.refused = True
@@ -503,6 +516,19 @@ def undo_latest_batch(
             + "\n请先「核对恢复」或人工处理这些条目，再执行撤销。")
         return result
 
+    target_root_identity = None
+    if double_root:
+        root_problem = _target_root_blocks_undo(target_base)
+        if root_problem:
+            result.refused = True
+            result.errors_list.append(root_problem)
+            return result
+        target_root_identity = _real_dir_identity(target_base)
+        if target_root_identity is None:
+            result.refused = True
+            result.errors_list.append("目标文件夹无法确认，已停止撤销。")
+            return result
+
     db_write_failed = False
     recoverables = [a for a in actions if a.status in (STATUS_MOVED, STATUS_CONFLICT)]
     if only_action_indexes is not None:
@@ -522,7 +548,23 @@ def undo_latest_batch(
                 "勾选的记录里没有还能放回原位置的文件。"
                 "只能撤销状态为「已移动」或「冲突」的项。")
             return result
+    if not recoverables:
+        result.errors_list.append("没有需要放回的文件。")
+        return result
+
+    try:
+        if not storage.begin_undo(batch.batch_id, batch.status):
+            result.refused = True
+            result.errors_list.append("批次状态已改变，请刷新操作历史后重试。")
+            return result
+    except Exception as exc:
+        result.errors += 1
+        result.errors_list.append(f"无法登记撤销，文件没有移动：{exc}")
+        return result
+
     pending_updates: List[tuple] = []
+    restored_targets: List[str] = []
+    announced_sources: set[str] = set()
 
     def _flush_undo(force: bool = False) -> None:
         nonlocal db_write_failed
@@ -531,6 +573,9 @@ def undo_latest_batch(
         if not force and len(pending_updates) < _DB_FLUSH_EVERY:
             return
         try:
+            for index, status, _ in pending_updates:
+                if status == STATUS_UNDONE:
+                    storage.set_action_temp(batch.batch_id, index, "", commit=False)
             storage.update_actions_bulk(batch.batch_id, pending_updates)
             pending_updates.clear()
         except Exception as e:
@@ -538,6 +583,10 @@ def undo_latest_batch(
             result.errors += 1
             result.errors_list.append(f"写库失败（{len(pending_updates)} 项）：{e}")
             pending_updates.clear()
+            try:
+                storage.conn.rollback()
+            except Exception:
+                pass
 
     def _mark_conflict(action, message: str) -> None:
         pending_updates.append((action.action_index, STATUS_CONFLICT, message))
@@ -545,6 +594,8 @@ def undo_latest_batch(
         result.conflicts.append(f"{action.source_rel}：{message}")
 
     for idx, action in enumerate(recoverables):
+        if db_write_failed:
+            break
         # S3 / guia F-06：撤销可协作取消（当前文件操作完成后停止）
         if cancel_event is not None and cancel_event.is_set():
             result.was_cancelled = True
@@ -558,6 +609,11 @@ def undo_latest_batch(
 
         if progress_cb:
             progress_cb(idx + 1, len(recoverables), action.source_rel)
+
+        if double_root and _real_dir_identity(target_base) != target_root_identity:
+            result.errors += 1
+            result.errors_list.append("目标文件夹已发生变化，已停止撤销。")
+            break
 
         # ---- 边界校验：已整理文件的真实路径必须留在它的目标根内 ----
         # 防止 _已整理 等目录在撤销前被换成指向空间外的链接，
@@ -577,23 +633,15 @@ def undo_latest_batch(
                 _mark_conflict(action, "原路径已被占用，不能恢复")
                 _flush_undo()
                 continue
-            try:
-                source_dir = os.path.dirname(source_abs)
-                if source_dir:
-                    for rel_dir in _makedirs_tracked(root, source_dir):
-                        if rel_dir not in batch.created_dirs:
-                            try:
-                                storage.record_created_dir(batch.batch_id, rel_dir)
-                            except Exception:
-                                pass
-                            batch.created_dirs.append(rel_dir)
-            except OSError as e:
+            problem = _restore_source_parents(
+                root, source_abs, result, announced_sources)
+            if problem:
                 pending_updates.append(
                     (action.action_index, STATUS_CONFLICT,
-                     f"恢复失败（创建父目录）：{e}"))
+                     f"恢复失败（创建父目录）：{problem}"))
                 result.errors += 1
                 result.errors_list.append(
-                    f"恢复失败：{action.source_rel} ← 创建父目录：{e}")
+                    f"恢复失败：{action.source_rel} ← 创建父目录：{problem}")
                 _flush_undo()
                 continue
             if double_root:
@@ -618,6 +666,7 @@ def undo_latest_batch(
             pending_updates.append(
                 (action.action_index, STATUS_UNDONE, "整包文件夹已移回原处"))
             result.restored += 1
+            restored_targets.append(action.target_rel)
             _flush_undo()
             continue
 
@@ -648,24 +697,15 @@ def undo_latest_batch(
             _flush_undo()
             continue
 
-        try:
-            source_dir = os.path.dirname(source_abs)
-            if source_dir:
-                for rel_dir in _makedirs_tracked(root, source_dir):
-                    # 撤销时重建的父目录同样登记，失败时由用户自行清理
-                    if rel_dir not in batch.created_dirs:
-                        try:
-                            storage.record_created_dir(batch.batch_id, rel_dir)
-                        except Exception:
-                            pass
-                        batch.created_dirs.append(rel_dir)
-        except OSError as e:
+        problem = _restore_source_parents(
+            root, source_abs, result, announced_sources)
+        if problem:
             pending_updates.append(
                 (action.action_index, STATUS_CONFLICT,
-                 f"恢复失败（创建父目录）：{e}"))
+                 f"恢复失败（创建父目录）：{problem}"))
             result.errors += 1
             result.errors_list.append(
-                f"恢复失败：{action.source_rel} ← 创建父目录：{e}")
+                f"恢复失败：{action.source_rel} ← 创建父目录：{problem}")
             _flush_undo()
             continue
 
@@ -695,56 +735,45 @@ def undo_latest_batch(
             continue
         pending_updates.append(
             (action.action_index, STATUS_UNDONE, nd_note))
-        storage.set_action_temp(batch.batch_id, action.action_index, "")
+        result.restored += 1
+        restored_targets.append(action.target_rel)
         if nd_note:
             result.notes.append(f"{action.source_rel}：{nd_note}")
-        result.restored += 1
         _flush_undo()
 
     _flush_undo(force=True)
+    if not db_write_failed:
+        try:
+            if result.was_cancelled:
+                final_status = (BATCH_PARTIAL_UNDONE if result.restored else batch.status)
+            elif result.conflict or result.errors:
+                final_status = BATCH_PARTIAL_FAILED_UNDONE
+            else:
+                result.remaining = sum(
+                    a.status in (STATUS_MOVED, STATUS_CONFLICT)
+                    for a in storage.get_actions(batch.batch_id))
+                final_status = BATCH_PARTIAL_UNDONE if result.remaining else BATCH_UNDONE
+            scope = "按文件撤销" if result.by_file else "撤销"
+            storage.commit_batch_outcome(
+                batch.batch_id, final_status,
+                f"{scope} 恢复 {result.restored} / 冲突 {result.conflict} / 错误 {result.errors}",
+                finished_at=(not result.was_cancelled and _batch_is_finished(final_status)),
+            )
+        except Exception as exc:
+            db_write_failed = True
+            result.errors += 1
+            result.errors_list.append(f"撤销状态和摘要没能写上：{exc}")
 
-    # 清理本批次创建且当前为空的目录（含父级，直到这批文件的目标根）
-    _cleanup_empty_dirs(target_base, batch.created_dirs)
-
-    # ---- 批次最终状态（不得假成功，中途停止也不能写成 undone）----
     if db_write_failed:
-        # 写库失败的批次保持原状态（未撤销），不标记 undone
-        pass
-    elif result.was_cancelled:
-        # 停下时已恢复的保持 undone，没处理的保持 moved。
-        # 批次用 partial_undone，下次「撤销」还能继续，不写完成时间。
-        if result.restored > 0 or result.conflict > 0 or result.errors > 0:
-            storage.update_batch_status(
-                batch.batch_id, BATCH_PARTIAL_UNDONE, finished_at=False)
-    elif result.conflict == 0 and result.errors == 0 and result.restored > 0:
-        still = [
-            a for a in storage.get_actions(batch.batch_id)
-            if a.status in (STATUS_MOVED, STATUS_CONFLICT)
-        ]
-        # 按文件撤销时，没勾选的文件还在整理后的位置，批次不能标成整批已撤销。
-        if still:
-            result.remaining = len(still)
-            storage.update_batch_status(
-                batch.batch_id, BATCH_PARTIAL_UNDONE, finished_at=False)
-        else:
-            storage.update_batch_status(
-                batch.batch_id, BATCH_UNDONE, finished_at=True)
-    elif result.restored == 0 and result.conflict == 0 and result.errors == 0:
-        # 没有任何项被恢复：不标记 undone、不算完整成功，批次保持原状态
+        result.needs_reconciliation = True
         result.errors_list.append(
-            "没有恢复任何文件（可能已全部撤销过，或本批次没有可恢复的移动项），"
-            "批次保持原状态，未标记为已撤销。")
-    elif result.conflict > 0 or result.errors > 0:
-        storage.update_batch_status(batch.batch_id, BATCH_PARTIAL_FAILED_UNDONE,
-                                    finished_at=True)
-
-    scope = "按文件撤销" if result.by_file else "撤销"
-    storage.conn.execute(
-        "UPDATE batches SET summary = ? WHERE id = ?",
-        (f"{scope} 恢复 {result.restored} / 冲突 {result.conflict} / 错误 {result.errors}",
-         batch.batch_id),
-    )
-    storage.conn.commit()
+            "撤销记录没能保存完整。请在操作历史选择「核对恢复」，确认文件位置。")
+    else:
+        try:
+            _note_retained_dirs(storage, batch.batch_id, target_base,
+                                restored_targets, result.notes)
+        except (OSError, sqlite3.DatabaseError):
+            result.notes.append("暂时无法读取目录记录，空目录已保留。")
 
     return result
 
@@ -762,6 +791,127 @@ def undo_selected_actions(
         cancel_event=cancel_event,
         only_action_indexes=set(action_indexes or []),
     )
+
+
+def undo_needs_check(batch: Optional[BatchRecord]) -> bool:
+    status = getattr(batch, "status", "")
+    if status == BATCH_UNDO_NEEDS_CHECK:
+        return True
+    # 兼容旧版本已经放回全部文件，却没能将批次标为已撤销的记录。
+    actions = getattr(batch, "actions", ())
+    return (status == BATCH_PARTIAL_FAILED_UNDONE
+            and any(a.status == STATUS_UNDONE for a in actions)
+            and all(a.status in (STATUS_UNDONE, STATUS_FAILED, STATUS_SKIPPED,
+                                 STATUS_CANCELLED) for a in actions))
+
+
+def _undo_disk_state(root: str, target_base: str, action: ActionRecord) -> str:
+    """只以可信路径上实际存在的文件内容和另一端确实缺失为证据。"""
+    paths = []
+    for base, rel in ((root, action.source_rel), (target_base, action.target_rel)):
+        if (not rel or os.path.isabs(rel) or os.path.splitdrive(rel)[0]
+                or ".." in rel.split(os.sep)):
+            return "unclear"
+        path = os.path.join(base, rel)
+        if (_hop_untrusted(base, path) or not _is_within_root(path, base)
+                or not os.path.isdir(win_long_path(base))):
+            return "unclear"
+        paths.append(path)
+
+    def snapshot(path: str) -> str:
+        try:
+            st = os.lstat(win_long_path(path))
+        except FileNotFoundError:
+            return "absent"
+        except OSError:
+            return "unknown"
+        if _action_is_package(action):
+            # 整包没有内容摘要。只有此前已提交的撤销状态可参与确认。
+            if action.status == STATUS_UNDONE and stat.S_ISDIR(st.st_mode):
+                return "recorded_directory"
+            return "unknown"
+        if (stat.S_ISREG(st.st_mode) and action.source_sha256
+                and sha256_file(path) == action.source_sha256):
+            return "same_file"
+        return "unknown"
+
+    src, tgt = map(snapshot, paths)
+    if src in ("same_file", "recorded_directory") and tgt == "absent":
+        return "restored"
+    if tgt == "same_file" and src == "absent":
+        return "organized"
+    return "unclear"
+
+
+def _reconcile_incomplete_undo(storage: Storage, batch: BatchRecord, root: str,
+                               target_base: str, result: RecoverResult,
+                               progress_cb: Optional[Callable[[int, int, str], None]],
+                               cancel_event: Optional[threading.Event]) -> None:
+    """确认上次撤销的落点，只修补历史。情况不明时保留待核对状态。"""
+    result.batch_status_after = batch.status
+
+    def finish(message: str) -> None:
+        result.undo_check_message = message
+        result.report.append(message)
+
+    roots = tuple(dict.fromkeys((root, target_base)))
+    root_id = [_real_dir_identity(path) for path in roots]
+    if any(i is None for i in root_id):
+        finish("来源或目标文件夹无法确认。请接回原位置后重新核对。")
+        return
+    if any(a.status in (STATUS_PLANNED, STATUS_PAUSED) for a in batch.actions):
+        finish("批次仍有状态不明确的整理项目，请先人工核对这些文件。")
+        return
+    relevant = [a for a in batch.actions
+                if a.status in (STATUS_MOVED, STATUS_CONFLICT, STATUS_UNDONE)]
+    if not relevant:
+        finish("当前记录缺少足够的撤销信息，请对照历史和磁盘位置。")
+        return
+
+    classified = []
+    for index, action in enumerate(relevant, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            finish("已停止核对，批次记录保持原状。")
+            return
+        if progress_cb:
+            progress_cb(index, len(relevant), action.source_rel)
+        state = _undo_disk_state(root, target_base, action)
+        classified.append((action, state))
+    if cancel_event is not None and cancel_event.is_set():
+        finish("已停止核对，批次记录保持原状。")
+        return
+    if root_id != [_real_dir_identity(path) for path in roots]:
+        finish("核对时来源或目标文件夹已发生变化，请重新核对。")
+        return
+
+    unclear = [a.source_rel for a, state in classified if state == "unclear"]
+    if unclear:
+        result.paused = len(unclear)
+        finish("这些项目无法确认位置或内容，核对后可以重试：\n"
+               + "\n".join(unclear[:10]))
+        return
+    organized = [a for a, state in classified if state == "organized"]
+    final_status = BATCH_PARTIAL_UNDONE if organized else BATCH_UNDONE
+    summary = ("还有文件留在整理后的位置，可以继续撤销。" if organized
+               else "文件已在原位置，撤销记录已核对。")
+    try:
+        for action, state in classified:
+            status = STATUS_UNDONE if state == "restored" else STATUS_MOVED
+            if status == STATUS_UNDONE and action.temp_rel:
+                storage.set_action_temp(batch.batch_id, action.action_index, "", commit=False)
+            if action.status != status:
+                storage.update_action(
+                    batch.batch_id, action.action_index, status,
+                    error="按磁盘内容核对后补记", commit=False)
+        storage.commit_batch_outcome(
+            batch.batch_id, final_status, summary,
+            finished_at=_batch_is_finished(final_status))
+    except Exception as exc:
+        storage.conn.rollback()
+        finish(f"核对结果未能保存，可稍后重试：{exc}")
+        return
+    result.batch_status_after = final_status
+    finish(summary)
 
 
 # ======================== 中断恢复 ========================
@@ -809,10 +959,11 @@ def recover_batch(storage: Storage, batch_id: Optional[int] = None,
     if batch_id is None:
         # 找最近一个执行中/部分完成的批次
         cur = storage.conn.execute(
-            "SELECT id FROM batches WHERE status IN (?, ?, ?, ?, ?) "
+            "SELECT id FROM batches WHERE status IN (?, ?, ?, ?, ?, ?) "
             "ORDER BY id DESC LIMIT 1",
             (BATCH_PLANNING, BATCH_EXECUTING,
-             BATCH_PARTIAL, BATCH_CANCELLED, BATCH_RECOVERED_PARTIAL),
+             BATCH_PARTIAL, BATCH_CANCELLED, BATCH_RECOVERED_PARTIAL,
+             BATCH_UNDO_NEEDS_CHECK),
         )
         row = cur.fetchone()
         if not row:
@@ -834,6 +985,13 @@ def recover_batch(storage: Storage, batch_id: Optional[int] = None,
     # 双根批次的目标文件按批次记录的目标文件夹核对。
     root = os.path.abspath(storage.display_root)
     target_base = storage.batch_target_base(batch)
+    if undo_needs_check(batch):
+        _reconcile_incomplete_undo(storage, batch, root, target_base, result,
+                                   progress_cb, cancel_event)
+        return result
+    if batch.status in (BATCH_UNDONE, BATCH_PARTIAL_UNDONE, BATCH_PARTIAL_FAILED_UNDONE):
+        result.batch_status_after = batch.status
+        return result
 
     # 只处理 status ∈ {planned, cancelled} 的动作
     # 进度统计口径：待核对（planned/cancelled）动作数
@@ -1015,63 +1173,504 @@ def _is_within_root(path: str, root: str) -> bool:
     return path_key == root_key or path_key.startswith(root_key + os.sep)
 
 
-def _makedirs_tracked(root: str, target_dir: str) -> List[str]:
-    """逐级创建目录，返回本次新建的每一级相对路径（父 → 子）。
+@dataclass
+class _DirClaim:
+    """一次准备目录时看到的真实目录。purpose 决定撤销时能不能清理。"""
+    rel_path: str
+    abs_path: str
+    dev: int
+    ino: int
+    birth_ns: Optional[int]
+    volume_id: str
+    purpose: str
 
-    S3 / F-19：只记录叶子目录会让撤销后残留 `_已整理` 等父目录。
+
+def _birth_ns(st) -> Optional[int]:
+    """目录创建时间。Unix 用 birthtime；Windows 的 st_ctime 才是创建时间。
+
+    不能在 Unix 上用 st_ctime：那是元数据变更时间，放进一个文件就会变，
+    会把仍是原目录误判成「已经不是当初那个」。
     """
-    # 边界：目标目录的真实路径必须留在整理空间内，防止符号链接逃逸到空间外建目录。
-    if not _is_within_root(target_dir, root):
-        raise OSError(f"目标目录越出整理空间（符号链接逃逸）：{target_dir}")
-    root_abs = os.path.abspath(root)
-    target_abs = os.path.abspath(target_dir)
-    missing: List[str] = []
-    cur = target_abs
-    root_key = os.path.normcase(root_abs)
-    while True:
-        cur_key = os.path.normcase(cur)
-        if cur_key == root_key or not cur_key.startswith(root_key + os.sep):
-            break
-        if os.path.isdir(win_long_path(cur)):
-            break
-        missing.append(cur)
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
-    created: List[str] = []
-    for directory in reversed(missing):
-        os.makedirs(win_long_path(directory), exist_ok=True)
-        created.append(os.path.relpath(directory, root_abs))
-    return created
+    if os.name == "nt":
+        value = getattr(st, "st_ctime_ns", None)
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+    if hasattr(st, "st_birthtime_ns"):
+        try:
+            return int(st.st_birthtime_ns)
+        except (TypeError, ValueError):
+            pass
+    birth = getattr(st, "st_birthtime", None)
+    if birth is None:
+        return None
+    try:
+        return int(float(birth) * 1_000_000_000)
+    except (TypeError, ValueError):
+        return None
 
 
-def _cleanup_empty_dirs(root: str, rel_dirs) -> None:
-    """删除本批次创建、当前为空的目录，并向上回溯父目录直到根。"""
+def _volume_id_of(path: str) -> str:
+    try:
+        dev = int(os.stat(win_long_path(path)).st_dev)
+    except OSError:
+        return ""
+    cached = _VOLUME_ID_BY_DEV.get(dev)
+    if cached:
+        return cached
+    try:
+        info = probe_volume(path)
+    except Exception:
+        return ""
+    value = info.volume_id if info else ""
+    if value:
+        _VOLUME_ID_BY_DEV[dev] = value
+    return value
+
+
+def _lexical_rel(root: str, path: str) -> Optional[str]:
+    """path 相对 root 的词法路径。逃出 root 时返回 None。空串表示就是 root。"""
+    try:
+        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    except ValueError:
+        return None
+    if rel == ".":
+        return ""
+    if rel.startswith("..") or os.path.isabs(rel):
+        return None
+    if ".." in rel.split(os.sep):
+        return None
+    return rel
+
+
+def _child_paths(root: str, directory: str) -> List[str]:
+    """root 之下、直到 directory 的每一级（不含 root 自己）。"""
+    rel = _lexical_rel(root, directory)
+    if rel is None:
+        raise OSError(f"目标目录越出整理空间：{directory}")
+    if rel == "":
+        return []
+    if not _is_within_root(directory, root):
+        raise OSError(f"目标目录越出整理空间（符号链接逃逸）：{directory}")
+    cur = os.path.abspath(root)
+    paths = []
+    for part in rel.split(os.sep):
+        cur = os.path.join(cur, part)
+        paths.append(cur)
+    return paths
+
+
+def _real_dir_identity(path: str):
+    """真实目录的 (dev, ino, birth_ns)。链接、联接和其他重解析点返回 None。"""
+    if _is_link_like(path):
+        return None
+    try:
+        st = os.lstat(win_long_path(path))
+    except OSError:
+        return None
+    if getattr(st, "st_reparse_tag", 0) or not stat.S_ISDIR(st.st_mode):
+        return None
+    if not st.st_ino:
+        return None
+    return int(st.st_dev), int(st.st_ino), _birth_ns(st)
+
+
+def _hop_untrusted(root: str, path: str) -> bool:
+    """root 以下任一已存在的路径成分是符号链接、联接或其他重解析点。"""
+    rel = _lexical_rel(root, path)
+    if rel is None:
+        return True
+    if rel == "":
+        return False
+    cur = os.path.abspath(root)
+    for part in rel.split(os.sep):
+        cur = os.path.join(cur, part)
+        try:
+            exists = os.path.lexists(win_long_path(cur))
+        except OSError:
+            return True
+        if not exists:
+            return False
+        if _is_link_like(cur):
+            return True
+    return False
+
+
+def _retained_dir_reason(path: str, dev: Optional[int], ino: Optional[int],
+                    birth_ns: Optional[int]) -> str:
+    """判断这个空目录能不能删。当前系统上不调用 rmdir。
+
+    返回 unbound / changed / missing / link / nonempty / failed。
+    身份读不到，或路径已经换成另一个同名目录时，直接留下。
+    按路径删除和最后一次身份核对是两次操作，换目录、换祖先或
+    另一份历史库共用同一个目标时，没法保证删到的就是刚才那个目录。
+    没有能把删除绑到这个 inode 的能力时，返回 unbound，由调用方保留。
+    """
+    if dev is None or ino in (None, 0):
+        return "missing"
+    if _is_link_like(path):
+        return "link"
+
+    def _matches(ident) -> str:
+        if ident is None:
+            return "missing"
+        live_dev, live_ino, live_birth = ident
+        if int(live_dev) != int(dev) or int(live_ino) != int(ino):
+            return "changed"
+        if (birth_ns is not None and live_birth is not None
+                and int(live_birth) != int(birth_ns)):
+            return "changed"
+        return "ok"
+
+    state = _matches(_real_dir_identity(path))
+    if state != "ok":
+        return state
+    try:
+        if os.listdir(win_long_path(path)):
+            return "nonempty"
+    except OSError:
+        return "failed"
+    state = _matches(_real_dir_identity(path))
+    if state != "ok":
+        return state
+    return "unbound"
+
+
+def _target_root_blocks_undo(path: str) -> str:
+    """双根目标根缺失、变成链接或身份读不到时，返回停止原因。空串表示可以继续。"""
+    if not path or not os.path.lexists(win_long_path(path)):
+        return "目标文件夹现在不在了，已停止这次撤销，没有移动文件。"
+    if _is_link_like(path):
+        return ("目标文件夹现在是链接或联接，已停止这次撤销，"
+                "没有顺着链接移动文件。")
+    if _real_dir_identity(path) is None:
+        return "目标文件夹的身份现在确认不了，已停止这次撤销，没有移动文件。"
+    return ""
+
+
+def _prepare_dirs(root: str, directory: str) -> tuple[list[_DirClaim], list[_DirClaim]]:
+    """逐级准备目录。返回 (本次独占创建的, 原来就有或被别人抢先创建的)。
+
+    用 mkdir 而不是 makedirs(exist_ok=True)：别人先创建成功时这里收到
+    FileExistsError，不能把那个目录记成自己的。失败时保留目录。
+    """
+    paths = _child_paths(root, directory)
+    volume_id = _volume_id_of(root)
     root_abs = os.path.abspath(root)
-    root_key = os.path.normcase(root_abs)
-    candidates = set()
-    for rel_dir in rel_dirs:
-        candidates.add(os.path.abspath(os.path.join(root_abs, rel_dir)))
-    # 深的先删
-    for abs_dir in sorted(candidates, key=lambda p: p.count(os.sep), reverse=True):
-        cur = abs_dir
-        while True:
-            cur_key = os.path.normcase(cur)
-            if cur_key == root_key or not cur_key.startswith(root_key + os.sep):
-                break
-            if not os.path.isdir(win_long_path(cur)):
-                break
+    created: list[_DirClaim] = []
+    preexisting: list[_DirClaim] = []
+    try:
+        for path in paths:
+            rel = os.path.relpath(path, root_abs)
+            if _is_link_like(path):
+                raise OSError(f"路径经过链接或联接，没有继续创建：{path}")
+            ident = _real_dir_identity(path)
+            if ident is not None:
+                dev, ino, birth = ident
+                preexisting.append(_DirClaim(
+                    rel, path, dev, ino, birth, volume_id, "preexisting"))
+                continue
+            if os.path.lexists(win_long_path(path)):
+                raise OSError(f"目标位置已有同名文件或链接，不能当作文件夹：{path}")
             try:
-                if os.listdir(win_long_path(cur)):
-                    break
-                os.rmdir(win_long_path(cur))
-            except OSError:
-                break
-            parent = os.path.dirname(cur)
-            if parent == cur:
-                break
-            cur = parent
+                os.mkdir(win_long_path(path))
+            except FileExistsError:
+                ident = _real_dir_identity(path)
+                if ident is None:
+                    raise OSError(
+                        f"目标位置已有同名文件或链接，不能当作文件夹：{path}")
+                dev, ino, birth = ident
+                preexisting.append(_DirClaim(
+                    rel, path, dev, ino, birth, volume_id, "preexisting"))
+                continue
+            ident = _real_dir_identity(path)
+            if ident is None:
+                # 身份确认不了就不能删。目录留在原地，文件也不会移进去。
+                raise OSError(
+                    f"新建的文件夹无法确认身份：{path}。"
+                    "删除没法准确对应到这个文件夹，所以先保留。")
+            dev, ino, birth = ident
+            created.append(_DirClaim(
+                rel, path, dev, ino, birth, volume_id, "organize"))
+    except Exception as exc:
+        kept = [claim.rel_path for claim in created]
+        if kept:
+            raise OSError(
+                f"{exc}。刚建的空文件夹已保留"
+                "（删除没法准确对应到这个文件夹）："
+                + "、".join(kept)
+            ) from exc
+        raise
+    return created, preexisting
+
+
+def _ensure_organize_dirs(storage, batch_id: int, root: str, directory: str,
+                          seen: set) -> tuple[Optional[str], bool]:
+    """把目录准备好并写入归属。返回 (错误说明, 是否写库失败)。
+
+    写库失败时保留本次新建的空目录，不继续移动本项文件。
+    """
+    try:
+        created, preexisting = _prepare_dirs(root, directory)
+    except OSError as exc:
+        return f"创建目录失败：{exc}", False
+    try:
+        for claim in preexisting + created:
+            if claim.rel_path in seen:
+                continue
+            storage.record_created_dir(
+                batch_id, claim.rel_path,
+                dev=claim.dev, ino=claim.ino, birth_ns=claim.birth_ns,
+                volume_id=claim.volume_id, purpose=claim.purpose)
+            seen.add(claim.rel_path)
+    except Exception:
+        storage.conn.rollback()
+        detail = "数据库记录异常，需要进一步核对"
+        if created:
+            detail += "。新建的文件夹已保留"
+        return detail, True
+    return None, False
+
+
+def _ensure_restore_dirs(root: str, directory: str) -> List[str]:
+    """为撤销重建来源父目录。返回实际新建的相对路径，不登记为整理目录。"""
+    paths = _child_paths(root, directory)
+    root_abs = os.path.abspath(root)
+    made: List[str] = []
+    for path in paths:
+        if _is_link_like(path):
+            raise OSError(f"原位置经过链接或联接，没有重建文件夹：{path}")
+        if _real_dir_identity(path) is not None:
+            continue
+        if os.path.lexists(win_long_path(path)):
+            raise OSError(f"原位置已有同名文件或链接，不能重建文件夹：{path}")
+        try:
+            os.mkdir(win_long_path(path))
+        except FileExistsError:
+            if _real_dir_identity(path) is None:
+                raise OSError(f"原位置已有同名文件或链接，不能重建文件夹：{path}")
+            continue
+        made.append(os.path.relpath(path, root_abs))
+    return made
+
+
+def _restore_source_parents(root: str, source_abs: str, result,
+                            announced: set) -> Optional[str]:
+    """重建来源父目录。成功时把说明写入 notes，失败时返回原因。"""
+    source_dir = os.path.dirname(source_abs)
+    if not source_dir:
+        return None
+    try:
+        made = _ensure_restore_dirs(root, source_dir)
+    except OSError as exc:
+        return str(exc)
+    for rel in made:
+        if rel in announced:
+            continue
+        announced.add(rel)
+        result.notes.append(
+            f"原来的文件夹「{rel}」已经不在，已重新建立，用来放回文件。")
+    return None
+
+
+def _rel_key(rel: str) -> str:
+    text = os.path.normpath(str(rel or "").replace("\\", os.sep))
+    if text in (".", ""):
+        return ""
+    return os.path.normcase(text)
+
+
+def _ancestor_keys(target_rel: str) -> set[str]:
+    keys: set[str] = set()
+    parent = os.path.dirname(target_rel)
+    while True:
+        key = _rel_key(parent)
+        if not key:
+            break
+        keys.add(key)
+        nxt = os.path.dirname(parent)
+        if nxt == parent:
+            break
+        parent = nxt
+    return keys
+
+
+def _abs_under_root(root: str, rel: str) -> Optional[str]:
+    if os.path.isabs(rel):
+        return None
+    key = _rel_key(rel)
+    organizer = _rel_key(".organizer")
+    if (not key or key == organizer
+            or key.startswith(organizer + os.sep)):
+        return None
+    root_abs = os.path.abspath(root)
+    abs_dir = os.path.abspath(os.path.join(root_abs, rel))
+    if _lexical_rel(root_abs, abs_dir) is None:
+        return None
+    if os.path.normcase(abs_dir) == os.path.normcase(root_abs):
+        return None
+    return abs_dir
+
+
+def _same_or_under(parent_abs: str, child_abs: str) -> bool:
+    parent = os.path.normcase(os.path.abspath(parent_abs))
+    child = os.path.normcase(os.path.abspath(child_abs))
+    return child == parent or child.startswith(parent + os.sep)
+
+
+def _dir_still_needed(storage, abs_dir: str) -> bool:
+    """还有已移动、冲突、计划中或暂停的文件落在这个目录里。
+
+    只查询当前这份 history.db。两个来源各自一份历史库、又整理到同一个
+    目标时，这里看不到另一份库里的未完成动作。那种共用超出已验证范围：
+    目录里还有文件时会因为非空而留下；不能据此认为跨库占用也已被核对。
+    """
+    rows = storage.conn.execute(
+        "SELECT a.target_rel, b.target_root FROM actions a "
+        "JOIN batches b ON b.id = a.batch_id "
+        "WHERE a.status IN (?, ?, ?, ?)",
+        (STATUS_MOVED, STATUS_CONFLICT, STATUS_PLANNED, STATUS_PAUSED),
+    ).fetchall()
+    for target_rel, target_root in rows:
+        base = (os.path.abspath(target_root) if target_root
+                else os.path.abspath(storage.display_root))
+        target_abs = os.path.abspath(os.path.join(base, target_rel))
+        # 文件看父目录；整包的目标本身就是目录，不能只看它的上一级。
+        if (_same_or_under(abs_dir, target_abs)
+                or _same_or_under(abs_dir, os.path.dirname(target_abs))):
+            return True
+    return False
+
+
+def _other_batch_owns_inode(storage, batch_id: int, dev: int, ino: int) -> bool:
+    rows = storage.conn.execute(
+        "SELECT c.dev, c.ino, c.purpose, b.status FROM created_dirs c "
+        "JOIN batches b ON b.id = c.batch_id WHERE c.batch_id != ?",
+        (batch_id,),
+    ).fetchall()
+    for other_dev, other_ino, purpose, status in rows:
+        if status == BATCH_UNDONE or (purpose or "") != "organize":
+            continue
+        try:
+            if other_dev is None or other_ino in (None, ""):
+                continue
+            if int(other_dev) == int(dev) and int(other_ino) == int(ino):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _identity_state(path: str, record: CreatedDirRecord, volume_id: str) -> str:
+    """ok / missing / changed / link / absent。"""
+    if not record.has_identity:
+        return "missing"
+    if _is_link_like(path):
+        return "link"
+    try:
+        st = os.lstat(win_long_path(path))
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "changed"
+    if getattr(st, "st_reparse_tag", 0) or not stat.S_ISDIR(st.st_mode):
+        return "link" if _is_link_like(path) else "changed"
+    if int(st.st_dev) != int(record.dev) or int(st.st_ino) != int(record.ino):
+        return "changed"
+    birth = _birth_ns(st)
+    if (record.birth_ns is not None and birth is not None
+            and int(birth) != int(record.birth_ns)):
+        return "changed"
+    if record.volume_id and volume_id and record.volume_id != volume_id:
+        return "changed"
+    return "ok"
+
+
+def _note_retained_dirs(storage: Storage, batch_id: int, root: str,
+                        restored_rels: List[str], notes: List[str]) -> None:
+    """说明已还原文件的目标目录为何保留。此处不删除目录。"""
+    relevant: set[str] = set()
+    for rel in restored_rels:
+        relevant.update(_ancestor_keys(rel))
+    if not relevant:
+        return
+    records = storage.get_created_dir_records(batch_id)
+    volume_id = _volume_id_of(root)
+    root_abs = os.path.abspath(root)
+    kept_notes: list[str] = []
+
+    def depth(rec: CreatedDirRecord) -> int:
+        return os.path.normpath(rec.rel_path).count(os.sep)
+
+    for rec in sorted(records, key=depth, reverse=True):
+        key = _rel_key(rec.rel_path)
+        if not key or key not in relevant:
+            continue
+        abs_dir = _abs_under_root(root_abs, rec.rel_path)
+        if abs_dir is None:
+            kept_notes.append(f"文件夹「{rec.rel_path}」不在允许的范围内，已跳过清理。")
+            continue
+        purpose = rec.purpose or ""
+        if purpose == "preexisting":
+            if _hop_untrusted(root_abs, abs_dir):
+                kept_notes.append(
+                    f"原来就有的文件夹「{rec.rel_path}」现在是链接或联接，已跳过清理。")
+            elif os.path.lexists(abs_dir):
+                kept_notes.append(f"原来就有的文件夹「{rec.rel_path}」已保留。")
+            continue
+        if purpose != "organize":
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」在整理记录里没有足够信息确认是归档盒创建的，已保留。")
+            continue
+        if _hop_untrusted(root_abs, abs_dir) or not _is_within_root(abs_dir, root_abs):
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」现在是链接或联接，已跳过清理，没有顺着链接删除。")
+            continue
+        state = _identity_state(abs_dir, rec, volume_id)
+        if state == "absent":
+            continue
+        if state == "missing":
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」在整理记录里没有足够信息确认是归档盒创建的，已保留。")
+            continue
+        if state == "link":
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」现在是链接或联接，已跳过清理，没有顺着链接删除。")
+            continue
+        if state != "ok":
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」已经不是整理时创建的那个，已跳过清理。")
+            continue
+        if _dir_still_needed(storage, abs_dir):
+            kept_notes.append(f"文件夹「{rec.rel_path}」还有其他整理结果，已保留。")
+            continue
+        if (rec.dev is not None and rec.ino is not None
+                and _other_batch_owns_inode(storage, batch_id, rec.dev, rec.ino)):
+            kept_notes.append(f"文件夹「{rec.rel_path}」还有其他整理批次在使用，已保留。")
+            continue
+        outcome = _retained_dir_reason(abs_dir, rec.dev, rec.ino, rec.birth_ns)
+        if outcome == "unbound":
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」是这次整理新建的，现在是空的。"
+                "删除没法准确对应到这个文件夹，所以先保留。空着的话可以自己删掉。")
+        elif outcome == "nonempty":
+            kept_notes.append(f"文件夹「{rec.rel_path}」里还有其他内容，已保留。")
+        elif outcome == "changed":
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」已经不是整理时创建的那个，已跳过清理。")
+        elif outcome == "link":
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」现在是链接或联接，已跳过清理，没有顺着链接删除。")
+        elif outcome == "missing":
+            kept_notes.append(
+                f"文件夹「{rec.rel_path}」在整理记录里没有足够信息确认是归档盒创建的，"
+                "已保留。")
+        else:
+            kept_notes.append(f"文件夹「{rec.rel_path}」暂时无法读取，已保留。")
+    notes.extend(kept_notes)
 
 
 def acknowledge_batch_handled(storage: Storage, batch_id: int) -> None:

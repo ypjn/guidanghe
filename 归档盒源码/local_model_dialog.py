@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
 )
 
-from ai_fallback import AiSettings, apply_provider_defaults, save_settings
+from ai_fallback import AiSettings, save_settings
 from local_model import (
     JOB_HTTP_TIMEOUT_S, LOOPBACK_CHAT, PROBE_HTTP_TIMEOUT_S, ProbeCache,
     HttpTransport, install_url, next_action, probe_machine, probe_ollama,
@@ -226,12 +226,15 @@ class LocalModelDialog(QDialog):
         rec = self._rec
         if rec is None or rec.candidate is None or not self.btn_use.isEnabled():
             return
-        settings = self._settings
-        apply_provider_defaults(settings, "ollama")
-        settings.base_url = LOOPBACK_CHAT
-        settings.model = rec.candidate.tag
-        settings.provider_id = "ollama"
-        settings.enabled = True
+        # 显式新建免凭据本机配置：不沿用原对象，旧云端密钥不会写进本机配置。
+        settings = AiSettings(
+            provider_id="ollama",
+            base_url=LOOPBACK_CHAT,
+            model=rec.candidate.tag,
+            api_key="",
+            enabled=True,
+            setup_dismissed=bool(getattr(self._settings, "setup_dismissed", False)),
+        )
         try:
             save_settings(settings)
         except OSError as exc:

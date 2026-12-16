@@ -23,6 +23,7 @@ import csv
 import html
 import json
 import os
+import sqlite3
 import re
 import subprocess
 import sys
@@ -110,7 +111,7 @@ import recent_spaces
 import learning
 from executor import (
     execute_plan, undo_latest_batch, undo_is_available, undo_selected_actions,
-    recover_batch, interrupted_batch_id, acknowledge_batch_handled,
+    recover_batch, interrupted_batch_id, acknowledge_batch_handled, undo_needs_check,
 )
 
 # 归档盒自身源码目录 —— 默认保护，防止程序移动自己
@@ -164,12 +165,13 @@ BATCH_STATUS_LABELS = {
     "undone": "已撤销",
     "partial_undone": "部分撤销",
     "partial_failed_undone": "部分撤销（有失败）",
+    "undo_needs_check": "撤销记录待核对",
 }
 
 # 这些批次状态表示存在需要核对或人工处理的情况
 BATCH_NEEDS_ATTENTION = {
     "partial", "recovered_partial", "partial_undone",
-    "partial_failed_undone", "executing", "planning",
+    "partial_failed_undone", "undo_needs_check", "executing", "planning",
 }
 
 ACTION_STATUS_LABELS = {
@@ -1474,6 +1476,8 @@ def _norm_root(p: str) -> str:
 
 def _recover_headline(rr) -> str:
     """核对恢复结果的用户可见标题（V1.2 第二轮文案区分）。"""
+    if getattr(rr, "batch_status_after", "") == "undo_needs_check":
+        return "撤销记录仍待核对"
     if getattr(rr, "paused", 0):
         return "暂停待人工确认"
     if getattr(rr, "recovered_moved", 0) and getattr(rr, "still_planned", 0):
@@ -2120,8 +2124,18 @@ class HistoryDialog(QDialog):
         except Exception:
             return None
 
+    def _selected_undo_needs_check(self) -> bool:
+        if self._selected_batch_id is None:
+            return False
+        try:
+            return undo_needs_check(self._storage().get_batch(self._selected_batch_id))
+        except (OSError, RuntimeError, sqlite3.DatabaseError):
+            return False
+
     def _file_checks_allowed(self) -> bool:
         if self.mw.task.busy or self.mw._close_pending or self.mw._closing:
+            return False
+        if self._selected_undo_needs_check():
             return False
         undoable = self._undoable_batch_id()
         return (
@@ -2157,13 +2171,16 @@ class HistoryDialog(QDialog):
         undoable = self._undoable_batch_id()
         interrupted = self._interrupted_batch_id()
         sel = self._selected_batch_id
+        check_undo = self._selected_undo_needs_check()
         self.btn_refresh.setEnabled(True)
         self.btn_export.setEnabled(sel is not None)
         self.btn_locate.setEnabled(sel is not None)
-        can_undo = (sel is not None and undoable is not None
+        can_undo = (not check_undo and sel is not None and undoable is not None
                     and sel == undoable and undo_is_available(self._storage()))
         self.btn_undo.setEnabled(can_undo)
-        if sel is not None and undoable is not None and sel != undoable:
+        if check_undo:
+            self.undo_hint.setText("撤销记录还需核对。请先点击「核对恢复」。")
+        elif sel is not None and undoable is not None and sel != undoable:
             self.undo_hint.setText(
                 f"按批次撤销只针对最近一批（#{undoable}）。请先选中这一批。")
         elif can_undo:
@@ -2173,7 +2190,7 @@ class HistoryDialog(QDialog):
             self.undo_hint.setText("当前没有可撤销的批次。")
         self._sync_file_undo_controls(can_undo)
         self.btn_recover.setEnabled(
-            sel is not None and interrupted is not None and sel == interrupted)
+            check_undo or (sel is not None and interrupted is not None and sel == interrupted))
 
     def refresh_task_gating(self):
         """任务状态变化时的轻量联动入口（V1.2 第三轮）。
@@ -2248,6 +2265,15 @@ class HistoryDialog(QDialog):
         if not self.btn_recover.isEnabled():
             return
         batch_id = self._selected_batch_id
+        if self._selected_undo_needs_check():
+            ret = QMessageBox.question(
+                self, "归档盒",
+                f"将核对批次 #{batch_id} 的撤销记录和文件位置。"
+                "核对只更新历史记录。继续吗？")
+            if ret == QMessageBox.Yes:
+                self.accept()
+                self.mw.recover_interrupted_batch(batch_id)
+            return
         ret = QMessageBox.question(
             self, "归档盒",
             f"将核对批次 #{batch_id} 的磁盘实际状态：\n"
@@ -4860,6 +4886,15 @@ class MainWindow(QMainWindow):
             return
 
         pending = self._storage.get_pending_batch()
+        if undo_needs_check(pending):
+            reply = QMessageBox.question(
+                self, "归档盒",
+                f"批次 #{pending.batch_id} 的撤销记录需要核对。"
+                "现在核对记录与文件位置吗？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if reply == QMessageBox.Yes:
+                self.recover_interrupted_batch(pending.batch_id)
+            return
         if pending is not None and pending.status != "done":
             self.btn_undo.setEnabled(True)
             self.btn_undo_files.setEnabled(True)
@@ -7070,6 +7105,8 @@ class MainWindow(QMainWindow):
             enabled=bool(current.enabled),
             provider_id=current.provider_id,
             setup_dismissed=bool(current.setup_dismissed),
+            binding_id=current.binding_id,
+            binding_ok=bool(current.binding_ok),
         )
 
     def _set_ai_checked(self, checked: bool) -> None:
@@ -7079,7 +7116,10 @@ class MainWindow(QMainWindow):
 
     def _ai_endpoint_host(self) -> str:
         from urllib.parse import urlparse
-        host = urlparse((self._ai_settings.base_url or "").strip()).netloc
+        try:
+            host = urlparse((self._ai_settings.base_url or "").strip()).netloc
+        except ValueError:
+            host = ""
         return host or (self._ai_settings.base_url or "你配置的 AI 接口")
 
     def _ai_consent_text(self, scene: str | None = None) -> str:
@@ -7183,7 +7223,9 @@ class MainWindow(QMainWindow):
 
     def _dismiss_ai_banner(self) -> None:
         self._ai_settings.setup_dismissed = True
-        self._persist_ai_settings()
+        # 配置损坏待修复时只记本次会话，不把损坏原件覆盖成默认配置。
+        if bool(getattr(self._ai_settings, "binding_ok", True)):
+            self._persist_ai_settings()
         self._refresh_ai_presence()
 
     def on_ai_settings(self, _checked=False) -> bool:
@@ -7245,13 +7287,16 @@ class MainWindow(QMainWindow):
         checked = self.ai_check.isChecked()
         if checked and not self._ai_settings.ready():
             self._set_ai_checked(False)
-            self.on_ai_settings()
+            opened = self.on_ai_settings()
             # 配置页保存密钥不会打开发送，也不等于已经同意。
             self._ai_settings.enabled = False
             self._ai_consent_given = False
             self._ai_consent_scenes.clear()
             self._set_ai_checked(False)
-            self._persist_ai_settings()
+            if opened:
+                # 已确认保存的配置允许落盘；用户取消修复则不写盘，
+                # 损坏或未确认的原配置必须逐字节保留，供下次继续修复。
+                self._persist_ai_settings()
             self._refresh_ai_presence()
             return
         if checked and not self._confirm_file_send():
@@ -8495,7 +8540,10 @@ class MainWindow(QMainWindow):
     def _conflict_existing_path(self, item) -> str:
         """目标文件夹里已有的同名文件：用原文件名放在计划目录下。"""
         plan = self.current_plan
-        root = plan.root if plan is not None else self.path_edit.text().strip()
+        if plan is not None:
+            root = plan_target_base(plan)
+        else:
+            root = self.path_edit.text().strip()
         rel = str(getattr(item, "target_rel_path", "") or "")
         filename = str(getattr(item.file, "filename", "") or "")
         if not root or not filename:
@@ -8545,7 +8593,7 @@ class MainWindow(QMainWindow):
                     getattr(other, "target_rel_path", "") or "")) == key:
                 return True
         try:
-            return os.path.exists(os.path.join(plan.root, rel))
+            return os.path.exists(os.path.join(plan_target_base(plan), rel))
         except OSError:
             return False
 
@@ -10769,6 +10817,10 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "归档盒", "没有可撤销的批次。")
             return
         blocked = interrupted_batch_id(self._storage)
+        if blocked is None:
+            batch = self._storage.get_undoable_batch()
+            if undo_needs_check(batch):
+                blocked = batch.batch_id
         if blocked is not None:
             reply = QMessageBox.question(
                 self, "有未核对的批次",
@@ -10857,6 +10909,10 @@ class MainWindow(QMainWindow):
 
         # S3 / guia F-08：存在未核对的中断批次时，撤销按钮走核对恢复
         blocked = interrupted_batch_id(self._storage)
+        if blocked is None:
+            batch = self._storage.get_undoable_batch()
+            if undo_needs_check(batch):
+                blocked = batch.batch_id
         if blocked is not None:
             reply = QMessageBox.question(
                 self, "有未核对的批次",
@@ -10951,7 +11007,7 @@ class MainWindow(QMainWindow):
         if self._close_pending:
             return  # 关闭等待期间不弹窗
 
-        if result.refused:
+        if result.refused or getattr(result, "needs_reconciliation", False):
             QMessageBox.warning(self, "归档盒", msg)
         elif result.was_cancelled:
             QMessageBox.information(
@@ -10967,13 +11023,14 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "归档盒", msg + "\n\n✓ 完整撤销成功！")
         elif result.restored > 0:
             QMessageBox.warning(self, "归档盒",
-                                msg + "\n\n⚠ 部分撤销完成，有文件因冲突未恢复。")
+                                msg + "\n\n部分文件未能放回，请查看上面的详情。")
         else:
             QMessageBox.warning(self, "归档盒",
                                 msg + "\n\n⚠ 没有任何文件被恢复，不能算完整撤销。")
 
         # S3 / filesafe F-24：冲突批次要有出口，不能永远问、又永远撤不掉
-        if result.conflict > 0 and self._storage is not None:
+        if (result.conflict > 0 and self._storage is not None
+                and not getattr(result, "needs_reconciliation", False)):
             conflict_text = "\n".join(result.conflicts[:10]) \
                 if getattr(result, "conflicts", None) else ""
             reply = QMessageBox.question(
@@ -11321,6 +11378,9 @@ class MainWindow(QMainWindow):
             return   # 关闭等待期间不弹阻塞退出的业务结果对话框
 
         msg = f"{headline}\n\n{result.summary()}"
+        undo_check_message = getattr(result, "undo_check_message", "")
+        if undo_check_message:
+            msg += f"\n\n{undo_check_message}"
         if result.paused:
             msg += (f"\n\n有 {result.paused} 项状态不明确，已暂停，"
                     "请人工确认文件位置后再撤销。")

@@ -5,14 +5,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
-import shutil
 import stat
+import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Set
 
 from backup_store import (
-    BackupStoreError, FileEntry, VersionManifest,
+    OBJECT_CHUNK, BackupStoreError, FileEntry, VersionManifest,
     commit_manifest, detect_case_conflicts, init_vault, is_empty_directory,
     list_recoverable_versions, list_versions, load_manifest,
     metadata_support_matrix, next_version_id, normalize_backup_rel,
@@ -20,7 +21,7 @@ from backup_store import (
     validate_vault_placement, vault_paths, verify_objects, write_object,
 )
 from backup_store import _utc_now  # noqa: SLC001 — 与仓库时间格式一致
-from utils import sha256_file
+from utils import sha256_file, win_long_path
 
 Progress = Optional[Callable[[int, int, str], None]]
 
@@ -65,6 +66,8 @@ class RestoreRunReport:
     version_id: str = ""
     target: str = ""
     cancelled: bool = False
+    restored_paths: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -272,81 +275,46 @@ def restore_version(vault: str, version_id: str, target: str, *,
         report.errors.append(
             f"版本状态为 {manifest.state}，不能作为可恢复完成版本")
         return report
-    target_abs = os.path.abspath(target)
-    if os.path.exists(target_abs):
-        if not os.path.isdir(target_abs):
-            report.errors.append("恢复目标不是目录")
-            return report
-        if not is_empty_directory(target_abs):
-            report.errors.append("恢复目标必须是新的空目录（非空）")
-            return report
-    else:
-        os.makedirs(target_abs, exist_ok=True)
-    target_real = os.path.realpath(target_abs)
-    pending_tmp = ""
     try:
+        target_abs = os.path.abspath(target)
+        if not os.path.lexists(target_abs):
+            os.makedirs(target_abs)
+        tree = _RestoreTarget(target_abs)
+        if not is_empty_directory(target_abs):
+            raise BackupStoreError("恢复目标必须是新的空目录（非空）")
         total = len(manifest.files)
         for index, entry in enumerate(manifest.files, start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                report.cancelled = True
-                raise BackupStoreError("恢复已取消")
+            _check_restore_cancel(cancel_event)
             if progress_cb:
                 progress_cb(index, total, entry.rel_path)
+                _check_restore_cancel(cancel_event)
             path_errors = validate_restore_rel_path(entry.rel_path)
             if path_errors:
                 raise BackupStoreError(
                     f"路径逃逸或非法：{entry.rel_path}（{'；'.join(path_errors)}）")
             rel = normalize_backup_rel(entry.rel_path)
-            dest = _destination_inside(target_abs, target_real, rel)
+            dest = tree.destination(rel, create=True)
             if os.path.lexists(dest):
-                raise BackupStoreError(f"恢复目标已被占用，拒绝覆盖：{entry.rel_path}")
+                raise BackupStoreError(f"恢复目标已被占用，拒绝覆盖：{rel}")
             if entry.is_symlink:
                 os.symlink(entry.link_target, dest)
-                report.restored += 1
-                continue
-            if not entry.sha256 or not object_exists(paths, entry.sha256):
-                raise BackupStoreError(f"备份对象缺失或损坏：{entry.rel_path}")
-            obj = object_path(paths, entry.sha256)
-            tmp = dest + ".restoring"
-            pending_tmp = tmp
-            if os.path.lexists(tmp):
-                if os.path.isdir(tmp) and not os.path.islink(tmp):
-                    shutil.rmtree(tmp)
-                else:
-                    os.remove(tmp)
-            _copy_restore_file(obj, tmp, cancel_event=cancel_event)
-            if cancel_event is not None and cancel_event.is_set():
-                report.cancelled = True
-                raise BackupStoreError("恢复已取消")
-            if sha256_file(tmp, cancel_event=cancel_event) != entry.sha256:
-                if cancel_event is not None and cancel_event.is_set():
-                    report.cancelled = True
-                    raise BackupStoreError("恢复已取消")
-                raise BackupStoreError(f"恢复写入后校验失败：{entry.rel_path}")
-            if entry.mode and os.name != "nt":
-                try:
-                    os.chmod(tmp, entry.mode & 0o777)
-                except OSError:
-                    pass
-            if os.path.lexists(dest):
-                raise BackupStoreError(f"恢复过程中目标被替换：{entry.rel_path}")
-            os.replace(tmp, dest)
-            pending_tmp = ""
+            else:
+                if not entry.sha256 or not object_exists(paths, entry.sha256):
+                    raise BackupStoreError(f"备份对象缺失或损坏：{rel}")
+                obj = object_path(paths, entry.sha256)
+                _restore_regular_file(obj, tree, entry, report, cancel_event)
+            report.restored_paths.append(rel)
             report.restored += 1
-        if cancel_event is not None and cancel_event.is_set():
-            report.cancelled = True
-            raise BackupStoreError("恢复已取消")
-        report.ok = True
-        return report
+            if report.errors:
+                break
+        _check_restore_cancel(cancel_event)
     except Exception as exc:
-        if pending_tmp and os.path.lexists(pending_tmp) and not os.path.isdir(pending_tmp):
-            try:
-                os.remove(pending_tmp)
-            except OSError:
-                pass
+        report.cancelled = cancel_event is not None and cancel_event.is_set()
         report.errors.append(str(exc))
-        report.ok = False
-        return report
+    if report.errors and report.restored:
+        report.errors.append(f"已恢复 {report.restored} 个文件并保留，可另选空目录重试")
+    report.ok = not report.errors
+    return report
 
 
 def verify_version(vault: str, version_id: str,
@@ -374,50 +342,150 @@ def list_backup_versions(vault: str, recoverable_only: bool = False):
     return list_versions(paths)
 
 
-def _destination_inside(target_abs: str, target_real: str, rel: str) -> str:
-    """逐段创建父目录。已有符号链接不跟随，越界时不先把目录建到目标外面。"""
-    parts = [part for part in rel.split("/") if part]
-    if not parts:
-        raise BackupStoreError("空相对路径")
-    cursor = target_abs
-    for part in parts[:-1]:
-        cursor = os.path.join(cursor, part)
-        if os.path.islink(cursor):
-            raise BackupStoreError(f"恢复路径经过符号链接：{rel}")
-        if os.path.isdir(cursor):
-            _require_inside(cursor, target_real, rel)
-            continue
-        if os.path.lexists(cursor):
-            raise BackupStoreError(f"恢复目标已被占用，拒绝覆盖：{rel}")
-        os.mkdir(cursor)
-        _require_inside(cursor, target_real, rel)
-    dest = os.path.join(target_abs, *parts)
-    if os.path.islink(dest):
-        raise BackupStoreError(f"恢复路径经过符号链接：{rel}")
-    _require_inside(os.path.dirname(dest), target_real, rel)
-    return dest
+class _RestoreTarget:
+    """只在选定的目录树中恢复。初次逐级建目录，后续复核时绝不补建。"""
+
+    def __init__(self, root: str):
+        self.root = root
+        self.real = os.path.realpath(root)
+        self.dirs = {}
+        self._check_dir(root)
+
+    def _check_dir(self, path: str) -> None:
+        st = os.lstat(win_long_path(path))
+        if (not stat.S_ISDIR(st.st_mode) or getattr(st, "st_reparse_tag", 0)
+                or not st.st_ino):
+            raise BackupStoreError(f"恢复路径不是可核实的普通目录：{path}")
+        if not os.path.samestat(self.dirs.setdefault(path, st), st):
+            raise BackupStoreError(f"恢复目录已被替换：{path}")
+        try:
+            inside = os.path.commonpath([os.path.realpath(path), self.real]) == self.real
+        except ValueError:
+            inside = False
+        if not inside:
+            raise BackupStoreError(f"恢复路径越界：{path}")
+
+    def destination(self, rel: str, *, create: bool = False) -> str:
+        parts = rel.split("/")
+        cursor = self.root
+        self._check_dir(cursor)
+        for part in parts[:-1]:
+            cursor = os.path.join(cursor, part)
+            if create and cursor not in self.dirs and not os.path.lexists(cursor):
+                os.mkdir(win_long_path(cursor))
+            self._check_dir(cursor)
+        return win_long_path(os.path.join(cursor, parts[-1]))
 
 
-def _require_inside(path: str, target_real: str, rel: str) -> None:
-    try:
-        inside = os.path.commonpath([os.path.realpath(path), target_real]) == target_real
-    except ValueError:
-        inside = False
-    if not inside:
-        raise BackupStoreError(f"恢复路径越界：{rel}")
+def _check_restore_cancel(cancel_event) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise BackupStoreError("恢复已取消")
 
 
-def _copy_restore_file(src: str, dst: str, cancel_event=None) -> None:
-    from backup_store import OBJECT_CHUNK
-    from utils import win_long_path
-    with open(win_long_path(src), "rb") as rin, open(dst, "wb") as rout:
+def _restore_file_state(st: os.stat_result) -> tuple[int, int, int]:
+    """读回及提交前检查内容变化。访问时间会因校验读取而变化，不参与比较。"""
+    return st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _copy_restore_file(obj: str, out, entry: FileEntry, cancel_event) -> None:
+    """通过同一个独占句柄写入并读回，避免按暂存名重新打开文件。"""
+    with open(win_long_path(obj), "rb") as src:
         while True:
-            if cancel_event is not None and cancel_event.is_set():
-                break
-            chunk = rin.read(OBJECT_CHUNK)
+            _check_restore_cancel(cancel_event)
+            chunk = src.read(OBJECT_CHUNK)
             if not chunk:
                 break
-            rout.write(chunk)
+            out.write(chunk)
+    out.flush()
+    written = os.fstat(out.fileno())
+    if written.st_size != entry.size:
+        raise BackupStoreError(f"恢复文件大小与清单不符：{entry.rel_path}")
+    out.seek(0)
+    digest = hashlib.sha256()
+    while True:
+        _check_restore_cancel(cancel_event)
+        chunk = out.read(OBJECT_CHUNK)
+        if not chunk:
+            break
+        digest.update(chunk)
+    if (_restore_file_state(os.fstat(out.fileno())) != _restore_file_state(written)
+            or digest.hexdigest() != entry.sha256):
+        raise BackupStoreError(f"恢复写入后校验失败：{entry.rel_path}")
+
+
+def _publish_restore(tmp: str, dest: str, rel: str) -> bool:
+    """只允许独占发布。返回是否仍需清理暂存名。"""
+    from executor import _rename_no_replace
+
+    status, detail = _rename_no_replace(tmp, dest)
+    if status == "ok":
+        return False
+    if status == "unsupported":
+        try:
+            os.link(tmp, dest, follow_symlinks=False)
+            return True
+        except FileExistsError:
+            pass
+        except (OSError, NotImplementedError) as exc:
+            raise BackupStoreError(f"无法在不覆盖的前提下恢复 {rel}（{exc}）") from exc
+    elif status != "exists":
+        raise BackupStoreError(f"恢复失败：{rel}（{detail}）")
+    raise BackupStoreError(f"恢复目标已被占用，拒绝覆盖：{rel}")
+
+
+def _restore_regular_file(obj: str, tree: _RestoreTarget, entry: FileEntry,
+                          report: RestoreRunReport, cancel_event) -> None:
+    from executor import _path_is_inode, _unlink_if_ours
+
+    rel = normalize_backup_rel(entry.rel_path)
+    _check_restore_cancel(cancel_event)
+    dest = tree.destination(rel)
+    fd, tmp = tempfile.mkstemp(prefix=".archivebox-", suffix=".restoring",
+                               dir=os.path.dirname(dest))
+    owned = None
+    try:
+        with os.fdopen(fd, "w+b") as out:
+            owned = os.fstat(fd)
+            if not owned.st_ino:
+                raise BackupStoreError(f"无法确认暂存文件身份：{rel}")
+            _copy_restore_file(obj, out, entry, cancel_event)
+            tree.destination(rel)
+            if not _path_is_inode(tmp, owned) or os.fstat(fd).st_nlink != 1:
+                raise BackupStoreError(f"恢复暂存文件已被替换或链接：{rel}")
+            times = (owned.st_atime_ns, entry.mtime_ns)
+            if os.utime in os.supports_fd:
+                os.utime(fd, ns=times)
+            else:
+                os.utime(tmp, ns=times, follow_symlinks=False)
+            if os.name != "nt":
+                os.fchmod(fd, entry.mode & 0o777)
+            verified = os.fstat(fd)
+
+        # Windows 发布前必须关句柄。取消回调之后再核对父目录与暂存身份。
+        _check_restore_cancel(cancel_event)
+        tree.destination(rel)
+        current = os.lstat(tmp)
+        if (not os.path.samestat(verified, current) or current.st_nlink != 1
+                or current.st_size != entry.size
+                or _restore_file_state(current) != _restore_file_state(verified)):
+            owned = None
+            raise BackupStoreError(f"恢复暂存文件已被替换或修改，已保留：{tmp}")
+        if not _publish_restore(tmp, dest, rel):
+            owned = None
+        if not _path_is_inode(dest, current):
+            raise BackupStoreError(f"恢复后目标已被替换：{rel}")
+        if verified.st_mtime_ns != entry.mtime_ns:
+            report.warnings.append(f"{rel} 的修改时间与清单存在精度差异")
+    finally:
+        if owned is not None:
+            try:
+                tree.destination(rel)
+                if owned.st_ino and _path_is_inode(tmp, owned):
+                    _unlink_if_ours(tmp, owned.st_ino, owned.st_dev)
+                if os.path.lexists(tmp):
+                    report.errors.append(f"暂存文件被替换或无法清理，已保留：{tmp}")
+            except (OSError, BackupStoreError) as exc:
+                report.errors.append(f"无法确认暂存路径，已停止清理：{tmp}（{exc}）")
 
 
 def _collect_files(source: str, policy: Optional[dict],

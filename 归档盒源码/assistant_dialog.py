@@ -24,7 +24,6 @@ from assistant_tasks import (
     sanitize_text, usage_summary, usage_text,
 )
 from local_model import JOB_HTTP_TIMEOUT_S
-from ui_theme import MUTE, PREVIEW_ACCENT, PREVIEW_INK, PREVIEW_LINE, PREVIEW_PAPER, PREVIEW_TINT
 
 _PIPELINE = ("目标和范围", "检索与证据", "待确认", "整理草案", "绿色预览", "确认执行", "历史及撤销")
 _STATE_LABELS = {
@@ -117,19 +116,24 @@ class AssistantDialog(QDialog):
 
     def _build_ui(self) -> None:
         self.setStyleSheet(
-            f"QDialog {{ background:{PREVIEW_PAPER}; color:{PREVIEW_INK}; }}"
-            f"QFrame#taskPane {{ background:#FFFFFF; border-right:1px solid {PREVIEW_LINE}; }}"
-            f"QPushButton {{ min-height:26px; padding:3px 10px; border:1px solid {PREVIEW_LINE};"
-            f" border-radius:6px; background:#FFFFFF; color:{PREVIEW_INK}; }}"
-            f"QPushButton:hover {{ background:{PREVIEW_TINT}; }}"
-            f"QPushButton#confirmSend {{ background:{PREVIEW_ACCENT}; color:#FFFFFF; border:none; }}"
+            "QDialog { background:palette(window); color:palette(window-text); }"
+            "QFrame#taskPane { background:palette(base); border-right:1px solid palette(mid); }"
+            "QPushButton { min-height:26px; padding:3px 10px; border:1px solid palette(mid);"
+            " border-radius:6px; background:palette(button); color:palette(button-text); }"
+            "QPushButton:hover { background:palette(highlight); color:palette(highlighted-text); }"
+            "QPushButton:focus { border-color:palette(link); }"
+            "QPushButton#confirmSend:enabled { background:palette(link);"
+            " color:palette(bright-text); border-color:palette(link); }"
+            "QPushButton#confirmSend:enabled:hover, QPushButton#confirmSend:enabled:focus"
+            " { border-color:palette(bright-text); }"
+            "QPushButton:disabled { background:palette(alternate-base); color:palette(placeholder-text); }"
         )
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 10, 12, 10)
         root.setSpacing(8)
         head = QHBoxLayout()
         title = QLabel("归档盒  /  AI 文件工作台")
-        title.setStyleSheet(f"font-weight:700; font-size:16px; color:{PREVIEW_INK};")
+        title.setStyleSheet("font-weight:700; font-size:16px; color:palette(window-text);")
         self.space_label = QLabel("当前空间：未选择")
         self.space_label.setMaximumWidth(220)
         self.connection_label = QLabel("连接：未连接")
@@ -146,7 +150,7 @@ class AssistantDialog(QDialog):
 
         self.pipeline = QLabel("○ " + "   ○ ".join(_PIPELINE))
         self.pipeline.setWordWrap(True)
-        self.pipeline.setStyleSheet(f"color:{MUTE};")
+        self.pipeline.setStyleSheet("color:palette(placeholder-text);")
         root.addWidget(self.pipeline)
 
         self.splitter = QSplitter()
@@ -186,7 +190,7 @@ class AssistantDialog(QDialog):
         self.usage_label = QLabel("还没有可统计的任务结果。")
         self.usage_label.setWordWrap(True)
         self.usage_label.setAccessibleName("任务记录统计")
-        self.usage_label.setStyleSheet(f"color:{MUTE};")
+        self.usage_label.setStyleSheet("color:palette(placeholder-text);")
         task_lay.addWidget(self.usage_label)
         self.splitter.addWidget(self.task_panel)
 
@@ -196,7 +200,8 @@ class AssistantDialog(QDialog):
         self.card = QLabel("任务状态会显示在这里。打开工作台不会请求模型。")
         self.card.setWordWrap(True)
         self.card.setStyleSheet(
-            f"background:#FFFFFF;border:1px solid {PREVIEW_LINE};border-radius:8px;padding:8px;")
+            "background:palette(base);color:palette(text);border:1px solid palette(mid);"
+            "border-radius:8px;padding:8px;")
         main_lay.addWidget(self.card)
         self.transcript = QTextBrowser()
         self.transcript.setOpenLinks(False)

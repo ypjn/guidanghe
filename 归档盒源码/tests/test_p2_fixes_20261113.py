@@ -247,19 +247,29 @@ def t06_long_path_scan_move_undo():
     st.close()
 
 
-def t07_undo_removes_empty_parents():
+def t07_undo_keeps_empty_parents():
     root = fresh("g1_empty_parents")
     mk(root, "课程作业.pdf", "整理")
     plan, _ = plan_for(root, config=default_config())
     st = Storage(root)
-    execute_plan(plan, st)
+    source = os.path.join(root, "课程作业.pdf")
+    from utils import sha256_file
+    digest = sha256_file(source)
+    result = execute_plan(plan, st)
     organized = os.path.join(root, "_已整理")
+    targets = [os.path.join(root, a.target_rel)
+               for a in st.get_actions(result.batch_id) if a.status == "moved"]
+    moved = (result.moved == 1 and not os.path.exists(source) and len(targets) == 1
+             and sha256_file(targets[0]) == digest)
     existed = os.path.isdir(organized)
     undo = undo_latest_batch(st)
-    gone = not os.path.isdir(organized)
-    ok_ = existed and undo.restored == 1 and gone
-    ok("P2-07", "撤销后清理本批次创建的空父目录（含 _已整理）", ok_,
-       f"整理目录存在过={existed} 撤销={undo.restored} 现已清空={gone}")
+    kept = os.path.isdir(organized) and any(
+        "所以先保留" in line for line in undo.notes)
+    empty = all(not files for _, _, files in os.walk(organized))
+    ok_ = (moved and existed and undo.is_complete and kept and empty
+           and sha256_file(source) == digest)
+    ok("P2-07", "撤销后保留无法安全删除的空目录（含 _已整理）", ok_,
+       f"整理目录存在过={existed} 撤销={undo.restored} 空目录仍在={os.path.isdir(organized)}")
     st.close()
 
 
@@ -641,7 +651,7 @@ def main() -> int:
     for fn in (t01_root_renamed_history, t02_protect_rename_and_missing,
                t03_undo_sha_missing_or_unreadable, t04_history_corrupt_rebuild,
                t05_walk_onerror_and_skipped_paths, t06_long_path_scan_move_undo,
-               t07_undo_removes_empty_parents, t08_execute_no_full_table_query,
+               t07_undo_keeps_empty_parents, t08_execute_no_full_table_query,
                t09_headline_and_meanings, t10_zero_byte_not_duplicates,
                t11_ocr_cache_and_retry, t12_ai_cache_and_prompt_cap,
                t13_protect_normcase, t14_unregistered_inner_and_empty_category,
