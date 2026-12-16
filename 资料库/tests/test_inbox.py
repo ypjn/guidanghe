@@ -17,6 +17,9 @@ class InboxTests(unittest.TestCase):
         self.tmp = pathlib.Path(self._dir)
 
     def tearDown(self) -> None:
+        catalog = getattr(self, "catalog", None)
+        if catalog is not None:
+            catalog.close()
         shutil.rmtree(self._dir, ignore_errors=True)
 
     def test_stable_drop_is_ingested_once_and_growing_drop_waits(self) -> None:
@@ -26,6 +29,7 @@ class InboxTests(unittest.TestCase):
         ready = inbox / "课件.pdf"
         ready.write_bytes(b"ready")
         cat = Catalog(str(data / "catalog.sqlite"))
+        self.catalog = cat
         store = BlockStore(str(data))
         first = ingest_inbox(cat, store, str(inbox))
         second = ingest_inbox(cat, store, str(inbox))

@@ -15,7 +15,7 @@ from index_service import (
 )
 from index_store import IndexStore
 from operation_feedback import install
-from volume_identity import probe_volume
+from volume_identity import probe_volume, volumes_match
 
 
 class IndexSpacesDialog(QDialog):
@@ -109,7 +109,7 @@ class IndexSpacesDialog(QDialog):
         if live is None:
             lines.append("当前探测：读不到卷（可能已拔出）")
         else:
-            match = "一致" if live.volume_id == spec.volume_id else "不一致，需重新关联或换回原盘"
+            match = "一致" if volumes_match(spec.volume_id, live) else "不一致，需重新关联或换回原盘"
             lines.append(
                 f"当前探测：{live.volume_id} / {live.filesystem or '?'} / "
                 f"卷标「{live.label or '无'}」→ {match}"

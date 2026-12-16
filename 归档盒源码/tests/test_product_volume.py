@@ -176,6 +176,63 @@ class VolumeIndexTests(unittest.TestCase):
         self.assertEqual(names_after, names)
         self.assertNotIn("only-b.txt", names_after)
 
+    def test_recovered_uuid_is_the_same_device_and_is_stored(self):
+        from index_service import register_space, update_space
+        from index_store import IndexStore
+        from volume_identity import VolumeInfo, set_probe_override
+
+        root = os.path.join(self.tmp, "空间")
+        os.makedirs(root)
+        _write(root, "笔记.txt", "正文\n")
+        weak = VolumeInfo("label-dev:空间:16777234", "apfs", 16777234, "空间")
+        strong = VolumeInfo(
+            "uuid:9979ba39-1d73-42a4-9e89-1b5b4b5f41e2", "apfs", 16777234, "空间")
+        seen = {"n": 0}
+
+        def probe(_path: str):
+            seen["n"] += 1
+            return weak if seen["n"] == 1 else strong
+
+        set_probe_override(probe)
+        store = IndexStore(self.db)
+        self.addCleanup(store.close)
+        spec = register_space(root, "空间", store=store)
+        self.assertEqual(spec.volume_id, weak.volume_id)
+        report = update_space(spec.space_id, store=store, read_content=True)
+        self.assertTrue(report.completed, report.errors)
+        self.assertEqual(store.get_space(spec.space_id).volume_id, strong.volume_id)
+
+    def test_uuid_stays_distinct_from_another_disk_and_a_failed_reread(self):
+        from volume_identity import VolumeInfo, volumes_match
+
+        same = VolumeInfo(
+            "uuid:9979ba39-1d73-42a4-9e89-1b5b4b5f41e2", "apfs", 16777234, "空间")
+        other = VolumeInfo("uuid:disk-b", "apfs", 202, "空间")
+        weak_same = VolumeInfo("label-dev:空间:16777234", "apfs", 16777234, "空间")
+        self.assertTrue(volumes_match("label-dev:空间:16777234", same))
+        self.assertTrue(volumes_match("dev:16777234", same))
+        self.assertFalse(volumes_match("label-dev:空间:16777234", other))
+        self.assertFalse(volumes_match("uuid:disk-a", weak_same))
+        self.assertFalse(volumes_match("uuid:disk-a", other))
+
+    def test_uuid_lookup_timeout_reuses_the_device_uuid(self):
+        import volume_identity as vi
+
+        vi._UUID_BY_DEV.clear()
+        self.addCleanup(vi._UUID_BY_DEV.clear)
+        with patch.object(vi, "_macos_plist_uuid", return_value="9979BA39-1D73-42A4-9E89-1B5B4B5F41E2"), \
+                patch.object(vi, "_macos_df_device", return_value=""), \
+                patch.object(vi, "_linux_mount_uuid", return_value=""):
+            self.assertEqual(
+                vi._macos_disk_uuid("/tmp/空间", 16777234),
+                "9979ba39-1d73-42a4-9e89-1b5b4b5f41e2")
+        with patch.object(vi, "_macos_plist_uuid", return_value=""), \
+                patch.object(vi, "_macos_df_device", return_value=""), \
+                patch.object(vi, "_linux_mount_uuid", return_value=""):
+            self.assertEqual(
+                vi._macos_disk_uuid("/tmp/空间", 16777234),
+                "9979ba39-1d73-42a4-9e89-1b5b4b5f41e2")
+
     def test_incomplete_scan_does_not_delete_unseen(self):
         from index_service import register_space, update_space
         from index_store import IndexStore

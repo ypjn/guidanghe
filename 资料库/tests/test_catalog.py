@@ -12,12 +12,20 @@ class CatalogTests(unittest.TestCase):
     def setUp(self) -> None:
         self._dir = tempfile.mkdtemp()
         self.tmp = pathlib.Path(self._dir)
+        self._catalogs: list[Catalog] = []
 
     def tearDown(self) -> None:
+        for cat in self._catalogs:
+            cat.close()
         shutil.rmtree(self._dir, ignore_errors=True)
 
-    def test_rename_keeps_identity_and_conflict_keeps_both(self) -> None:
+    def _catalog(self) -> Catalog:
         cat = Catalog(str(self.tmp / "catalog.sqlite"))
+        self._catalogs.append(cat)
+        return cat
+
+    def test_rename_keeps_identity_and_conflict_keeps_both(self) -> None:
+        cat = self._catalog()
         cat.ensure_device("device-a", "a")
         cat.ensure_device("device-b", "b")
         blocks = (("aa" * 32, 3),)
@@ -72,7 +80,7 @@ class CatalogTests(unittest.TestCase):
         self.assertGreater(first.rev, 0)
 
     def test_same_bytes_share_one_content_row(self) -> None:
-        cat = Catalog(str(self.tmp / "catalog.sqlite"))
+        cat = self._catalog()
         cat.ensure_device("device-a", "a")
         blocks = (("aa" * 32, 3),)
         for node_id in ("n1", "n2"):
@@ -90,7 +98,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(cat.content("a" * 64)["blocks"], [{"digest": "aa" * 32, "size": 3}])
 
     def test_concurrent_commits_get_distinct_revisions(self) -> None:
-        cat = Catalog(str(self.tmp / "catalog.sqlite"))
+        cat = self._catalog()
         cat.ensure_device("device-a", "a")
         errors: list[BaseException] = []
 
@@ -119,7 +127,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual({item.rev for item in cat.changes_since(0)}, {1, 2})
 
     def test_choose_unknown_content_leaves_node(self) -> None:
-        cat = Catalog(str(self.tmp / "catalog.sqlite"))
+        cat = self._catalog()
         cat.ensure_device("device-a", "a")
         cat.commit_file(
             device_id="device-a",
@@ -137,7 +145,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(cat.node("n1")["content_id"], "a" * 64)
 
     def test_unknown_device_is_rejected(self) -> None:
-        cat = Catalog(str(self.tmp / "catalog.sqlite"))
+        cat = self._catalog()
         with self.assertRaises(LibraryError):
             cat.commit_file(
                 device_id="missing",
@@ -152,7 +160,7 @@ class CatalogTests(unittest.TestCase):
             )
 
     def test_excerpt_is_stored_with_the_content_and_a_change_is_a_revision(self) -> None:
-        cat = Catalog(str(self.tmp / "catalog.sqlite"))
+        cat = self._catalog()
         cat.ensure_device("device-a", "a")
         blocks = (("aa" * 32, 3),)
         first_text = [{"position": 1, "location": "全文", "text": "跨设备摘录"}]

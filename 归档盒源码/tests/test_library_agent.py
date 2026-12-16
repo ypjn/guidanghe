@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import shutil
 import sqlite3
 import sys
@@ -257,11 +258,11 @@ class LibraryAgentTests(unittest.TestCase):
             "离线.txt": "离线正文\n",
         })
         binary = os.path.join(root, "数据.bin")
-        original_binary = open(binary, "rb").read()
+        original_binary = pathlib.Path(binary).read_bytes()
         client = self._library()
         self.assertFalse(archive_file(
             binary, root=root, space_id=spec.space_id, store=store, client=client))
-        self.assertEqual(open(binary, "rb").read(), original_binary)
+        self.assertEqual(pathlib.Path(binary).read_bytes(), original_binary)
         self.assertEqual(
             store.get_file(spec.space_id, _path_key("数据.bin"))["availability"], "online")
         link = os.path.join(root, "逃逸.txt")
@@ -278,17 +279,17 @@ class LibraryAgentTests(unittest.TestCase):
                 link, root=root, space_id=spec.space_id, store=store, client=client))
             self.assertTrue(os.path.islink(link))
         protected = os.path.join(root, "保护.txt")
-        protected_bytes = open(protected, "rb").read()
+        protected_bytes = pathlib.Path(protected).read_bytes()
         self.assertFalse(archive_file(
             protected, root=root, space_id=spec.space_id, store=store, client=client,
             protected=True))
-        self.assertEqual(open(protected, "rb").read(), protected_bytes)
+        self.assertEqual(pathlib.Path(protected).read_bytes(), protected_bytes)
         note = os.path.join(root, "笔记.txt")
-        note_bytes = open(note, "rb").read()
+        note_bytes = pathlib.Path(note).read_bytes()
         broken = self._library(Faults(fail_placements=1))
         self.assertFalse(archive_file(
             note, root=root, space_id=spec.space_id, store=store, client=broken))
-        self.assertEqual(open(note, "rb").read(), note_bytes)
+        self.assertEqual(pathlib.Path(note).read_bytes(), note_bytes)
         self.assertEqual(
             store.get_file(spec.space_id, _path_key("笔记.txt"))["availability"], "online")
         held = socket.socket()
@@ -297,10 +298,10 @@ class LibraryAgentTests(unittest.TestCase):
         held.close()
         offline = LibraryClient(f"http://127.0.0.1:{port}", "a" * 32)
         sample = os.path.join(root, "离线.txt")
-        sample_bytes = open(sample, "rb").read()
+        sample_bytes = pathlib.Path(sample).read_bytes()
         self.assertFalse(archive_file(
             sample, root=root, space_id=spec.space_id, store=store, client=offline))
-        self.assertEqual(open(sample, "rb").read(), sample_bytes)
+        self.assertEqual(pathlib.Path(sample).read_bytes(), sample_bytes)
         self.assertEqual(
             store.get_file(spec.space_id, _path_key("离线.txt"))["availability"], "online")
 
@@ -703,7 +704,7 @@ class LibraryAgentTests(unittest.TestCase):
         done = consume_watch(
             watch, root=root, space_id=spec.space_id, store=store, client=client, now=15.0)
         self.assertEqual(done, [path])
-        self.assertEqual(open(path, encoding="utf-8").read(), "监视上传摘录\n")
+        self.assertEqual(pathlib.Path(path).read_text(encoding="utf-8"), "监视上传摘录\n")
         node_id = directory_node_id("笔记.txt")
         node = client._json("GET", "/nodes/" + urllib.parse.quote(node_id, safe=""))
         chunks = client.fetch_excerpt(node["content_id"])

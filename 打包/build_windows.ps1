@@ -132,9 +132,11 @@ if (-not $AllowSourceOnly) {
     if (-not $EmbedPythonZip -or -not (Test-Path $EmbedPythonZip)) {
         throw "missing embed python zip (-EmbedPythonZip)"
     }
-    if (-not $GoExe -or -not (Test-Path $GoExe)) {
+    if (-not $GoExe -or -not (Test-Path -LiteralPath $GoExe)) {
         throw "missing go (-GoExe); required for ArchiveBox.exe"
     }
+    # 后面会进入 win-launcher。相对路径的 go.exe 会在新目录下找不到，并报 CouldNotAutoLoadModule。
+    $GoExe = (Resolve-Path -LiteralPath $GoExe).Path
 
     $RuntimeDir = Join-Path $OutDir "runtime"
     New-Item -ItemType Directory -Path $RuntimeDir | Out-Null

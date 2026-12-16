@@ -47,6 +47,13 @@ class Catalog:
         self._create()
         self.ensure_device(INBOX_DEVICE_ID, "收件目录")
 
+    def close(self) -> None:
+        conn = self.conn
+        if conn is None:
+            return
+        self.conn = None
+        conn.close()
+
     def _create(self) -> None:
         self.conn.executescript(
             """

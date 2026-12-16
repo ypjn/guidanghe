@@ -14,6 +14,8 @@ from typing import Callable, Optional
 
 # 测试夹具可注入：(规范化根路径) -> VolumeInfo
 _PROBE_OVERRIDE: Optional[Callable[[str], Optional["VolumeInfo"]]] = None
+# 同一进程里，某个 st_dev 已经读到过的卷 UUID。diskutil 偶发超时不再把身份退回目录名。
+_UUID_BY_DEV: dict[int, str] = {}
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,33 @@ def volumes_match(expected: str, current: Optional[VolumeInfo]) -> bool:
         return current is not None
     if current is None:
         return False
-    return expected == current.volume_id
+    if expected == current.volume_id:
+        return True
+    # 登记时只留下目录名和 st_dev，稍后同一块设备读到 UUID。这是补上身份，不是换盘。
+    # 已经记下的 UUID 读失败时不反过来认目录名，避免把没核对上的盘当成原盘。
+    weak_dev = _weak_device(expected)
+    if weak_dev is None or not current.volume_id.startswith("uuid:"):
+        return False
+    return current.dev == weak_dev
+
+
+def _weak_device(volume_id: str) -> Optional[int]:
+    if volume_id.startswith("dev:"):
+        return _parse_dev(volume_id[4:])
+    prefix = "label-dev:"
+    if not volume_id.startswith(prefix):
+        return None
+    label, sep, dev = volume_id[len(prefix):].rpartition(":")
+    if not sep or not label:
+        return None
+    return _parse_dev(dev)
+
+
+def _parse_dev(text: str) -> Optional[int]:
+    try:
+        return int(text)
+    except ValueError:
+        return None
 
 
 def identity_mismatch_message(expected: str, current: Optional[VolumeInfo], root: str) -> str:
@@ -159,14 +187,17 @@ def _windows_volume_serial(path: str) -> tuple[str, str]:
 def _macos_disk_uuid(root: str, dev: int) -> str:
     """用 diskutil 的 plist 读取卷 UUID，避免中文文案和子目录名。"""
     uuid = _macos_plist_uuid(root)
+    if not uuid:
+        device = _macos_df_device(root)
+        if device and device != root:
+            uuid = _macos_plist_uuid(device)
+    if not uuid:
+        uuid = _linux_mount_uuid(dev)
     if uuid:
-        return uuid
-    device = _macos_df_device(root)
-    if device and device != root:
-        uuid = _macos_plist_uuid(device)
-        if uuid:
-            return uuid
-    return _linux_mount_uuid(dev)
+        found = uuid.lower()
+        _UUID_BY_DEV[dev] = found
+        return found
+    return _UUID_BY_DEV.get(dev, "")
 
 
 def _macos_plist_uuid(target: str) -> str:

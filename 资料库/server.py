@@ -52,8 +52,9 @@ def listen_host_allowed(host: str, environ: os._Environ[str] | dict | None = Non
 class LibraryServer(ThreadingHTTPServer):
     def server_close(self) -> None:
         catalog = getattr(self, "catalog", None)
-        if catalog is not None:
-            catalog.conn.close()
+        close = getattr(catalog, "close", None)
+        if close is not None:
+            close()
         super().server_close()
 
 
@@ -105,6 +106,7 @@ def make_server(
         except Exception:
             time.sleep(0.01)
     httpd.shutdown()
+    httpd.server_close()
     raise LibraryError("服务没有在期限内启动")
 
 

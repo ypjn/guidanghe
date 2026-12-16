@@ -641,6 +641,8 @@ def refresh_space_volume(space_id: str, store: Optional[IndexStore] = None) -> S
         spec.online = True
         if current is not None:
             spec.filesystem = current.filesystem
+            if current.volume_id != spec.volume_id:
+                spec.volume_id = current.volume_id
         store.upsert_space(spec, now)
         return spec
     finally:
