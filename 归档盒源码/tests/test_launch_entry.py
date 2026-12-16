@@ -55,6 +55,12 @@ def run_script(path, timeout=15):
 
 
 def main():
+    if os.name == "nt":
+        # 本用例验证的是 POSIX 启动脚本「启动归档盒.command」（zsh + .venv/bin/python）。
+        # Windows 发布包走 归档盒.exe + runtime\\pythonw.exe，不经过这个脚本；
+        # 该路径由打包验收 accept_windows_app.ps1 覆盖，这里跳过而不是硬造 Windows 语义。
+        print("跳过：本用例验证 POSIX 启动脚本，Windows 发布包使用 归档盒.exe")
+        return 0
     if os.path.exists(BASE):
         shutil.rmtree(BASE)
     os.makedirs(BASE)

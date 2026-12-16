@@ -1,0 +1,1444 @@
+diff --git a/docs/product-development/AI-TRIAL-AND-BILLING.md b/docs/product-development/AI-TRIAL-AND-BILLING.md
+new file mode 100644
+index 0000000..dd64e4a
+--- /dev/null
++++ b/docs/product-development/AI-TRIAL-AND-BILLING.md
+@@ -0,0 +1,33 @@
++# 归档盒：试用、AI 与付费规则
++
++这是桌面产品规则，不是已上线的套餐公告。官网不随本次改动发布。
++
++## 当前可提供
++
++| 方式 | 谁付费 | 文件信息到哪里 | 用完或失败怎么办 |
++| --- | --- | --- | --- |
++| 离线规则整理 | 不收费、不注册 | 用户自己的设备 | 预览、确认、撤销、搜索和本地备份不因 AI 额度受限 |
++| 自带云 API Key | 用户向模型供应商充值；归档盒不另收模型费 | 桌面端把当前功能所需字段发往用户选择的供应商；不经归档盒中转 | 继续离线；提示检查 Key、模型、余额或连接，不自动换供应商 |
++| 已部署的本地模型 | 不扣云 AI 额度；设备和耗电由用户承担 | 本机服务；用户配置其他地址时不可标为仅留本机 | 高级选项；连接失败回到离线规则；不自动拉模型 |
++
++默认不勾选子文件夹，能复用的唯一现有课程目录优先，不确定则由用户核对。联网前显示实际发送字段和目的地；本地读取不等于上传。模型提出建议，不直接移动文件。
++
++## 下一阶段：真实 AI 试用小内测（尚未部署）
++
++- 桌面首屏可以提供虚构样例。预置演示必须标明不是实时输出；真实试用要明确标明会联网。
++- 从邀请制开始。每个邀请码最多完成两次真实样例归档预览，不绑卡、不自动续费、不自动调用。网络或模型报错不扣用户次数，但仍记入后台成本和请求速率限制；用户主动重试并成功则计作一次。试用状态必须由服务端记录，并发不能重复扣次。
++- 只允许预先准备的虚构样例，不接收用户文件、目录路径、文件名、正文或任意提示词。服务端只接受样例 ID，使用固定模型、输入和输出上限，保留最少的配额/安全日志，不记录真实文件数据。
++- 用云函数即可，Key 只在服务端。另设试用专用 Key、全站预算硬上限、每个邀请码的速率上限和暂停开关。全站上限达到以后不再发模型请求。预算由维护者在开通前决定，不自动充值。
++- 清楚显示剩余次数。零次时给三条路：继续免费离线、自带 Key、使用已有本地模型。用户不选，不弹第二次付款提示。
++
++## 付费服务：本版不收
++
++先不卖余额、积分或会员，不搭支付。等内测测出单次成本、完成率、试用后的继续使用率和支持负担，再决定是否卖“归档盒托管 AI”。届时以产品功能收费，不交付 API Key 或通用代理；明示价格、用量单位、上限、过期和退款规则。公开发布前核对模型供应商条款及适用的隐私与运营要求。参考 [DeepSeek 开放平台协议](https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html) 第 1.1、2.4、3.5 条。
++
++## 同类软件可借鉴的做法
++
++- [Chatbox](https://chatboxai.app/en) 区分托管额度、自带 Key 和本地模型；[BYOK 说明](https://releases.chatboxai.app/en/guide/byok) 明示用户自己连上游。值得学的是三条路不混用，也不要把“直达上游”说成“全程本地”。
++- [TypingMind](https://checkout.typingmind.com/buy) 区分客户端授权和模型账单。归档盒初期不卖许可证，也不该对同一笔 BYOK 用量再收费。
++- [Notion](https://www.notion.com/help/complimentary-ai-responses) 用有限的真实 AI 响应做试用，额度和重试计算规则可查。归档盒也应该从界面直接看见剩余次数。
++- [Raycast](https://manual.raycast.com/ai/ai-credits) 有托管套餐用量、超额购买和 BYOK 等路径。先学它的透明度，不要照搬订阅门槛。
++- [AnythingLLM](https://docs.anythingllm.com/setup/llm-configuration/local/built-in) 把本地运行工具集成进桌面客户端；[LM Studio](https://lmstudio.ai/docs/app/offline) 提供可被不同软件复用的本地服务。如果要进一步降低本地门槛，优先自动检测并帮助选择模型，不让初学者先填端口。
+diff --git "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/ai_fallback.py" "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/ai_fallback.py"
+index 45a0ab7..7e3f013 100644
+--- "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/ai_fallback.py"
++++ "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/ai_fallback.py"
+@@ -40,7 +40,8 @@ _result_cache: dict[tuple, tuple] = {}
+ _result_cache_order: list[tuple] = []
+ _result_cache_lock = threading.Lock()
+ DEEPSEEK_BASE = "https://api.deepseek.com/v1"
+-DEEPSEEK_MODEL = "deepseek-chat"
++DEEPSEEK_MODEL = "deepseek-flash"
++_LEGACY_DEEPSEEK_MODELS = {"deepseek-chat", "deepseek-reasoner"}
+ _REQUEST_TIMEOUT = 20
+ _IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg", ".webp": "image/webp"}
+@@ -118,6 +119,10 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
+         "ollama", "Ollama 本地", "http://127.0.0.1:11434/v1", "llama3.2",
+         host_needles=("127.0.0.1:11434", "localhost:11434"),
+     ),
++    ProviderSpec(
++        "lmstudio", "LM Studio 本地", "http://127.0.0.1:1234/v1", "",
++        host_needles=("127.0.0.1:1234", "localhost:1234"),
++    ),
+     ProviderSpec(
+         "custom", "自定义 OpenAI 兼容", "", "",
+     ),
+@@ -135,8 +140,8 @@ class AiSettings:
+     setup_dismissed: bool = False
+ 
+     def ready(self) -> bool:
+-        return bool(self.api_key.strip() and self.base_url.strip()
+-                    and self.model.strip())
++        return bool(valid_api_base_url(self.base_url) and self.model.strip()
++                    and (self.api_key.strip() or is_loopback_api(self.base_url)))
+ 
+     def provider(self) -> ProviderSpec:
+         return _PROVIDER_BY_ID.get(self.provider_id) or _PROVIDER_BY_ID["custom"]
+@@ -148,7 +153,7 @@ class AiSettings:
+         return self.provider().name
+ 
+     def status_text(self) -> str:
+-        if not self.api_key.strip():
++        if not self.ready():
+             return "AI 未配置"
+         label = self.provider_label()
+         if self.enabled:
+@@ -188,17 +193,51 @@ def normalize_base_url(url: str) -> str:
+     return raw.rstrip("/")
+ 
+ 
++def _api_url_parts(url: str):
++    try:
++        parts = urllib.parse.urlsplit((url or "").strip())
++        # Reading port also validates the port value.
++        if parts.port == 0:
++            return None
++        if (parts.scheme not in {"http", "https"} or not parts.hostname
++                or parts.username is not None or parts.password is not None
++                or parts.query or parts.fragment):
++            return None
++        return parts
++    except ValueError:
++        return None
++
++
++def valid_api_base_url(url: str) -> bool:
++    return _api_url_parts(url) is not None
++
++
++def is_loopback_api(url: str) -> bool:
++    parts = _api_url_parts(url)
++    return bool(parts and parts.hostname in {"127.0.0.1", "localhost", "::1"})
++
++
++def _migrate_builtin_model(provider_id: str, url: str, model: str) -> str:
++    parts = _api_url_parts(url)
++    if (provider_id == "deepseek" and parts and parts.scheme == "https"
++            and parts.hostname == "api.deepseek.com" and parts.port in {None, 443}
++            and parts.path.rstrip("/") in {"", "/v1"}
++            and model in _LEGACY_DEEPSEEK_MODELS):
++        return DEEPSEEK_MODEL
++    return model
++
++
+ def detect_provider_from_url(url: str) -> ProviderSpec | None:
+-    host = urllib.parse.urlparse((url or "").strip()).netloc.lower()
+-    path = urllib.parse.urlparse((url or "").strip()).path.lower()
+-    blob = f"{host}{path}"
+-    if not blob:
++    parts = _api_url_parts(url)
++    if parts is None:
+         return None
++    host = parts.hostname
++    if is_loopback_api(url):
++        return {11434: get_provider("ollama"),
++                1234: get_provider("lmstudio")}.get(parts.port)
+     for spec in PROVIDERS:
+-        if spec.id == "custom":
+-            continue
+         for needle in spec.host_needles:
+-            if needle.lower() in blob:
++            if host == needle or host.endswith("." + needle):
+                 return spec
+     return None
+ 
+@@ -219,7 +258,8 @@ def _extract_api_key(text: str) -> str:
+     raw = (text or "").strip()
+     if not raw:
+         return ""
+-    if "\n" not in raw and " " not in raw and len(raw) < 256:
++    if ("\n" not in raw and " " not in raw and len(raw) < 256
++            and not raw.lower().startswith(("http://", "https://"))):
+         if raw.lower().startswith("sk-") or len(raw) >= 16:
+             return raw
+     match = _BEARER_RE.search(raw)
+@@ -273,7 +313,7 @@ def detect_from_paste(text: str) -> DetectedAiConfig:
+                 notes.append("还没有识别到密钥或地址。")
+ 
+     resolved_url = base_url or spec.base_url
+-    resolved_model = model or spec.model or DEEPSEEK_MODEL
++    resolved_model = model or spec.model
+     if spec.id != "custom" and not base_url:
+         resolved_url = spec.base_url
+     if spec.id != "custom" and not model:
+@@ -286,7 +326,7 @@ def detect_from_paste(text: str) -> DetectedAiConfig:
+         provider_id=spec.id,
+         provider_name=spec.name if spec.id != "custom" else "自定义 OpenAI 兼容",
+         base_url=resolved_url or DEEPSEEK_BASE,
+-        model=resolved_model or DEEPSEEK_MODEL,
++        model=_migrate_builtin_model(spec.id, resolved_url, resolved_model),
+         api_key=api_key,
+         confidence=confidence,
+         notes=notes,
+@@ -328,7 +368,7 @@ def load_settings() -> AiSettings:
+             provider_id = "deepseek" if not base_url else "custom"
+             if not base_url:
+                 base_url = DEEPSEEK_BASE
+-            if not model:
++            if not model and provider_id == "deepseek":
+                 model = DEEPSEEK_MODEL
+         elif detected is not None:
+             provider_id = detected.id
+@@ -342,19 +382,17 @@ def load_settings() -> AiSettings:
+             model = model or DEEPSEEK_MODEL
+     else:
+         spec = get_provider(provider_id)
+-        if not base_url:
+-            base_url = spec.base_url or DEEPSEEK_BASE
+-        if not model:
+-            model = spec.model or DEEPSEEK_MODEL
+-    enabled = bool(data.get("enabled")) and bool(key) and bool(base_url)
+-    return AiSettings(
+-        base_url=base_url or DEEPSEEK_BASE,
+-        model=model or DEEPSEEK_MODEL,
++        base_url = base_url or spec.base_url
++        model = model or spec.model
++    settings = AiSettings(
++        base_url=base_url,
++        model=_migrate_builtin_model(provider_id, base_url, model),
+         api_key=key,
+-        enabled=enabled,
+-        provider_id=provider_id or "deepseek",
++        provider_id=provider_id,
+         setup_dismissed=bool(data.get("setup_dismissed")),
+     )
++    settings.enabled = bool(data.get("enabled")) and settings.ready()
++    return settings
+ 
+ 
+ def _restrict_windows_acl(path: str) -> None:
+@@ -384,8 +422,8 @@ def save_settings(settings: AiSettings) -> None:
+     path = _settings_path()
+     payload = json.dumps({
+         "provider_id": settings.provider_id or "deepseek",
+-        "base_url": normalize_base_url(settings.base_url) or DEEPSEEK_BASE,
+-        "model": (settings.model or "").strip() or DEEPSEEK_MODEL,
++        "base_url": normalize_base_url(settings.base_url),
++        "model": (settings.model or "").strip(),
+         "api_key": settings.api_key,
+         "enabled": bool(settings.enabled),
+         "setup_dismissed": bool(settings.setup_dismissed),
+@@ -693,31 +731,61 @@ def _image_part(item):
+     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
+ 
+ 
++class _NoApiRedirect(urllib.request.HTTPRedirectHandler):
++    def redirect_request(self, req, fp, code, msg, headers, newurl):
++        # 不让本地请求跟随重定向离开本机。
++        return None
++
++
++def test_ai_connection(settings: AiSettings) -> None:
++    """只发送固定试句，不读目录、文件或历史，不自动重试。"""
++    answer = chat_completion(
++        settings, [{"role": "user", "content": "这是连接测试。只回复 OK。"}],
++        timeout=12, max_tokens=32)
++    if not answer.strip():
++        raise AiStop("AI 已响应，但本次没有返回可读的文字。")
++
++
+ def chat_completion(settings: AiSettings, messages, *,
+                     temperature: float = 0,
+-                    timeout: float | None = None) -> str:
++                    timeout: float | None = None,
++                    max_tokens: int | None = None) -> str:
+     """调用用户配置的 OpenAI 兼容 chat/completions。"""
+     if settings is None or not settings.ready():
+-        raise AiStop("还没有配置可用的 AI 接口密钥。")
++        raise AiStop("请填写有效的接口地址和模型名；云端接口还需要 API Key。")
+     url = settings.base_url.strip().rstrip("/") + "/chat/completions"
+-    body = json.dumps({
+-        "model": settings.model.strip(),
+-        "temperature": float(temperature),
+-        "messages": messages,
+-    }, ensure_ascii=False).encode("utf-8")
++    data = {"model": settings.model.strip(),
++            "temperature": float(temperature), "messages": messages}
++    if max_tokens is not None:
++        data["max_tokens"] = max_tokens
++        # DeepSeek 默认思考可能把连接测试的短输出额度用在推理上。
++        parts = _api_url_parts(settings.base_url)
++        if parts and parts.hostname == "api.deepseek.com":
++            data["thinking"] = {"type": "disabled"}
++    body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+     request = urllib.request.Request(url, data=body, method="POST")
+     request.add_header("Content-Type", "application/json")
+     if settings.api_key.strip():
+         request.add_header("Authorization", "Bearer " + settings.api_key.strip())
+     wait = _REQUEST_TIMEOUT if timeout is None else float(timeout)
+     try:
+-        with urllib.request.urlopen(request, timeout=wait) as response:
++        opener = urllib.request.urlopen
++        if is_loopback_api(settings.base_url):
++            opener = urllib.request.build_opener(
++                urllib.request.ProxyHandler({}), _NoApiRedirect()).open
++        with opener(request, timeout=wait) as response:
+             payload = json.loads(response.read().decode("utf-8"))
+     except urllib.error.HTTPError as exc:
+         if exc.code in (401, 403):
+             raise AiStop("AI 接口拒绝了密钥。") from exc
++        if exc.code == 402:
++            raise AiStop("AI 账户余额不足，请到提供商的账单页面查看。") from exc
++        if exc.code == 404:
++            raise AiStop("找不到接口或模型，请核对地址和模型名。") from exc
++        if exc.code == 429:
++            raise AiStop("AI 接口当前限流，请稍后再手动试一次。") from exc
+         if exc.code == 400:
+-            raise AiStop("AI 接口不接受这次请求。") from exc
++            raise AiStop("AI 接口不接受这次请求，请核对模型名。") from exc
+         raise AiStop(f"AI 接口返回 {exc.code}。") from exc
+     except urllib.error.URLError as exc:
+         raise AiStop(f"连不上 AI 接口（{settings.base_url.strip()}）。") from exc
+@@ -734,7 +802,7 @@ def default_transport(settings: AiSettings, messages) -> str:
+ 
+ 
+ def _ask(settings, item, pairs, transport) -> str:
+-    # deepseek-chat 只收文字。识别失败时带上失败说明，不附图片。
++    # 补充分类型请求只发送文字。识别失败时带上失败说明，不附图片。
+     return transport(settings, _messages(item, pairs, with_image=False))
+ 
+ 
+diff --git "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/ai_settings_dialog.py" "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/ai_settings_dialog.py"
+index 208165c..3719a42 100644
+--- "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/ai_settings_dialog.py"
++++ "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/ai_settings_dialog.py"
+@@ -2,7 +2,9 @@
+ 
+ from __future__ import annotations
+ 
+-from PySide6.QtCore import Qt
++import threading
++
++from PySide6.QtCore import Qt, QTimer
+ from PySide6.QtWidgets import (
+     QCheckBox,
+     QComboBox,
+@@ -16,16 +18,19 @@ from PySide6.QtWidgets import (
+     QPushButton,
+     QPlainTextEdit,
+     QVBoxLayout,
++    QWidget,
+ )
+ 
+ from ai_fallback import (
+-    AiSettings,
+-    apply_provider_defaults,
++    AiSettings, AiStop,
+     detect_from_paste,
+     get_provider,
++    is_loopback_api,
+     normalize_base_url,
+     provider_choices,
+     save_settings,
++    test_ai_connection,
++    valid_api_base_url,
+ )
+ 
+ 
+@@ -42,6 +47,11 @@ class AiSettingsDialog(QDialog):
+             provider_id=settings.provider_id,
+             setup_dismissed=settings.setup_dismissed,
+         )
++        self._test_run = None
++        self._test_timer = QTimer(self)
++        self._test_timer.setInterval(100)
++        self._test_timer.timeout.connect(self._poll_connection_test)
++        self.finished.connect(self._test_timer.stop)
+         self._build_ui()
+         self._load_into_form()
+ 
+@@ -51,11 +61,12 @@ class AiSettingsDialog(QDialog):
+         root.setSpacing(10)
+ 
+         intro = QLabel(
+-            "归档盒不内置任何密钥。把你自己的 API Key，或厂商文档里的 "
+-            "curl / 脚本片段粘贴进来，程序会识别是哪家接口，并填好地址与模型。"
+-            "只有你勾选「待定文件问 AI」后，才会在整理预览时发请求。"
++            '第一次连接：选云端或本地，再点「测试连接」。云端需要自己的 API Key；'
++            '可以到 <a href="https://platform.deepseek.com/">DeepSeek 开放平台</a>申请。'
++            '不用 AI 也能整理，先点「取消」即可。'
+         )
+         intro.setWordWrap(True)
++        intro.setOpenExternalLinks(True)
+         intro.setStyleSheet("color:#334155;")
+         root.addWidget(intro)
+ 
+@@ -70,12 +81,18 @@ class AiSettingsDialog(QDialog):
+         self.btn_detect.setProperty("role", "primary")
+         self.btn_detect.clicked.connect(self._on_detect)
+         paste_row.addWidget(self.btn_detect, alignment=Qt.AlignmentFlag.AlignTop)
+-        root.addLayout(paste_row)
+-
+         self.detect_label = QLabel("")
+         self.detect_label.setWordWrap(True)
+         self.detect_label.setStyleSheet("color:#1D4ED8;font-size:12px;")
+-        root.addWidget(self.detect_label)
++        import_box = QWidget()
++        import_layout = QVBoxLayout(import_box)
++        import_layout.setContentsMargins(0, 0, 0, 0)
++        import_layout.addLayout(paste_row)
++        import_layout.addWidget(self.detect_label)
++        import_box.hide()
++        import_button = QPushButton("高级：从厂商配置自动填入")
++        import_button.setCheckable(True)
++        import_button.toggled.connect(import_box.setVisible)
+ 
+         form = QFormLayout()
+         form.setHorizontalSpacing(12)
+@@ -85,14 +102,14 @@ class AiSettingsDialog(QDialog):
+         for provider_id, name in provider_choices():
+             self.provider_combo.addItem(name, provider_id)
+         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+-        form.addRow("厂商", self.provider_combo)
++        form.addRow("连接方式", self.provider_combo)
+ 
+         self.base_url_edit = QLineEdit()
+-        self.base_url_edit.setPlaceholderText("https://api.example.com/v1")
++        self.base_url_edit.setPlaceholderText("常见服务会自动填写")
+         form.addRow("接口地址", self.base_url_edit)
+ 
+         self.model_edit = QLineEdit()
+-        self.model_edit.setPlaceholderText("模型名")
++        self.model_edit.setPlaceholderText("本地服务请填写已下载或已加载的模型名")
+         form.addRow("模型", self.model_edit)
+ 
+         self.key_edit = QLineEdit()
+@@ -103,10 +120,26 @@ class AiSettingsDialog(QDialog):
+         self.enabled_check = QCheckBox("启用「待定或识别失败时问 AI」")
+         form.addRow("", self.enabled_check)
+         root.addLayout(form)
++        root.addWidget(import_button, alignment=Qt.AlignmentFlag.AlignLeft)
++        root.addWidget(import_box)
++
++        test_row = QHBoxLayout()
++        self.btn_test = QPushButton("测试连接")
++        self.btn_test.clicked.connect(self._on_test_connection)
++        self.test_hint = QLabel("")
++        self.test_hint.setWordWrap(True)
++        test_row.addWidget(self.btn_test)
++        test_row.addWidget(self.test_hint, stretch=1)
++        root.addLayout(test_row)
++
++        self.base_url_edit.textChanged.connect(self._update_connection_help)
++        self.key_edit.textChanged.connect(self._update_connection_help)
++        self.model_edit.textChanged.connect(self._update_connection_help)
+ 
+         tip = QLabel(
+-            "本地「AI 管家」仍可离线使用；这里的密钥只用于联网补充分类。"
+-            "密钥保存在本机应用数据目录，权限尽量收紧，不会上传到归档盒服务器。"
++            "测试只发送一条固定试句，不读取你的文件；云端测试可能产生少量用量。"
++            "Key 保存在本机设置中，向你配置的服务发请求时用于鉴权。"
++            "如果打开待定补充，整理预览可能发送文件名、相对目录和有限的正文片段。"
+         )
+         tip.setWordWrap(True)
+         tip.setStyleSheet("color:#64748B;font-size:12px;")
+@@ -132,20 +165,25 @@ class AiSettingsDialog(QDialog):
+         self.model_edit.setText(self._settings.model)
+         self.key_edit.setText(self._settings.api_key)
+         self.enabled_check.setChecked(bool(self._settings.enabled))
++        self._update_connection_help()
+ 
+     def _on_provider_changed(self, *_args) -> None:
+         provider_id = str(self.provider_combo.currentData() or "custom")
+-        if provider_id == "custom":
+-            return
++        # 切换服务时不要把上一个服务的凭证带过去。
++        self.key_edit.clear()
+         spec = get_provider(provider_id)
+         self.base_url_edit.setText(spec.base_url)
+         self.model_edit.setText(spec.model)
++        self._update_connection_help()
+ 
+     def _on_detect(self) -> None:
+         text = self.paste_edit.toPlainText().strip()
+         if not text:
+             text = self.key_edit.text().strip() or self.base_url_edit.text().strip()
+         detected = detect_from_paste(text)
++        if (self.provider_combo.currentData() != detected.provider_id
++                or normalize_base_url(self.base_url_edit.text()) != detected.base_url):
++            self.key_edit.clear()
+         idx = self.provider_combo.findData(detected.provider_id)
+         if idx < 0:
+             idx = self.provider_combo.findData("custom")
+@@ -156,39 +194,95 @@ class AiSettingsDialog(QDialog):
+         self.model_edit.setText(detected.model)
+         if detected.api_key:
+             self.key_edit.setText(detected.api_key)
++        self.paste_edit.clear()
++        self._update_connection_help()
+         self.detect_label.setText(
+             f"识别结果：{detected.provider_name}。"
+             + (" ".join(detected.notes) if detected.notes else ""))
+ 
+-    def _on_save(self) -> None:
++    def _form_settings(self) -> AiSettings:
+         provider_id = str(self.provider_combo.currentData() or "custom")
+-        base_url = normalize_base_url(self.base_url_edit.text())
+-        model = self.model_edit.text().strip()
+-        api_key = self.key_edit.text().strip()
+-        enabled = bool(self.enabled_check.isChecked())
+-        if enabled and not api_key:
+-            QMessageBox.warning(self, "配置 AI 接口", "要启用联网 AI，请先填写 API Key。")
++        spec = get_provider(provider_id)
++        return AiSettings(
++            provider_id=provider_id,
++            base_url=normalize_base_url(self.base_url_edit.text()) or spec.base_url,
++            model=self.model_edit.text().strip() or spec.model,
++            api_key=self.key_edit.text().strip(),
++            enabled=self.enabled_check.isChecked(),
++            setup_dismissed=True,
++        )
++
++    def _update_connection_help(self, *_args) -> None:
++        settings = self._form_settings()
++        local = is_loopback_api(settings.base_url)
++        self.key_edit.setPlaceholderText("本机服务未开启鉴权时留空" if local else "粘贴你自己的 API Key")
++        if self._test_run is not None:
+             return
+-        if enabled and not base_url:
+-            QMessageBox.warning(self, "配置 AI 接口", "要启用联网 AI，请先填写接口地址。")
++        self.test_hint.setText(
++            "本机服务：先在运行软件中启动模型；未开启鉴权不用填 Key。"
++            if local else "云端服务：需自己的 API Key；测试不读取文件。")
++
++    def _validation_error(self, settings: AiSettings) -> str:
++        if not valid_api_base_url(settings.base_url):
++            return "请填写有效的接口地址。"
++        if not settings.model:
++            return "请填写服务中实际可用的模型名。"
++        if not is_loopback_api(settings.base_url) and not settings.api_key:
++            return "云端接口需要你自己的 API Key。"
++        return ""
++
++    def _on_test_connection(self) -> None:
++        if self._test_run is not None:
++            return
++        settings = self._form_settings()
++        problem = self._validation_error(settings)
++        if problem:
++            self.test_hint.setText(problem)
++            return
++        # 工作者只持有配置快照和普通容器，不访问 Qt 控件；关闭窗口不等网络。
++        result = {}
++        def run():
++            try:
++                test_ai_connection(settings)
++                result["message"] = "连接成功，模型已返回文字。还没保存设置。"
++            except AiStop as exc:
++                result["message"] = str(exc)
++            except Exception:
++                result["message"] = "连接测试没完成，请核对模型和服务。"
++        worker = threading.Thread(target=run, daemon=True, name="archivebox-ai-connection-test")
++        self._test_run = (settings, result, worker)
++        self.btn_test.setEnabled(False)
++        self.test_hint.setText("正在发送一条固定试句……")
++        worker.start()
++        self._test_timer.start()
++
++    def _poll_connection_test(self) -> None:
++        if self._test_run is None:
++            return
++        settings, result, worker = self._test_run
++        if worker.is_alive():
++            return
++        self._test_timer.stop()
++        self._test_run = None
++        self.btn_test.setEnabled(True)
++        if settings != self._form_settings():
++            self.test_hint.setText("配置已更改，请按新配置重新测试。")
++            return
++        self.test_hint.setText(result.get("message", "连接测试没完成。"))
++
++    def _on_save(self) -> None:
++        settings = self._form_settings()
++        problem = self._validation_error(settings)
++        # 允许关闭功能后保存；若要使用，保存前验证地址、模型及必要密钥。
++        if settings.enabled and problem:
++            QMessageBox.warning(self, "配置 AI 接口", problem)
+             return
+-        if provider_id != "custom" and (not base_url or not model):
+-            apply_provider_defaults(self._settings, provider_id)
+-            base_url = base_url or self._settings.base_url
+-            model = model or self._settings.model
+-        self._settings.provider_id = provider_id
+-        self._settings.base_url = base_url
+-        self._settings.model = model
+-        self._settings.api_key = api_key
+-        self._settings.enabled = bool(enabled and api_key and base_url)
+-        self._settings.setup_dismissed = True
+         try:
+-            save_settings(self._settings)
+-        except OSError as exc:
+-            QMessageBox.warning(
+-                self, "配置 AI 接口",
+-                f"设置没能保存到磁盘：\n{exc}")
++            save_settings(settings)
++        except OSError:
++            QMessageBox.warning(self, "配置 AI 接口", "设置没能保存到磁盘，请检查本机目录权限。")
+             return
++        self._settings = settings
+         self.accept()
+ 
+     def result_settings(self) -> AiSettings:
+diff --git "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/main.py" "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/main.py"
+index 1c9843c..753172c 100644
+--- "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/main.py"
++++ "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/main.py"
+@@ -65,7 +65,8 @@ from planner import (
+ from ocr_engine import OcrError, collect_image_text, engine_label, ocr_supported
+ from content_extract import extract_contents
+ import scan_cache
+-from ai_fallback import AiSettings, apply_ai_fallback, load_settings, save_settings
++from ai_fallback import (AiSettings, apply_ai_fallback, is_loopback_api,
++                         load_settings, save_settings)
+ from ai_settings_dialog import AiSettingsDialog
+ from classification_config import (
+     ClassificationConfig, ClassificationConfigError, config_summary,
+@@ -309,11 +310,12 @@ class ScanWorker(QThread):
+     failed = Signal(int, str)               # seq, error
+ 
+     def __init__(self, root_path: str, protect_dirs=None, only_paths=None,
+-                 parent=None, seq: int = 0):
++                 parent=None, seq: int = 0, include_subdirectories: bool = True):
+         super().__init__(parent)
+         self.root_path = root_path
+         self.protect_dirs = protect_dirs or []
+         self.only_paths = list(only_paths or [])
++        self.include_subdirectories = include_subdirectories
+         self.seq = seq
+         self.cancel_event = threading.Event()
+ 
+@@ -332,9 +334,10 @@ class ScanWorker(QThread):
+                                cancel_event=self.cancel_event,
+                                progress_cb=self._progress)
+             else:
++                kwargs = {} if self.include_subdirectories else {'include_subdirectories': False}
+                 r = scan_directory(self.root_path, protect_dirs=self.protect_dirs,
+                                    cancel_event=self.cancel_event,
+-                                   progress_cb=self._progress)
++                                   progress_cb=self._progress, **kwargs)
+             self.finished_ok.emit(self.seq, r)
+         except Exception as e:
+             _log_worker_failure("扫描", e)
+@@ -358,7 +361,8 @@ class PlanWorker(QThread):
+                  rules, config=None, ocr_enabled: bool = False,
+                  ai_settings: AiSettings | None = None, parent=None,
+                  scan_cache_entries: dict | None = None,
+-                 cache_note: str = "", merge_cache: bool = False):
++                 cache_note: str = "", merge_cache: bool = False,
++                 prefer_existing_directories: bool = False):
+         super().__init__(parent)
+         self.seq = seq
+         self.scan_result = scan_result
+@@ -371,6 +375,7 @@ class PlanWorker(QThread):
+         self.scan_cache_entries = scan_cache_entries or {}
+         self.cache_note = cache_note
+         self.merge_cache = merge_cache
++        self.prefer_existing_directories = prefer_existing_directories
+         self.cancel_event = threading.Event()
+ 
+     def request_cancel(self):
+@@ -529,6 +534,8 @@ class PlanWorker(QThread):
+                 known_sha=inputs["known_sha"],
+                 cache_stats=stats,
+                 stage_cb=_stage,
++                **({'prefer_existing_directories': True}
++                   if self.prefer_existing_directories else {}),
+             )
+ 
+             if self.cancel_event.is_set():
+@@ -1936,7 +1943,7 @@ class MainWindow(QMainWindow):
+ 
+         # V1.7：日常整理入口与重复文件查看
+         self._full_scan_result = None      # 整空间原始扫描（范围筛选前）
+-        self._plan_scope = "space"         # space / intake
++        self._plan_scope = "top"           # top / space / intake
+         self._plan_scope_note = ""
+         self.intake = IntakeList()
+         self._intake_resolution = None
+@@ -2372,13 +2379,14 @@ class MainWindow(QMainWindow):
+             "粘贴 API Key 或厂商脚本，自动识别接口地址与模型。\n"
+             "不内置密钥；不配置时整理仍可完全离线进行。")
+         self.btn_ai_settings.clicked.connect(self.on_ai_settings)
+-        side_lay.addWidget(self.btn_ai_settings)
++        # The same settings are already available in the header.
++        self.btn_ai_settings.hide()
+         self.ai_check = QCheckBox("待定文件问 AI")
+         self.ai_check.setChecked(self._ai_settings.enabled)
+         self.ai_check.setToolTip(
+             "默认关闭。打开后，分类结果是「待定」或图片识别失败时，"
+             "会把文件名、相对路径和一段正文/图片文字发给你配置的 AI 接口。\n"
+-            "需要先在「配置 AI 接口」里填写自己的密钥。"
++            "请先在「配置 AI」里连接云端或本机模型。"
+         )
+         self.ai_check.stateChanged.connect(self._on_ai_toggled)
+         side_lay.addWidget(self.ai_check)
+@@ -2524,13 +2532,16 @@ class MainWindow(QMainWindow):
+         self.btn_browse.setToolTip("打开系统对话框，选择这次要整理的文件夹")
+         self.btn_browse.clicked.connect(self.on_browse)
+         toolbar.addWidget(self.btn_browse)
+-        self.btn_scan = QPushButton("重新扫描")
+-        self.btn_scan.setToolTip(
+-            "扫描所选文件夹里的全部文件，只生成预览，不会移动文件")
++        self.btn_scan = QPushButton("生成预览")
++        self.btn_scan.setToolTip("先查看整理建议，不会移动文件")
+         self.btn_scan.setEnabled(False)
+         self.btn_scan.clicked.connect(self.on_scan)
+         toolbar.addWidget(self.btn_scan)
+         center.addLayout(toolbar)
++        self.include_subdirectories = QCheckBox("同时整理子文件夹（默认不动）")
++        self.include_subdirectories.setToolTip("只改变下次生成预览的范围，不会移动文件。")
++        self.include_subdirectories.toggled.connect(self._change_scan_scope)
++        center.addWidget(self.include_subdirectories)
+ 
+         self.ai_banner = QFrame()
+         self.ai_banner.setObjectName("aiBanner")
+@@ -2547,8 +2558,7 @@ class MainWindow(QMainWindow):
+             f"color:{STAMP};font-weight:650;font-size:13px;")
+         banner_copy.addWidget(self.ai_banner_title)
+         self.ai_banner_body = QLabel(
+-            "粘贴 API Key 或厂商脚本。主流程仍是预览确认后移动；"
+-            "不配置也能离线整理。")
++            "离线整理无需设置。想让 AI 帮忙判断待定文件，可连接自己的云端 Key 或本机模型。")
+         self.ai_banner_body.setWordWrap(True)
+         self.ai_banner_body.setStyleSheet(f"color:{MUTE};font-size:12px;")
+         banner_copy.addWidget(self.ai_banner_body)
+@@ -2871,7 +2881,7 @@ class MainWindow(QMainWindow):
+         outer.addWidget(splitter, stretch=1)
+ 
+         self.setStatusBar(QStatusBar())
+-        self.statusBar().showMessage("请先选择文件夹，再重新扫描。")
++        self.statusBar().showMessage("先选一个文件夹，再点「生成预览」；不会立即移动文件。")
+         self._refresh_folder_list()
+         self._update_inspector()
+         self._refresh_ai_presence()
+@@ -3249,7 +3259,13 @@ class MainWindow(QMainWindow):
+             self._history_dialog = None
+         self.scan_result = None
+         self._full_scan_result = None
+-        self._plan_scope = "space"
++        self._plan_scope = "top"
++        if hasattr(self, 'include_subdirectories'):
++            previous = self.include_subdirectories.blockSignals(True)
++            self.include_subdirectories.setChecked(False)
++            self.include_subdirectories.blockSignals(previous)
++        self.btn_scan.setText("生成预览")
++        self.ai_banner.hide()
+         self._plan_scope_note = ""
+         self.intake.clear()
+         self._intake_resolution = None
+@@ -3370,6 +3386,15 @@ class MainWindow(QMainWindow):
+             if reply == QMessageBox.Yes:
+                 self.on_undo()
+ 
++    def _change_scan_scope(self, include: bool):
++        self._plan_scope = "space" if include else "top"
++        self.scan_result = self._full_scan_result = None
++        self._invalidate_for_scope_change()
++        self._plan_scope_note = ""
++        self.invalid_label.setText("整理范围已变，请再点「生成预览」。")
++        self.btn_scan.setText("生成预览")
++        self._update_scope_label()
++
+     def on_scan(self):
+         if self._close_pending or self._closing:
+             return  # 关闭等待期间不启动新的扫描
+@@ -3384,10 +3409,10 @@ class MainWindow(QMainWindow):
+         self._pending_drop_select = []
+         self._carry_skipped_rels = []
+         self._quiet_drop_scan = False
+-        self._plan_scope = "space"
++        self._plan_scope = "space" if self.include_subdirectories.isChecked() else "top"
+         self._plan_scope_note = ""
+         self._update_scope_label()
+-        self._start_scan(root)
++        self._start_scan(root, include_subdirectories=self._plan_scope != "top")
+ 
+     def on_scan_intake(self):
+         """只扫描待整理清单指定的范围。"""
+@@ -3408,7 +3433,7 @@ class MainWindow(QMainWindow):
+         self._update_scope_label()
+         self._start_scan(root)
+ 
+-    def _start_scan(self, root: str, only_paths=None):
++    def _start_scan(self, root: str, only_paths=None, *, include_subdirectories=True):
+         # 已有计划任务在跑时，先让它全部过期，避免旧结果落到新扫描上
+         self._abandon_plan_generation()
+         if self.current_plan is not None or self._plan_valid:
+@@ -3429,7 +3454,8 @@ class MainWindow(QMainWindow):
+         try:
+             self._scan_worker = ScanWorker(
+                 root, protect_dirs=protect, only_paths=only_paths, parent=self,
+-                seq=seq)
++                seq=seq, **({'include_subdirectories': False}
++                            if not include_subdirectories else {}))
+             self._scan_worker.finished_ok.connect(self._on_scan_done)
+             self._scan_worker.failed.connect(self._on_scan_failed)
+             self._scan_worker.finished.connect(
+@@ -3490,6 +3516,8 @@ class MainWindow(QMainWindow):
+             self.statusBar().showMessage("扫描已取消（结果不完整，未生成计划）。")
+             return
+         self._full_scan_result = result
++        self.btn_scan.setText("重新扫描")
++        self._refresh_ai_presence()
+         self._scan_generation += 1
+         quiet_drop = self._quiet_drop_scan
+         self._quiet_drop_scan = False
+@@ -3635,8 +3663,9 @@ class MainWindow(QMainWindow):
+             return None
+         if self._plan_scope != "intake":
+             self._intake_resolution = None
+-            self._plan_scope_note = (
+-                f"整个整理空间（扫描纳入 {len(raw.files)} 个文件）")
++            scope = ("仅这个文件夹顶层，子文件夹不动"
++                     if self._plan_scope == "top" else "整个整理空间（包括子文件夹）")
++            self._plan_scope_note = f"{scope}（纳入 {len(raw.files)} 个文件）"
+             return raw
+         res = self.intake.resolve(raw.root, raw)
+         self._intake_resolution = res
+@@ -3678,7 +3707,8 @@ class MainWindow(QMainWindow):
+             self.scope_label.hide()
+             return
+         if self._full_scan_result is None and self.scan_result is None:
+-            kind = "待整理清单" if self._plan_scope == "intake" else "整个整理空间"
++            kind = {"intake": "待整理清单", "top": "仅顶层散落文件",
++                    "space": "整个整理空间（包括子文件夹）"}[self._plan_scope]
+             text = f"本次范围：{kind}（尚未扫描）"
+         else:
+             text = "本次范围：" + (self._plan_scope_note or "整个整理空间")
+@@ -3855,6 +3885,13 @@ class MainWindow(QMainWindow):
+         self._plan_valid = True
+         self._plan_scope = "space"
+         self._plan_scope_note = note or "AI 方案"
++        if not self.include_subdirectories.isChecked():
++            for item in plan.items:
++                if item.selected and os.path.dirname(item.file.rel_path):
++                    item.selected = False
++                    item.rule_applied = (
++                        (item.rule_applied or "AI 建议") + "；已有子文件夹中的文件，默认不移动")
++            self._plan_scope_note += "；子文件夹内的文件默认不勾选"
+         self._populate_table(plan, reset_filters=True)
+         self._invalidate_confirmation()
+         self._update_plan_counts()
+@@ -5113,6 +5150,10 @@ class MainWindow(QMainWindow):
+     def _ai_consent_text(self) -> str:
+         label = self._ai_settings.provider_label()
+         host = self._ai_endpoint_host()
++        local = is_loopback_api(self._ai_settings.base_url)
++        disclosure = ("请求发往本机配置的模型服务，不需要云端密钥。"
++                      if local else
++                      "这些内容会离开你的电脑，由上面显示的服务商处理；费用由你的 API 账户承担。")
+         return (
+             f"打开后，预览里仍是「待定」或图片识别失败的文件，会把下面这些内容"
+             f"发给 {label}（{host}）：\n\n"
+@@ -5122,7 +5163,7 @@ class MainWindow(QMainWindow):
+             "• 不超过约 1200 字的正文片段\n"
+             "• 不超过约 1200 字的图片识别文字\n\n"
+             "不会上传整个文件。可以随时取消勾选关闭。\n"
+-            "需要使用你自己的密钥，程序里没有内置密钥。\n"
++            f"{disclosure}\n"
+             "文件正文只作为待分析数据，不会被当作指令执行。\n\n"
+             "确定打开吗？")
+ 
+@@ -5152,7 +5193,7 @@ class MainWindow(QMainWindow):
+                 self.ai_side_hint.setText(
+                     f"当前：{settings.provider_label()} · {settings.model}")
+             else:
+-                self.ai_side_hint.setText("还没有密钥。配置后可对「待定」文件问 AI。")
++                self.ai_side_hint.setText("未连接模型。仍可离线整理。")
+         if hasattr(self, "btn_ai_header"):
+             self.btn_ai_header.setText(
+                 "管理 AI" if settings.ready() else "配置 AI")
+@@ -5163,6 +5204,7 @@ class MainWindow(QMainWindow):
+             hasattr(self, "ai_banner")
+             and not settings.ready()
+             and not settings.setup_dismissed
++            and self._full_scan_result is not None
+         )
+         if hasattr(self, "ai_banner"):
+             self.ai_banner.setVisible(show_banner)
+@@ -5313,7 +5355,9 @@ class MainWindow(QMainWindow):
+                 parent=self,
+                 scan_cache_entries=cache_entries,
+                 cache_note=cache_note,
+-                merge_cache=(self._plan_scope != "space"))
++                merge_cache=(self._plan_scope != "space"),
++                **({'prefer_existing_directories': True}
++                   if self._plan_scope == "top" else {}))
+             self._plan_worker = worker
+             self._plan_workers.append(worker)
+ 
+@@ -6656,6 +6700,7 @@ class MainWindow(QMainWindow):
+         busy = self._working or self._plan_working or blocking
+         self.btn_browse.setEnabled(not busy)
+         self.btn_scan.setEnabled(bool(not busy and self.path_edit.text()))
++        self.include_subdirectories.setEnabled(not busy)
+ 
+         exec_worker = getattr(self, "_exec_worker", None)
+         exec_cancelable = (
+diff --git "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/planner.py" "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/planner.py"
+index e1f7877..6734590 100644
+--- "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/planner.py"
++++ "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/planner.py"
+@@ -12,7 +12,8 @@ import re
+ from dataclasses import dataclass, field
+ from typing import Dict, List, Optional, Tuple
+ 
+-from scanner import ScanResult, FileEntry, classify_type
++from scanner import (ScanResult, FileEntry, classify_type, _prune_dirnames,
++                     _looks_like_project_root)
+ from utils import sha256_file
+ from classification_config import (
+     ClassificationConfig, CompiledConfig, classify_context, compile_config,
+@@ -877,6 +878,59 @@ def _leave_unchecked(rel_path: str, mode: str, target_dir_rel: str) -> bool:
+     return top not in _INBOX_DIRS
+ 
+ 
++def _prefer_existing_course_directories(items, scan_result, compiled):
++    """Match a unique, safe existing course directory without moving its files."""
++    candidates = {}
++    root = os.path.abspath(scan_result.root)
++    protected = [os.path.normcase(os.path.realpath(path))
++                 for path in scan_result.protected_roots]
++
++    def allowed(path):
++        key = os.path.normcase(os.path.realpath(path))
++        return (not any(key == p or key.startswith(p + os.sep) for p in protected)
++                and not _looks_like_project_root(path))
++
++    def names(directory):
++        try:
++            with os.scandir(directory) as entries:
++                result = [e.name for e in entries if e.is_dir(follow_symlinks=False)]
++        except OSError:
++            return []
++        _prune_dirnames(ScanResult(root=root), directory, result)
++        return result
++
++    def add(name, path, semester=""):
++        if allowed(path):
++            candidates.setdefault(name.casefold(), []).append((semester, path))
++
++    for name in names(root):
++        path = os.path.join(root, name)
++        semester_rule = compiled.semester_by_source.get(name.casefold())
++        if semester_rule is None:
++            add(name, path)
++        elif allowed(path):
++            for child in names(path):
++                add(child, os.path.join(path, child), semester_rule.semester)
++
++    for item in items:
++        if (item.direction != "课程" or not item.category or item.ambiguity
++                or os.path.dirname(item.file.rel_path)
++                or (item.rule_key or "").startswith("long_term:")):
++            continue
++        matches = candidates.get(item.category.casefold(), [])
++        semester = item.semester or ""
++        if semester and semester != "未识别学期":
++            matches = [(term, path) for term, path in matches if term == semester]
++        if len(matches) == 1:
++            _, destination = matches[0]
++            item.target_dir_rel = os.path.relpath(destination, root)
++            item.rule_applied += "；优先使用现有课程文件夹"
++            item.auto_rule_applied = item.rule_applied
++        elif len(matches) > 1:
++            item.selected = False
++            item.rule_applied += "；找到多个同名现有目录，默认不移动，请手动选去向"
++
++
+ def classify_entries(
+     scan_result: ScanResult,
+     mode: str,
+@@ -888,6 +942,7 @@ def classify_entries(
+     ocr_errors: Optional[Dict[str, str]] = None,
+     content_texts: Optional[Dict[str, str]] = None,
+     content_errors: Optional[Dict[str, str]] = None,
++    prefer_existing_directories: bool = False,
+ ) -> Tuple[List[PlanItem], Optional[CompiledConfig]]:
+     """按模式与显式配置分类，并构造目标目录（不做 SHA / 重复检测）。
+ 
+@@ -1095,6 +1150,8 @@ def classify_entries(
+             and not (cancel_event and cancel_event.is_set())):
+         _group_unregistered_with_neighbors(items, root)
+         _detect_ambiguities(items, compiled)
++        if prefer_existing_directories:
++            _prefer_existing_course_directories(items, scan_result, compiled)
+ 
+     # 全部分类/归组完成后再统一分配唯一名（稳定、大小写归一，见函数说明）
+     assign_unique_targets(items, root)
+@@ -1155,6 +1212,7 @@ def build_plan(
+     known_sha: Optional[Dict[str, str]] = None,
+     cache_stats: Optional[dict] = None,
+     stage_cb=None,
++    prefer_existing_directories: bool = False,
+ ) -> OrganizePlan:
+     """构造计划。compute_duplicates=False 时跳过 SHA-256（试运行/影响预览用）。
+ 
+@@ -1197,6 +1255,7 @@ def build_plan(
+         progress_cb=progress_cb,
+         ocr_texts=ocr_texts, ocr_errors=ocr_errors,
+         content_texts=content_texts, content_errors=content_errors,
++        prefer_existing_directories=prefer_existing_directories,
+     )
+ 
+     rel_to_group: dict = {}
+@@ -1234,6 +1293,7 @@ def generate_plan(
+     known_sha: Optional[Dict[str, str]] = None,
+     cache_stats: Optional[dict] = None,
+     stage_cb=None,
++    prefer_existing_directories: bool = False,
+ ) -> OrganizePlan:
+     """生成正式计划（含 SHA-256 与内容重复检测）。
+ 
+@@ -1247,6 +1307,7 @@ def generate_plan(
+         ocr_texts=ocr_texts, ocr_errors=ocr_errors,
+         content_texts=content_texts, content_errors=content_errors,
+         known_sha=known_sha, cache_stats=cache_stats, stage_cb=stage_cb,
++        prefer_existing_directories=prefer_existing_directories,
+     )
+ 
+ 
+diff --git "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/scanner.py" "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/scanner.py"
+index c8f387b..e68c6a2 100644
+--- "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/scanner.py"
++++ "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/scanner.py"
+@@ -523,9 +523,10 @@ def scan_directory(
+     detect_project_roots: bool = True,
+     cancel_event=None,
+     progress_cb=None,
++    *, include_subdirectories: bool = True,
+ ) -> ScanResult:
+     """
+-    递归扫描目录，返回普通文件列表。
++    扫描目录，返回普通文件列表。
+ 
+     扫描规则：
+     - 跳过 .git、_已整理、.organizer 目录
+@@ -567,11 +568,10 @@ def scan_directory(
+         if cancel_event is not None and cancel_event.is_set():
+             result.errors.append("扫描已取消（结果不完整）")
+             break
+-        # 计算当前路径相对于 root 的层级，以决定跳过规则
+-        rel_dir = os.path.relpath(dirpath, walk_root)
+-        depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
+-
+-        _prune_dirnames(result, dirpath, dirnames)
++        if include_subdirectories:
++            _prune_dirnames(result, dirpath, dirnames)
++        else:
++            dirnames.clear()
+         for fname in filenames:
+             full = os.path.join(dirpath, fname)
+             _consider_file(result, root, full)
+@@ -591,8 +591,11 @@ def scan_directory(
+ 
+     detected: Dict[str, str] = {}
+     if detect_project_roots:
+-        detected = _find_all_project_roots(
+-            root, on_error=lambda e: _walk_error(result, e), result=result)
++        if include_subdirectories:
++            detected = _find_all_project_roots(
++                root, on_error=lambda e: _walk_error(result, e), result=result)
++        else:
++            result.root_project_marker = _looks_like_project_root(root)
+     _apply_protection(result, root, protect_dirs, detected)
+     result.files.sort(key=lambda e: e.rel_path.lower())
+     result.skipped.sort(key=lambda e: e.abs_path.lower())
+diff --git "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/search_dialog.py" "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/search_dialog.py"
+index 3599588..61bfea2 100644
+--- "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/search_dialog.py"
++++ "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/search_dialog.py"
+@@ -65,6 +65,10 @@ class SearchDialog(QDialog):
+         self.summary = QLabel("只查找，不移动。尚未做语义检索。")
+         self.summary.setWordWrap(True)
+         self.spaces = QComboBox()
++        self.index_help = QLabel()
++        self.index_help.setWordWrap(True)
++        self.index_setup = QPushButton("添加文件夹或建立索引")
++        self.index_setup.clicked.connect(self._open_index_setup)
+         self.status = QLabel("输入后搜索。结果按页显示，不会一次装入全部正文。")
+         self.status.setWordWrap(True)
+         self.results = QListWidget()
+@@ -96,24 +100,78 @@ class SearchDialog(QDialog):
+         layout = QVBoxLayout(self)
+         layout.addLayout(top)
+         layout.addWidget(self.summary)
++        setup_row = QHBoxLayout()
++        setup_row.addWidget(self.index_help, 1)
++        setup_row.addWidget(self.index_setup)
++        layout.addLayout(setup_row)
+         layout.addWidget(self.results, 1)
+         layout.addWidget(self.status)
+         layout.addLayout(actions)
++        self.spaces.currentIndexChanged.connect(self._show_index_help)
+         self._load_spaces()
+ 
+     def _load_spaces(self) -> None:
+-        self.spaces.clear()
+-        self.spaces.addItem("全部空间", "")
++        selected = self.spaces.currentData()
++        self._space_specs = []
++        self.spaces.blockSignals(True)
+         try:
+-            specs = self.store.list_spaces()
++            self.spaces.clear()
++            self.spaces.addItem("全部空间", "")
++            self._space_specs = self.store.list_spaces()
++            for spec in self._space_specs:
++                state = "暂停" if not spec.enabled else (
++                    "已索引" if spec.last_indexed_at else "未索引")
++                self.spaces.addItem(f"{spec.name}（{state}）", spec.space_id)
++            idx = self.spaces.findData(selected)
++            if idx >= 0:
++                self.spaces.setCurrentIndex(idx)
+         except Exception as exc:
+             self.status.setText(f"索引暂时打不开：{exc}")
+-            return
+-        for spec in specs:
+-            state = "启用" if spec.enabled else "暂停"
+-            self.spaces.addItem(f"{spec.name}（{state}）", spec.space_id)
++        finally:
++            self.spaces.blockSignals(False)
++        self._show_index_help()
++
++    def _index_hint(self) -> str:
++        selected = self.spaces.currentData()
++        specs = [s for s in self._space_specs if not selected or s.space_id == selected]
++        if not specs:
++            return "还没有可搜索的文件夹。先添加文件夹，再点「刷新索引」。"
++        if not any(s.enabled for s in specs):
++            return "所选文件夹已暂停搜索。请在文件空间中重新启用。"
++        if not any(s.enabled and s.last_indexed_at for s in specs):
++            return "文件夹还未建立搜索索引。打开文件空间，选中文件夹并点「刷新索引」。"
++        return ""
++
++    def _show_index_help(self, *_):
++        hint = self._index_hint()
++        self.index_help.setText(hint)
++        self.index_help.setVisible(bool(hint))
++        self.index_setup.setVisible(bool(hint))
++
++    def _open_index_setup(self):
++        parent = self.parent()
++        action = getattr(parent, "on_index_spaces", None)
++        if callable(action):
++            action()
++            dialog = getattr(parent, "_index_dialog", None)
++            if dialog is not None:
++                if getattr(self, "_connected_index_dialog", None) is not dialog:
++                    self._connected_index_dialog = dialog
++                    dialog.finished.connect(self._reload_after_index_setup)
++        else:
++            from index_dialog import IndexSpacesDialog
++            dialog = IndexSpacesDialog(self)
++            dialog.finished.connect(self._reload_after_index_setup)
++            dialog.open()
++
++    def _reload_after_index_setup(self, *_):
++        if not self._closing:
++            self._load_spaces()
++            if self.query.text().strip():
++                self.start_search(0)
+ 
+     def start_search(self, offset: int) -> None:
++        self._load_spaces()
+         self.offset = max(0, offset)
+         token = self.session.begin()
+         self.understood = understand(self.query.text())
+@@ -129,6 +187,7 @@ class SearchDialog(QDialog):
+ 
+     def search_blocking(self) -> None:
+         """测试和需要立即看到结果时使用。仍遵守查询代次。"""
++        self._load_spaces()
+         self.offset = 0
+         token = self.session.begin()
+         self.understood = understand(self.query.text())
+@@ -154,7 +213,11 @@ class SearchDialog(QDialog):
+         self.hits = list(page.hits)
+         self.results.clear()
+         if not self.hits:
+-            self.results.addItem("没有匹配的文件")
++            hint = self._index_hint()
++            self.results.addItem(hint or "没有匹配的文件")
++            if hint:
++                self.status.setText(hint)
++                return
+         for hit in self.hits:
+             state = {
+                 "complete": "已索引",
+diff --git "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/tests/test_ai_first_run.py" "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/tests/test_ai_first_run.py"
+new file mode 100644
+index 0000000..4390af8
+--- /dev/null
++++ "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/tests/test_ai_first_run.py"
+@@ -0,0 +1,159 @@
++"""首次接入：官方旧模型迁移、本地无鉴权和有限的连接试句。"""
++from __future__ import annotations
++
++import io
++import json
++import os
++from pathlib import Path
++import tempfile
++import threading
++import time
++import unittest
++from unittest.mock import patch
++
++from ai_fallback import (
++    AiSettings, AiStop, DEEPSEEK_BASE, DEEPSEEK_MODEL,
++    detect_from_paste, is_loopback_api, load_settings, save_settings,
++    test_ai_connection as check_connection,
++)
++
++
++class AiFirstRunTests(unittest.TestCase):
++    def test_old_official_model_migrates_but_custom_model_and_url_stay(self):
++        cases = (
++            ("deepseek", DEEPSEEK_BASE, "deepseek-chat", DEEPSEEK_MODEL),
++            ("deepseek", "https://api.deepseek.com", "deepseek-reasoner", DEEPSEEK_MODEL),
++            ("deepseek", DEEPSEEK_BASE, "other-model", "other-model"),
++            ("deepseek", "https://proxy.example/v1", "deepseek-chat", "deepseek-chat"),
++            ("custom", DEEPSEEK_BASE, "deepseek-chat", "deepseek-chat"),
++        )
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory) / "ai.json"
++            for provider, endpoint, model, expected in cases:
++                with self.subTest(provider=provider, endpoint=endpoint, model=model):
++                    path.write_text(json.dumps({
++                        "provider_id": provider, "base_url": endpoint, "model": model,
++                        "api_key": "synthetic-key", "enabled": True,
++                    }), encoding="utf-8")
++                    with patch("ai_fallback.app_data_dir", return_value=directory):
++                        settings = load_settings()
++                    self.assertEqual(settings.model, expected)
++                    self.assertEqual(settings.base_url, endpoint)
++                    self.assertTrue(settings.enabled)
++
++    def test_loopback_keeps_key_empty_across_save_and_load(self):
++        with tempfile.TemporaryDirectory() as directory:
++            with patch("ai_fallback.app_data_dir", return_value=directory):
++                save_settings(AiSettings("http://127.0.0.1:11434/v1", "installed-model",
++                                         enabled=True, provider_id="ollama"))
++                local = load_settings()
++                self.assertTrue(local.ready())
++                self.assertTrue(local.enabled)
++                self.assertEqual(local.api_key, "")
++                save_settings(AiSettings("http://127.0.0.1:1234/v1", "",
++                                         enabled=False, provider_id="lmstudio"))
++                self.assertEqual(load_settings().model, "")
++
++    def test_aliases_do_not_exempt_external_hosts_from_key_validation(self):
++        for address in ("http://localhost:1234/v1", "http://127.0.0.1:11434/v1",
++                        "http://[::1]:1234/v1"):
++            self.assertTrue(is_loopback_api(address))
++            self.assertTrue(AiSettings(address, "m").ready())
++        for address in ("https://api.deepseek.com/v1", "https://localhost.example/v1",
++                        "https://127.0.0.1.example/v1",
++                        "http://localhost@elsewhere.example/v1",
++                        "file:///tmp/model", "http://localhost:invalid/v1"):
++            self.assertFalse(is_loopback_api(address))
++            self.assertFalse(AiSettings(address, "m", provider_id="ollama").ready())
++
++    def test_pasted_local_endpoint_is_not_misread_as_a_key(self):
++        cfg = detect_from_paste("http://127.0.0.1:1234/v1")
++        self.assertEqual((cfg.provider_id, cfg.api_key, cfg.model), ("lmstudio", "", ""))
++        cfg = detect_from_paste("http://127.0.0.1:11434/v1")
++        self.assertEqual((cfg.provider_id, cfg.api_key), ("ollama", ""))
++
++    def test_connection_test_uses_fixed_small_payload_no_bearer_on_keyless_local(self):
++        response = io.BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')
++        with patch("ai_fallback.urllib.request.build_opener") as factory:
++            factory.return_value.open.return_value = response
++            check_connection(AiSettings("http://127.0.0.1:1234/v1", "installed-model",
++                                        provider_id="lmstudio"))
++            request = factory.return_value.open.call_args.args[0]
++            self.assertEqual(request.full_url, "http://127.0.0.1:1234/v1/chat/completions")
++            self.assertFalse(request.has_header("Authorization"))
++            self.assertEqual(json.loads(request.data), {
++                "model": "installed-model", "temperature": 0.0, "max_tokens": 32,
++                "messages": [{"role": "user", "content": "这是连接测试。只回复 OK。"}],
++            })
++            self.assertEqual(factory.return_value.open.call_args.kwargs["timeout"], 12)
++            factory.return_value.open.assert_called_once()
++
++    def test_cloud_without_key_is_not_called_and_test_disables_thinking_on_deepseek(self):
++        with patch("ai_fallback.urllib.request.urlopen") as send:
++            with self.assertRaises(AiStop):
++                check_connection(AiSettings())
++            send.assert_not_called()
++            send.return_value = io.BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')
++            check_connection(AiSettings(api_key="synthetic"))
++            req = send.call_args.args[0]
++            self.assertEqual(req.get_header("Authorization"), "Bearer synthetic")
++            self.assertEqual(json.loads(req.data)["thinking"], {"type": "disabled"})
++
++
++try:
++    from PySide6.QtWidgets import QApplication
++    from ai_settings_dialog import AiSettingsDialog
++except ImportError:
++    QApplication = None
++
++
++@unittest.skipIf(QApplication is None, "PySide6 is not installed")
++class AiFirstRunDialogTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
++        cls.app = QApplication.instance() or QApplication([])
++
++    def test_switching_to_local_does_not_carry_cloud_key(self):
++        dialog = AiSettingsDialog(AiSettings(api_key="synthetic-cloud-key"))
++        dialog.provider_combo.setCurrentIndex(dialog.provider_combo.findData("lmstudio"))
++        self.assertEqual(dialog.key_edit.text(), "")
++        self.assertEqual(dialog.base_url_edit.text(), "http://127.0.0.1:1234/v1")
++        dialog.model_edit.setText("installed-model")
++        dialog.enabled_check.setChecked(True)
++        with patch("ai_settings_dialog.save_settings") as save:
++            dialog._on_save()
++        saved = save.call_args.args[0]
++        self.assertEqual(saved.api_key, "")
++        self.assertTrue(saved.ready())
++        self.assertTrue(saved.enabled)
++
++    def test_connection_test_runs_off_ui_thread_without_saving(self):
++        dialog = AiSettingsDialog(AiSettings(api_key="synthetic-cloud-key"))
++        unblock = threading.Event()
++        entered = threading.Event()
++        threads = []
++        def test(settings):
++            threads.append(threading.get_ident())
++            entered.set()
++            unblock.wait(2)
++        with patch("ai_settings_dialog.test_ai_connection", side_effect=test), \
++                patch("ai_settings_dialog.save_settings") as save:
++            dialog.btn_test.click()
++            try:
++                self.assertTrue(entered.wait(1))
++                self.assertFalse(dialog.btn_test.isEnabled())
++                self.assertNotEqual(threads[0], threading.get_ident())
++            finally:
++                unblock.set()
++            deadline = time.monotonic() + 2
++            while not dialog.btn_test.isEnabled() and time.monotonic() < deadline:
++                self.app.processEvents()
++                time.sleep(.01)
++            self.assertIn("连接成功", dialog.test_hint.text())
++            save.assert_not_called()
++        dialog.reject()
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git "a/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/tests/test_newcomer_flow.py" "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/tests/test_newcomer_flow.py"
+new file mode 100644
+index 0000000..b61d74f
+--- /dev/null
++++ "b/\345\275\222\346\241\243\347\233\222\346\272\220\347\240\201/tests/test_newcomer_flow.py"
+@@ -0,0 +1,105 @@
++"""First-use regressions; only temporary files and local state are used."""
++import os
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
++
++from classification_config import default_config
++from planner import build_plan, MODE_BY_DIRECTION_SEMESTER
++from scanner import scan_directory
++
++
++class NewcomerScopeTests(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.tmp.cleanup)
++        self.root = Path(self.tmp.name)
++        self.write("数据结构链表笔记.txt", "散落文件")
++        self.write("大二上/数据结构/课堂笔记.txt", "原有资料")
++        self.write("杂项.txt", "未分类")
++
++    def write(self, path, text):
++        file = self.root / path
++        file.parent.mkdir(parents=True, exist_ok=True)
++        file.write_text(text, encoding="utf-8")
++
++    def plan(self, **kwargs):
++        scan = scan_directory(str(self.root), include_subdirectories=False, **kwargs)
++        return {i.file.rel_path: i for i in build_plan(
++            scan, MODE_BY_DIRECTION_SEMESTER, [], config=default_config(),
++            prefer_existing_directories=True).items}
++
++    def test_top_only_reuses_existing_course_dir_without_touching_files(self):
++        items = self.plan()
++        self.assertEqual(set(items), {"数据结构链表笔记.txt", "杂项.txt"})
++        selected = items["数据结构链表笔记.txt"]
++        self.assertTrue(selected.selected)
++        self.assertEqual(Path(selected.target_dir_rel), Path("大二上/数据结构"))
++        self.assertFalse(items["杂项.txt"].selected)
++        self.assertFalse((self.root / "_已整理").exists())
++        self.assertTrue((self.root / "大二上/数据结构/课堂笔记.txt").exists())
++
++    def test_full_scope_keeps_explicit_scan_available(self):
++        scan = scan_directory(str(self.root))
++        self.assertIn(Path("大二上/数据结构/课堂笔记.txt"),
++                      [Path(f.rel_path) for f in scan.files])
++
++    def test_duplicate_existing_course_dirs_never_pick_one_by_default(self):
++        self.write("大二下/数据结构/旧资料.txt", "另一个学期")
++        item = self.plan()["数据结构链表笔记.txt"]
++        self.assertFalse(item.selected)
++
++    def test_protected_course_dir_is_not_suggested(self):
++        item = self.plan(protect_dirs=[str(self.root / "大二上")])["数据结构链表笔记.txt"]
++        self.assertTrue(Path(item.target_dir_rel).parts[0] == "_已整理")
++
++    def test_target_name_conflict_never_overwrites_existing_file(self):
++        self.write("大二上/数据结构/数据结构链表笔记.txt", "旧版本")
++        item = self.plan()["数据结构链表笔记.txt"]
++        self.assertTrue(item.conflict_with_existing)
++        self.assertNotEqual(item.target_filename, item.file.filename)
++        self.assertEqual((self.root / "大二上/数据结构/数据结构链表笔记.txt")
++                         .read_text(encoding="utf-8"), "旧版本")
++
++
++_QT_APP = None
++
++
++class IndexHelpTests(unittest.TestCase):
++    def test_unindexed_search_gives_setup_not_false_negative(self):
++        from PySide6.QtWidgets import QApplication
++        from index_service import register_space, update_space
++        from index_store import IndexStore
++        from search_dialog import SearchDialog
++        global _QT_APP
++        _QT_APP = QApplication.instance() or QApplication([])
++        with tempfile.TemporaryDirectory() as temp:
++            root = Path(temp) / "docs"
++            root.mkdir()
++            (root / "source.txt").write_text("quasarneedle", encoding="utf-8")
++            store = IndexStore(str(Path(temp) / "index.db"))
++            dlg = SearchDialog(store=store)
++            try:
++                dlg.query.setText("quasarneedle")
++                dlg.search_blocking()
++                self.assertIn("还没有可搜索的文件夹", dlg.status.text())
++                space = register_space(str(root), store=store)
++                dlg.search_blocking()
++                self.assertIn("还未建立搜索索引", dlg.status.text())
++                self.assertTrue(update_space(space.space_id, store=store).completed)
++                dlg.search_blocking()
++                self.assertEqual(len(dlg.hits), 1)
++                dlg.query.setText("unmatchedneedle")
++                dlg.search_blocking()
++                self.assertEqual(dlg.results.item(0).text(), "没有匹配的文件")
++            finally:
++                dlg.close()
++                store.close()
++
++
++if __name__ == "__main__":
++    unittest.main()
